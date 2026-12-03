@@ -52,8 +52,8 @@ jobs:
                   applicationId "com.fenbi.zhipuocr"
                   minSdk 24
                   targetSdk 34
-                  versionCode 5
-                  versionName "1.4"
+                  versionCode 6
+                  versionName "1.5"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -91,6 +91,113 @@ jobs:
                       android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
               </application>
           </manifest>
+          EOF
+
+          cat << 'EOF' > src/main/java/com/fenbi/zhipuocr/PromptStore.java
+          package com.fenbi.zhipuocr;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class PromptStore {
+              private static final String PREFS = "zhipu_ocr_prefs";
+              private static final String KEY_TEMPLATES = "prompt_templates_v1";
+
+              public static class Template {
+                  public String title;
+                  public String content;
+
+                  public Template(String title, String content) {
+                      this.title = title;
+                      this.content = content;
+                  }
+              }
+
+              public static List<Template> getDefaults() {
+                  List<Template> list = new ArrayList<>();
+                  list.add(new Template(
+                          "默认·独立推理",
+                          "请帮我解析一下这道题。\n注意：不要在网络上搜索现成的答案，请自行从头推理。"));
+                  list.add(new Template(
+                          "言语·语境辨析",
+                          "请帮我解析这道行测言语题，重点分析文段逻辑呼应、每个选项词语的含义侧重与固定搭配差异。\n注意：不要在网络上搜索现成的答案，请自行从头推理。"));
+                  list.add(new Template(
+                          "图推/判断·严密推演",
+                          "请帮我解析这道行测判断推理题，按常见考点（位置、样式、属性、数量、逻辑规则等）一步步推演并排除干扰项。\n注意：不要在网络上搜索现成的答案，请自行从头推理。"));
+                  return list;
+              }
+
+              public static List<Template> load(Context ctx) {
+                  SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                  String json = sp.getString(KEY_TEMPLATES, "");
+                  List<Template> result = new ArrayList<>();
+                  if (json != null && !json.trim().isEmpty()) {
+                      try {
+                          JSONArray arr = new JSONArray(json);
+                          for (int i = 0; i < arr.length(); i++) {
+                              JSONObject obj = arr.getJSONObject(i);
+                              String t = obj.optString("title", "").trim();
+                              String c = obj.optString("content", "").trim();
+                              if (!c.isEmpty()) {
+                                  if (t.isEmpty()) t = "模板 " + (i + 1);
+                                  result.add(new Template(t, c));
+                              }
+                          }
+                      } catch (Exception ignored) {
+                      }
+                  }
+                  if (result.isEmpty()) {
+                      result = getDefaults();
+                      save(ctx, result);
+                  }
+                  return result;
+              }
+
+              public static void save(Context ctx, List<Template> list) {
+                  JSONArray arr = new JSONArray();
+                  for (Template item : list) {
+                      try {
+                          JSONObject obj = new JSONObject();
+                          obj.put("title", item.title);
+                          obj.put("content", item.content);
+                          arr.put(obj);
+                      } catch (Exception ignored) {
+                      }
+                  }
+                  ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                          .edit()
+                          .putString(KEY_TEMPLATES, arr.toString())
+                          .apply();
+              }
+
+              public static Template getPrimary(Context ctx) {
+                  List<Template> list = load(ctx);
+                  return list.get(0);
+              }
+
+              public static String stripExistingTemplate(String text, List<Template> templates) {
+                  String cur = text == null ? "" : text.trim();
+                  for (Template t : templates) {
+                      String c = t.content.trim();
+                      if (!c.isEmpty() && cur.endsWith(c)) {
+                          return cur.substring(0, cur.length() - c.length()).trim();
+                      }
+                  }
+                  return cur;
+              }
+
+              public static String applyTemplate(String text, Template target, List<Template> allTemplates) {
+                  String cleanBase = stripExistingTemplate(text, allTemplates);
+                  if (cleanBase.isEmpty()) return target.content.trim();
+                  return cleanBase + "\n\n" + target.content.trim();
+              }
+          }
           EOF
 
           cat << 'EOF' > src/main/java/com/fenbi/zhipuocr/MainActivity.java
@@ -131,6 +238,7 @@ jobs:
           import android.widget.CheckBox;
           import android.widget.EditText;
           import android.widget.FrameLayout;
+          import android.widget.HorizontalScrollView;
           import android.widget.LinearLayout;
           import android.widget.ScrollView;
           import android.widget.Spinner;
@@ -163,30 +271,54 @@ jobs:
               private static final String KEY_AUTO_FALLBACK = "auto_fallback_model";
 
               private static final String DEFAULT_ZHIPU_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
+              private static final String DEFAULT_GLM_OCR_URL = "https://open.bigmodel.cn/api/paas/v4/layout_parsing";
               private static final String DEFAULT_ZHIPU_MODEL = "glm-4.6v-flash";
-              public static final String DEFAULT_AI_PROMPT = "请帮我解析一下这道题。\n注意：不要在网络上搜索现成的答案，请自行从头推理。";
-              private static final String DEFAULT_AI_SUFFIX = "\n\n" + DEFAULT_AI_PROMPT;
 
-              private static final String[] FREE_MODEL_IDS = {
+              private static final String[] MODEL_IDS = {
                   "glm-4.6v-flash",
                   "glm-4.1v-thinking-flash",
-                  "glm-4v-flash"
+                  "glm-4v-flash",
+                  "glm-ocr"
               };
 
               private static final String[] MODEL_LABELS = {
                   "glm-4.6v-flash（免费·最新高精度）",
                   "glm-4.1v-thinking-flash（免费·推理稳）",
                   "glm-4v-flash（免费·极速低限流）",
+                  "glm-ocr（专用OCR·¥0.2/百万Token极省）",
                   "自定义模型（下方手动输入）"
+              };
+
+              private static final String[] FREE_FALLBACK_MODELS = {
+                  "glm-4.6v-flash",
+                  "glm-4.1v-thinking-flash",
+                  "glm-4v-flash"
+              };
+
+              private static final String[] QUICK_RETRY_MODELS = {
+                  "glm-4.6v-flash",
+                  "glm-4.1v-thinking-flash",
+                  "glm-4v-flash",
+                  "glm-ocr"
+              };
+
+              private static final String[] QUICK_RETRY_LABELS = {
+                  "4.6v免费",
+                  "4.1v免费",
+                  "4v免费",
+                  "GLM-OCR(付费)"
               };
 
               private static View activeOverlayView;
               private static WindowManager activeOverlayWm;
 
+              private static View activePillView;
+              private static WindowManager activePillWm;
+
               private volatile boolean isCancelled = false;
               private Button btnOverlayPerm;
 
-              private static class EncodedImage {
+              public static class EncodedImage {
                   final String mimeType;
                   final byte[] bytes;
 
@@ -211,6 +343,7 @@ jobs:
                   int getWidth();
                   int getHeight();
                   void update(int x, int y, int width, int height);
+                  void saveBounds();
                   void dismiss();
               }
 
@@ -229,9 +362,9 @@ jobs:
               private void refreshOverlayPermButton() {
                   if (btnOverlayPerm == null) return;
                   if (Settings.canDrawOverlays(this)) {
-                      btnOverlayPerm.setText("✅ 悬浮窗权限已开启（真·非模态，可同时划动粉笔）");
+                      btnOverlayPerm.setText("✅ 悬浮窗权限已开启（真·非模态 + AI Studio 快捷胶囊）");
                   } else {
-                      btnOverlayPerm.setText("🔓 点此开启悬浮窗权限（开启后拖动时不锁死粉笔）");
+                      btnOverlayPerm.setText("🔓 点此开启悬浮窗权限（开启后不遮挡粉笔 + 支持快捷胶囊）");
                   }
               }
 
@@ -268,7 +401,7 @@ jobs:
                   lp1.bottomMargin = dp(this, 12);
                   box.addView(btnOcr, lp1);
 
-                  Button btnRedact = createActionButton(this, "🎨 图片去标（消彩色+涂白 · 图推/资料分析）", "#0F766E", "#FFFFFF");
+                  Button btnRedact = createActionButton(this, "🎨 图片去标（白框/消彩/ABCD印章 · 图推）", "#0F766E", "#FFFFFF");
                   btnRedact.setTextSize(15);
                   LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, dp(this, 50));
@@ -311,7 +444,7 @@ jobs:
                   layout.setPadding(pad, pad, pad, pad);
 
                   TextView tv1 = new TextView(this);
-                  tv1.setText("1. 智谱接口地址 (默认已填好):");
+                  tv1.setText("1. 智谱接口地址 (选 glm-ocr 会自动切换文档解析接口):");
                   layout.addView(tv1);
 
                   final EditText etUrl = new EditText(this);
@@ -319,7 +452,7 @@ jobs:
                   layout.addView(etUrl);
 
                   TextView tv2 = new TextView(this);
-                  tv2.setText("\n2. 选择免费视觉模型:");
+                  tv2.setText("\n2. 选择视觉 / 专用 OCR 模型:");
                   layout.addView(tv2);
 
                   final Spinner spModel = new Spinner(this);
@@ -334,15 +467,15 @@ jobs:
                   layout.addView(etCustomModel);
 
                   String savedModel = sp.getString(KEY_MODEL, DEFAULT_ZHIPU_MODEL).trim();
-                  int selectedIdx = FREE_MODEL_IDS.length;
-                  for (int i = 0; i < FREE_MODEL_IDS.length; i++) {
-                      if (FREE_MODEL_IDS[i].equalsIgnoreCase(savedModel)) {
+                  int selectedIdx = MODEL_IDS.length;
+                  for (int i = 0; i < MODEL_IDS.length; i++) {
+                      if (MODEL_IDS[i].equalsIgnoreCase(savedModel)) {
                           selectedIdx = i;
                           break;
                       }
                   }
                   spModel.setSelection(selectedIdx);
-                  if (selectedIdx == FREE_MODEL_IDS.length) {
+                  if (selectedIdx == MODEL_IDS.length) {
                       etCustomModel.setText(savedModel);
                       etCustomModel.setVisibility(View.VISIBLE);
                   } else {
@@ -352,7 +485,7 @@ jobs:
                   spModel.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
                       @Override
                       public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                          etCustomModel.setVisibility(pos == FREE_MODEL_IDS.length ? View.VISIBLE : View.GONE);
+                          etCustomModel.setVisibility(pos == MODEL_IDS.length ? View.VISIBLE : View.GONE);
                       }
 
                       @Override
@@ -361,7 +494,7 @@ jobs:
                   });
 
                   TextView tv3 = new TextView(this);
-                  tv3.setText("\n3. 智谱 API Key (必填):");
+                  tv3.setText("\n3. 智谱 API Key (免费视觉模型与 GLM-OCR 共用):");
                   layout.addView(tv3);
 
                   final EditText etKey = new EditText(this);
@@ -375,7 +508,7 @@ jobs:
                   LinearLayout.LayoutParams cbParams1 = new LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.WRAP_CONTENT,
                           LinearLayout.LayoutParams.WRAP_CONTENT);
-                  cbParams1.topMargin = dp(this, 12);
+                  cbParams1.topMargin = dp(this, 10);
                   layout.addView(cbAutoFallback, cbParams1);
 
                   final CheckBox cbVerify = new CheckBox(this);
@@ -387,13 +520,21 @@ jobs:
                   cbParams2.topMargin = dp(this, 6);
                   layout.addView(cbVerify, cbParams2);
 
+                  Button btnManagePrompts = createActionButton(this, "📋 管理解题指令模板（编辑 / 排序 / 新增）", "#1D4ED8", "#FFFFFF");
+                  btnManagePrompts.setTextSize(13.5f);
+                  LinearLayout.LayoutParams pmParams = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, dp(this, 42));
+                  pmParams.topMargin = dp(this, 12);
+                  btnManagePrompts.setOnClickListener(v -> showPromptManagerDialog());
+                  layout.addView(btnManagePrompts, pmParams);
+
                   btnOverlayPerm = new Button(this);
                   btnOverlayPerm.setAllCaps(false);
                   btnOverlayPerm.setTextSize(13);
                   LinearLayout.LayoutParams permParams = new LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.MATCH_PARENT,
                           LinearLayout.LayoutParams.WRAP_CONTENT);
-                  permParams.topMargin = dp(this, 12);
+                  permParams.topMargin = dp(this, 10);
                   refreshOverlayPermButton();
                   btnOverlayPerm.setOnClickListener(v -> {
                       try {
@@ -410,14 +551,14 @@ jobs:
                   scrollView.addView(layout);
 
                   new AlertDialog.Builder(this)
-                          .setTitle("智谱行测提字配置")
+                          .setTitle("智谱行测提字配置 (v1.5)")
                           .setView(scrollView)
                           .setCancelable(false)
                           .setPositiveButton("保存配置", (d, w) -> {
                               String u = etUrl.getText().toString().trim();
                               int pos = spModel.getSelectedItemPosition();
-                              String m = (pos < FREE_MODEL_IDS.length)
-                                      ? FREE_MODEL_IDS[pos]
+                              String m = (pos < MODEL_IDS.length)
+                                      ? MODEL_IDS[pos]
                                       : etCustomModel.getText().toString().trim();
                               String k = etKey.getText().toString().trim();
                               boolean showVerify = cbVerify.isChecked();
@@ -443,6 +584,189 @@ jobs:
                           })
                           .setNegativeButton("关闭", (d, w) -> finish())
                           .show();
+              }
+
+              private void showPromptManagerDialog() {
+                  final List<PromptStore.Template> list = new ArrayList<>(PromptStore.load(this));
+
+                  ScrollView sv = new ScrollView(this);
+                  final LinearLayout listContainer = new LinearLayout(this);
+                  listContainer.setOrientation(LinearLayout.VERTICAL);
+                  int pad = dp(this, 14);
+                  listContainer.setPadding(pad, dp(this, 8), pad, dp(this, 8));
+                  sv.addView(listContainer);
+
+                  final Runnable[] renderRef = new Runnable[1];
+                  renderRef[0] = () -> {
+                      listContainer.removeAllViews();
+                      for (int i = 0; i < list.size(); i++) {
+                          final int idx = i;
+                          final PromptStore.Template item = list.get(i);
+
+                          LinearLayout row = new LinearLayout(this);
+                          row.setOrientation(LinearLayout.VERTICAL);
+                          row.setPadding(dp(this, 10), dp(this, 8), dp(this, 10), dp(this, 8));
+                          GradientDrawable bg = new GradientDrawable();
+                          bg.setColor(Color.parseColor(i == 0 ? "#EFF6FF" : "#F8FAFC"));
+                          bg.setCornerRadius(dp(this, 8));
+                          bg.setStroke(dp(this, 1), Color.parseColor(i == 0 ? "#93C5FD" : "#E2E8F0"));
+                          row.setBackground(bg);
+
+                          TextView tvHead = new TextView(this);
+                          tvHead.setText("#" + (i + 1) + "  " + item.title + (i == 0 ? "（默认优先）" : ""));
+                          tvHead.setTextColor(Color.parseColor("#0F172A"));
+                          tvHead.setTextSize(14);
+                          tvHead.setTypeface(null, Typeface.BOLD);
+                          row.addView(tvHead);
+
+                          TextView tvBody = new TextView(this);
+                          tvBody.setText(item.content);
+                          tvBody.setTextColor(Color.parseColor("#475569"));
+                          tvBody.setTextSize(12.5f);
+                          tvBody.setMaxLines(2);
+                          LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
+                                  ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                          bodyLp.topMargin = dp(this, 3);
+                          row.addView(tvBody, bodyLp);
+
+                          LinearLayout ops = new LinearLayout(this);
+                          ops.setOrientation(LinearLayout.HORIZONTAL);
+                          LinearLayout.LayoutParams opsLp = new LinearLayout.LayoutParams(
+                                  ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                          opsLp.topMargin = dp(this, 8);
+
+                          Button btnUp = createSmallChip(this, "↑上移", i > 0 ? "#E2E8F0" : "#F1F5F9", i > 0 ? "#1E293B" : "#94A3B8");
+                          btnUp.setEnabled(i > 0);
+                          btnUp.setOnClickListener(v -> {
+                              PromptStore.Template tmp = list.get(idx - 1);
+                              list.set(idx - 1, list.get(idx));
+                              list.set(idx, tmp);
+                              PromptStore.save(this, list);
+                              renderRef[0].run();
+                          });
+                          ops.addView(btnUp);
+
+                          Button btnDown = createSmallChip(this, "↓下移", i < list.size() - 1 ? "#E2E8F0" : "#F1F5F9", i < list.size() - 1 ? "#1E293B" : "#94A3B8");
+                          btnDown.setEnabled(i < list.size() - 1);
+                          btnDown.setOnClickListener(v -> {
+                              PromptStore.Template tmp = list.get(idx + 1);
+                              list.set(idx + 1, list.get(idx));
+                              list.set(idx, tmp);
+                              PromptStore.save(this, list);
+                              renderRef[0].run();
+                          });
+                          ops.addView(btnDown);
+
+                          Button btnEdit = createSmallChip(this, "✏️编辑", "#DBEAFE", "#1D4ED8");
+                          btnEdit.setOnClickListener(v -> showEditPromptDialog(item, (newTitle, newContent) -> {
+                              item.title = newTitle;
+                              item.content = newContent;
+                              PromptStore.save(this, list);
+                              renderRef[0].run();
+                          }));
+                          ops.addView(btnEdit);
+
+                          Button btnDel = createSmallChip(this, "删", list.size() > 1 ? "#FEE2E2" : "#F1F5F9", list.size() > 1 ? "#B91C1C" : "#94A3B8");
+                          btnDel.setEnabled(list.size() > 1);
+                          btnDel.setOnClickListener(v -> {
+                              list.remove(idx);
+                              PromptStore.save(this, list);
+                              renderRef[0].run();
+                          });
+                          ops.addView(btnDel);
+
+                          row.addView(ops, opsLp);
+
+                          LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                                  ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                          rowLp.bottomMargin = dp(this, 8);
+                          listContainer.addView(row, rowLp);
+                      }
+                  };
+                  renderRef[0].run();
+
+                  AlertDialog dlg = new AlertDialog.Builder(this)
+                          .setTitle("解题指令模板（越靠前优先级越高）")
+                          .setView(sv)
+                          .setPositiveButton("完成", null)
+                          .setNeutralButton("+ 新增模板", null)
+                          .setNegativeButton("恢复默认", null)
+                          .create();
+                  dlg.show();
+
+                  dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v ->
+                          showEditPromptDialog(null, (t, c) -> {
+                              list.add(new PromptStore.Template(t, c));
+                              PromptStore.save(this, list);
+                              renderRef[0].run();
+                          }));
+
+                  dlg.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
+                      list.clear();
+                      list.addAll(PromptStore.getDefaults());
+                      PromptStore.save(this, list);
+                      renderRef[0].run();
+                      Toast.makeText(this, "已恢复默认 3 条指令模板", Toast.LENGTH_SHORT).show();
+                  });
+              }
+
+              private interface OnPromptEdited {
+                  void onSave(String title, String content);
+              }
+
+              private void showEditPromptDialog(PromptStore.Template existing, final OnPromptEdited callback) {
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  int pad = dp(this, 16);
+                  box.setPadding(pad, pad, pad, pad);
+
+                  TextView tv1 = new TextView(this);
+                  tv1.setText("模板名称（显示在浮窗快捷栏上）:");
+                  box.addView(tv1);
+
+                  final EditText etTitle = new EditText(this);
+                  etTitle.setSingleLine(true);
+                  etTitle.setHint("例如：逻辑填空·语境分析");
+                  if (existing != null) etTitle.setText(existing.title);
+                  box.addView(etTitle);
+
+                  TextView tv2 = new TextView(this);
+                  tv2.setText("\n解题提示词内容:");
+                  box.addView(tv2);
+
+                  final EditText etContent = new EditText(this);
+                  etContent.setMinLines(4);
+                  etContent.setGravity(Gravity.TOP | Gravity.START);
+                  etContent.setHint("输入发给 AI 的推理指令...");
+                  if (existing != null) etContent.setText(existing.content);
+                  box.addView(etContent);
+
+                  new AlertDialog.Builder(this)
+                          .setTitle(existing == null ? "新增解题指令模板" : "编辑解题指令模板")
+                          .setView(box)
+                          .setPositiveButton("保存", (d, w) -> {
+                              String t = etTitle.getText().toString().trim();
+                              String c = etContent.getText().toString().trim();
+                              if (c.isEmpty()) {
+                                  Toast.makeText(this, "提示词内容不能为空", Toast.LENGTH_SHORT).show();
+                                  return;
+                              }
+                              if (t.isEmpty()) t = "自定义模板";
+                              callback.onSave(t, c);
+                          })
+                          .setNegativeButton("取消", null)
+                          .show();
+              }
+
+              private Button createSmallChip(Context ctx, String text, String bgHex, String textHex) {
+                  Button b = createActionButton(ctx, text, bgHex, textHex);
+                  b.setTextSize(12);
+                  b.setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 4));
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 30));
+                  lp.rightMargin = dp(ctx, 6);
+                  b.setLayoutParams(lp);
+                  return b;
               }
 
               private EncodedImage loadAndCompressImage(Uri imageUri) throws Exception {
@@ -487,7 +811,7 @@ jobs:
                   return new EncodedImage("image/jpeg", jpgOut.toByteArray());
               }
 
-              private String readStream(InputStream is) throws Exception {
+              private static String readStream(InputStream is) throws Exception {
                   if (is == null) return "";
                   BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
                   StringBuilder sb = new StringBuilder();
@@ -502,8 +826,8 @@ jobs:
               private List<String> buildCandidateModels(String primaryModel, boolean autoFallback) {
                   List<String> list = new ArrayList<>();
                   list.add(primaryModel);
-                  if (autoFallback) {
-                      for (String fallback : FREE_MODEL_IDS) {
+                  if (autoFallback && !"glm-ocr".equalsIgnoreCase(primaryModel)) {
+                      for (String fallback : FREE_FALLBACK_MODELS) {
                           boolean exists = false;
                           for (String existing : list) {
                               if (existing.equalsIgnoreCase(fallback)) {
@@ -537,7 +861,7 @@ jobs:
 
                   new Thread(() -> {
                       try {
-                          EncodedImage image = loadAndCompressImage(imageUri);
+                          final EncodedImage image = loadAndCompressImage(imageUri);
                           List<String> candidates = buildCandidateModels(primaryModel, autoFallback);
                           String recognizedText = null;
                           String usedModel = primaryModel;
@@ -554,8 +878,8 @@ jobs:
                                   });
                               }
                               try {
-                                  String rawText = callZhipuVisionApi(image, apiUrl, currentModel, apiKey);
-                                  recognizedText = cleanOcrResult(rawText);
+                                  String rawText = callZhipuApi(image, apiUrl, currentModel, apiKey);
+                                  recognizedText = cleanOcrResult(rawText, "glm-ocr".equalsIgnoreCase(currentModel));
                                   if (!recognizedText.isEmpty()) {
                                       usedModel = currentModel;
                                       break;
@@ -580,7 +904,7 @@ jobs:
                           runOnUiThread(() -> {
                               if (loadingDialog.isShowing()) loadingDialog.dismiss();
                               if (showVerify) {
-                                  showFloatingVerifyWindow(finalResult, finalModel);
+                                  showFloatingVerifyWindow(finalResult, finalModel, image, apiUrl, apiKey);
                               } else {
                                   copyText(MainActivity.this, finalResult, "✅ [" + finalModel + "] 已自动复制到剪贴板！");
                                   new Handler(Looper.getMainLooper()).postDelayed(this::finish, 220);
@@ -597,24 +921,40 @@ jobs:
                   }).start();
               }
 
-              private void showFloatingVerifyWindow(String initialText, String usedModel) {
+              private void showFloatingVerifyWindow(
+                      String initialText,
+                      String usedModel,
+                      final EncodedImage cachedImage,
+                      final String apiUrl,
+                      final String apiKey) {
+
                   copyText(this, initialText, null);
 
                   DisplayMetrics dm = getResources().getDisplayMetrics();
                   final int screenW = dm.widthPixels;
                   final int screenH = dm.heightPixels;
                   final int statusBarH = getStatusBarHeight(this);
+                  final boolean isLand = screenW > screenH;
+                  final String prefix = isLand ? "float_l_" : "float_p_";
 
-                  int initW = (screenW > screenH)
-                          ? Math.round(screenW * 0.68f)
-                          : Math.round(screenW * 0.94f);
-                  initW = clamp(initW, dp(this, 320), screenW - dp(this, 16));
+                  int defW = isLand ? Math.round(screenW * 0.68f) : Math.round(screenW * 0.94f);
+                  defW = clamp(defW, dp(this, 320), screenW - dp(this, 16));
+                  int defH = Math.round(screenH * 0.52f);
+                  defH = clamp(defH, dp(this, 310), screenH - statusBarH - dp(this, 36));
+                  int defX = Math.max(0, (screenW - defW) / 2);
+                  int defY = clamp(screenH - defH - dp(this, 28), statusBarH + dp(this, 8), Math.max(statusBarH, screenH - dp(this, 100)));
 
-                  int initH = Math.round(screenH * 0.50f);
-                  initH = clamp(initH, dp(this, 290), screenH - statusBarH - dp(this, 40));
-
-                  int initX = Math.max(0, (screenW - initW) / 2);
-                  int initY = clamp(screenH - initH - dp(this, 32), statusBarH + dp(this, 8), Math.max(statusBarH, screenH - dp(this, 100)));
+                  SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+                  int savedW = sp.getInt(prefix + "w", -1);
+                  int savedH = sp.getInt(prefix + "h", -1);
+                  int initW = (savedW > 0) ? clamp(savedW, dp(this, 280), screenW - dp(this, 12)) : defW;
+                  int initH = (savedH > 0) ? clamp(savedH, dp(this, 240), screenH - statusBarH - dp(this, 16)) : defH;
+                  int initX = (savedW > 0)
+                          ? clamp(sp.getInt(prefix + "x", defX), -initW / 3, screenW - dp(this, 80))
+                          : defX;
+                  int initY = (savedH > 0)
+                          ? clamp(sp.getInt(prefix + "y", defY), statusBarH, screenH - dp(this, 60))
+                          : defY;
 
                   if (Settings.canDrawOverlays(this)) {
                       removeActiveOverlay();
@@ -667,12 +1007,22 @@ jobs:
                           }
 
                           @Override
+                          public void saveBounds() {
+                              appCtx.getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                                      .putInt(prefix + "x", lp.x)
+                                      .putInt(prefix + "y", lp.y)
+                                      .putInt(prefix + "w", lp.width)
+                                      .putInt(prefix + "h", lp.height)
+                                      .apply();
+                          }
+
+                          @Override
                           public void dismiss() {
                               removeActiveOverlay();
                           }
                       };
 
-                      View card = buildVerifyCardView(appCtx, initialText, usedModel, screenW, screenH, statusBarH, controller);
+                      View card = buildVerifyCardView(appCtx, initialText, usedModel, cachedImage, apiUrl, apiKey, screenW, screenH, statusBarH, controller);
                       holder[0] = card;
                       wm.addView(card, lp);
                       activeOverlayView = card;
@@ -691,6 +1041,7 @@ jobs:
                       flp.topMargin = initY;
 
                       final View[] holder = new View[1];
+                      final Context prefsCtx = getApplicationContext();
                       FloatingController controller = new FloatingController() {
                           @Override
                           public int getX() { return flp.leftMargin; }
@@ -716,13 +1067,23 @@ jobs:
                           }
 
                           @Override
+                          public void saveBounds() {
+                              prefsCtx.getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                                      .putInt(prefix + "x", flp.leftMargin)
+                                      .putInt(prefix + "y", flp.topMargin)
+                                      .putInt(prefix + "w", flp.width)
+                                      .putInt(prefix + "h", flp.height)
+                                      .apply();
+                          }
+
+                          @Override
                           public void dismiss() {
                               finish();
                           }
                       };
 
                       Context themedCtx = new ContextThemeWrapper(this, android.R.style.Theme_DeviceDefault_Light);
-                      View card = buildVerifyCardView(themedCtx, initialText, usedModel, screenW, screenH, statusBarH, controller);
+                      View card = buildVerifyCardView(themedCtx, initialText, usedModel, cachedImage, apiUrl, apiKey, screenW, screenH, statusBarH, controller);
                       holder[0] = card;
                       root.addView(card, flp);
                       setContentView(root);
@@ -733,10 +1094,19 @@ jobs:
                       final Context ctx,
                       String initialText,
                       String usedModel,
+                      final EncodedImage cachedImage,
+                      final String apiUrl,
+                      final String apiKey,
                       final int screenW,
                       final int screenH,
                       final int statusBarH,
                       final FloatingController controller) {
+
+                  final Handler mainHandler = new Handler(Looper.getMainLooper());
+                  final List<PromptStore.Template> templates = PromptStore.load(ctx);
+                  final int[] selectedTplIdx = {0};
+                  final String[] currentModelRef = {usedModel};
+                  final boolean[] isRetrying = {false};
 
                   final LinearLayout card = new LinearLayout(ctx);
                   card.setOrientation(LinearLayout.VERTICAL);
@@ -748,10 +1118,11 @@ jobs:
                   cardBg.setStroke(dp(ctx, 1), Color.parseColor("#CBD5E1"));
                   card.setBackground(cardBg);
 
+                  // 1. 顶部拖动标题栏 + 换模型按钮 + 关闭
                   LinearLayout header = new LinearLayout(ctx);
                   header.setOrientation(LinearLayout.HORIZONTAL);
                   header.setGravity(Gravity.CENTER_VERTICAL);
-                  header.setPadding(dp(ctx, 12), dp(ctx, 8), dp(ctx, 8), dp(ctx, 8));
+                  header.setPadding(dp(ctx, 10), dp(ctx, 7), dp(ctx, 6), dp(ctx, 7));
 
                   GradientDrawable headerBg = new GradientDrawable();
                   headerBg.setColor(Color.parseColor("#EFF6FF"));
@@ -759,26 +1130,47 @@ jobs:
                   headerBg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
                   header.setBackground(headerBg);
 
-                  TextView tvTitle = new TextView(ctx);
-                  tvTitle.setText("⠿ 核对 [" + usedModel + "] · 按住拖动");
+                  final TextView tvTitle = new TextView(ctx);
+                  tvTitle.setText("⠿ [" + usedModel + "]");
                   tvTitle.setTextColor(Color.parseColor("#1E293B"));
-                  tvTitle.setTextSize(14);
+                  tvTitle.setTextSize(13.5f);
                   tvTitle.setTypeface(null, Typeface.BOLD);
                   tvTitle.setSingleLine(true);
                   header.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                  final Button btnToggleRetry = createActionButton(ctx, "🔄 换模型", "#DBEAFE", "#1D4ED8");
+                  btnToggleRetry.setTextSize(12);
+                  btnToggleRetry.setPadding(dp(ctx, 8), 0, dp(ctx, 8), 0);
+                  LinearLayout.LayoutParams retryBtnLp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 28));
+                  retryBtnLp.rightMargin = dp(ctx, 4);
+                  header.addView(btnToggleRetry, retryBtnLp);
 
                   TextView btnClose = new TextView(ctx);
                   btnClose.setText("✕");
                   btnClose.setTextColor(Color.parseColor("#64748B"));
                   btnClose.setTextSize(16);
                   btnClose.setGravity(Gravity.CENTER);
-                  btnClose.setPadding(dp(ctx, 10), dp(ctx, 2), dp(ctx, 10), dp(ctx, 2));
+                  btnClose.setPadding(dp(ctx, 8), dp(ctx, 2), dp(ctx, 8), dp(ctx, 2));
                   btnClose.setOnClickListener(v -> controller.dismiss());
                   header.addView(btnClose);
 
                   card.addView(header, new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+                  // 1.5 可折叠的「换模型重识」栏（默认隐藏，点击 🔄 换模型 展开）
+                  final HorizontalScrollView retryScroll = new HorizontalScrollView(ctx);
+                  retryScroll.setHorizontalScrollBarEnabled(false);
+                  retryScroll.setBackgroundColor(Color.parseColor("#F1F5F9"));
+                  retryScroll.setVisibility(View.GONE);
+                  LinearLayout retryRow = new LinearLayout(ctx);
+                  retryRow.setOrientation(LinearLayout.HORIZONTAL);
+                  retryRow.setPadding(dp(ctx, 8), dp(ctx, 6), dp(ctx, 8), dp(ctx, 6));
+                  retryScroll.addView(retryRow);
+                  card.addView(retryScroll, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  // 2. 中间可编辑文本区
                   final EditText etResult = new EditText(ctx);
                   etResult.setText(initialText);
                   etResult.setTextColor(Color.parseColor("#111827"));
@@ -791,6 +1183,101 @@ jobs:
                   card.addView(etResult, new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
+                  for (int i = 0; i < QUICK_RETRY_MODELS.length; i++) {
+                      final String targetModel = QUICK_RETRY_MODELS[i];
+                      final String targetLabel = QUICK_RETRY_LABELS[i];
+                      boolean isPaid = "glm-ocr".equalsIgnoreCase(targetModel);
+                      Button mBtn = createActionButton(ctx, targetLabel, isPaid ? "#FEF3C7" : "#FFFFFF", isPaid ? "#92400E" : "#1E293B");
+                      mBtn.setTextSize(12);
+                      mBtn.setPadding(dp(ctx, 10), 0, dp(ctx, 10), 0);
+                      LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                              ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 30));
+                      mlp.rightMargin = dp(ctx, 6);
+                      mBtn.setOnClickListener(v -> {
+                          if (isRetrying[0]) return;
+                          isRetrying[0] = true;
+                          retryScroll.setVisibility(View.GONE);
+                          tvTitle.setText("⏳ 正在用 " + targetModel + " 重识...");
+                          new Thread(() -> {
+                              try {
+                                  String raw = callZhipuApi(cachedImage, apiUrl, targetModel, apiKey);
+                                  String cleaned = cleanOcrResult(raw, "glm-ocr".equalsIgnoreCase(targetModel));
+                                  if (cleaned.isEmpty()) throw new Exception("未提取到文字");
+                                  mainHandler.post(() -> {
+                                      currentModelRef[0] = targetModel;
+                                      etResult.setText(cleaned);
+                                      tvTitle.setText("⠿ [" + targetModel + "]");
+                                      copyText(ctx, cleaned, "✅ 已用 " + targetModel + " 重新识别！");
+                                      isRetrying[0] = false;
+                                  });
+                              } catch (Exception e) {
+                                  mainHandler.post(() -> {
+                                      tvTitle.setText("⠿ [" + currentModelRef[0] + "]");
+                                      Toast.makeText(ctx, "❌ 重识失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                                      isRetrying[0] = false;
+                                  });
+                              }
+                          }).start();
+                      });
+                      retryRow.addView(mBtn, mlp);
+                  }
+
+                  btnToggleRetry.setOnClickListener(v -> {
+                      retryScroll.setVisibility(retryScroll.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+                  });
+
+                  // 2.5 解题指令模板快捷栏（点击任意模板直接插入/替换到文本框中）
+                  HorizontalScrollView tplScroll = new HorizontalScrollView(ctx);
+                  tplScroll.setHorizontalScrollBarEnabled(false);
+                  tplScroll.setBackgroundColor(Color.parseColor("#F8FAFC"));
+                  LinearLayout tplRow = new LinearLayout(ctx);
+                  tplRow.setOrientation(LinearLayout.HORIZONTAL);
+                  tplRow.setGravity(Gravity.CENTER_VERTICAL);
+                  tplRow.setPadding(dp(ctx, 8), dp(ctx, 5), dp(ctx, 8), dp(ctx, 5));
+
+                  TextView tvTplHint = new TextView(ctx);
+                  tvTplHint.setText("插入指令:");
+                  tvTplHint.setTextColor(Color.parseColor("#64748B"));
+                  tvTplHint.setTextSize(11.5f);
+                  LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  hintLp.rightMargin = dp(ctx, 6);
+                  tplRow.addView(tvTplHint, hintLp);
+
+                  final List<Button> tplButtons = new ArrayList<>();
+                  for (int i = 0; i < templates.size(); i++) {
+                      final int idx = i;
+                      final PromptStore.Template tpl = templates.get(i);
+                      Button chip = createActionButton(ctx, "＋" + tpl.title,
+                              i == 0 ? "#DBEAFE" : "#E2E8F0",
+                              i == 0 ? "#1D4ED8" : "#334155");
+                      chip.setTextSize(11.5f);
+                      chip.setSingleLine(true);
+                      chip.setPadding(dp(ctx, 9), 0, dp(ctx, 9), 0);
+                      LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                              ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 28));
+                      clp.rightMargin = dp(ctx, 6);
+                      chip.setOnClickListener(v -> {
+                          selectedTplIdx[0] = idx;
+                          String updated = PromptStore.applyTemplate(etResult.getText().toString(), tpl, templates);
+                          etResult.setText(updated);
+                          etResult.setSelection(updated.length());
+                          for (int k = 0; k < tplButtons.size(); k++) {
+                              GradientDrawable bg = new GradientDrawable();
+                              bg.setColor(Color.parseColor(k == idx ? "#DBEAFE" : "#E2E8F0"));
+                              bg.setCornerRadius(dp(ctx, 8));
+                              tplButtons.get(k).setBackground(bg);
+                              tplButtons.get(k).setTextColor(Color.parseColor(k == idx ? "#1D4ED8" : "#334155"));
+                          }
+                          Toast.makeText(ctx, "已插入：" + tpl.title, Toast.LENGTH_SHORT).show();
+                      });
+                      tplButtons.add(chip);
+                      tplRow.addView(chip, clp);
+                  }
+                  tplScroll.addView(tplRow);
+                  card.addView(tplScroll, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
                   card.setOnTouchListener((v, event) -> {
                       if (event.getAction() == MotionEvent.ACTION_OUTSIDE) {
                           InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -802,25 +1289,26 @@ jobs:
                       return false;
                   });
 
+                  // 3. 底部操作栏 + 右下角缩放手柄
                   LinearLayout footer = new LinearLayout(ctx);
                   footer.setOrientation(LinearLayout.HORIZONTAL);
                   footer.setGravity(Gravity.CENTER_VERTICAL);
-                  footer.setPadding(dp(ctx, 8), dp(ctx, 8), dp(ctx, 4), dp(ctx, 8));
+                  footer.setPadding(dp(ctx, 8), dp(ctx, 6), dp(ctx, 4), dp(ctx, 8));
 
                   GradientDrawable footerBg = new GradientDrawable();
                   footerBg.setColor(Color.parseColor("#F8FAFC"));
                   footerBg.setCornerRadii(new float[]{0, 0, 0, 0, r, r, r, r});
                   footer.setBackground(footerBg);
 
-                  Button btnCopyOnly = createActionButton(ctx, "复制", "#E2E8F0", "#1E293B");
+                  Button btnCopyOnly = createActionButton(ctx, "复制当前", "#E2E8F0", "#1E293B");
                   btnCopyOnly.setTextSize(13);
                   btnCopyOnly.setSingleLine(true);
                   btnCopyOnly.setOnClickListener(v -> {
                       String edited = etResult.getText().toString().trim();
-                      copyText(ctx, edited, "✅ 已复制题目！");
+                      copyText(ctx, edited, "✅ 已复制到剪贴板！");
                       controller.dismiss();
                   });
-                  LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, dp(ctx, 40), 0.78f);
+                  LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, dp(ctx, 40), 0.92f);
                   b1Lp.rightMargin = dp(ctx, 6);
                   footer.addView(btnCopyOnly, b1Lp);
 
@@ -828,11 +1316,12 @@ jobs:
                   btnCopyPrompt.setTextSize(13);
                   btnCopyPrompt.setSingleLine(true);
                   btnCopyPrompt.setOnClickListener(v -> {
-                      String edited = etResult.getText().toString().trim() + DEFAULT_AI_SUFFIX;
-                      copyText(ctx, edited, "✅ 已复制【题目+推理指令】！");
+                      PromptStore.Template activeTpl = templates.get(selectedTplIdx[0]);
+                      String full = PromptStore.applyTemplate(etResult.getText().toString(), activeTpl, templates);
+                      copyText(ctx, full, "✅ 已复制【题目+" + activeTpl.title + "】！");
                       controller.dismiss();
                   });
-                  LinearLayout.LayoutParams b2Lp = new LinearLayout.LayoutParams(0, dp(ctx, 40), 1.15f);
+                  LinearLayout.LayoutParams b2Lp = new LinearLayout.LayoutParams(0, dp(ctx, 40), 1.08f);
                   b2Lp.rightMargin = dp(ctx, 6);
                   footer.addView(btnCopyPrompt, b2Lp);
 
@@ -840,7 +1329,8 @@ jobs:
                   btnShare.setTextSize(13);
                   btnShare.setSingleLine(true);
                   btnShare.setOnClickListener(v -> {
-                      String full = etResult.getText().toString().trim() + DEFAULT_AI_SUFFIX;
+                      PromptStore.Template activeTpl = templates.get(selectedTplIdx[0]);
+                      String full = PromptStore.applyTemplate(etResult.getText().toString(), activeTpl, templates);
                       copyText(ctx, full, null);
                       Intent share = new Intent(Intent.ACTION_SEND);
                       share.setType("text/plain");
@@ -850,7 +1340,7 @@ jobs:
                       ctx.startActivity(chooser);
                       controller.dismiss();
                   });
-                  LinearLayout.LayoutParams b3Lp = new LinearLayout.LayoutParams(0, dp(ctx, 40), 1.0f);
+                  LinearLayout.LayoutParams b3Lp = new LinearLayout.LayoutParams(0, dp(ctx, 40), 0.92f);
                   b3Lp.rightMargin = dp(ctx, 4);
                   footer.addView(btnShare, b3Lp);
 
@@ -865,6 +1355,7 @@ jobs:
                   card.addView(footer, new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+                  // 顶部拖动并记忆位置
                   header.setOnTouchListener(new View.OnTouchListener() {
                       private float startRawX, startRawY;
                       private int startX, startY;
@@ -891,12 +1382,17 @@ jobs:
                                           controller.getWidth(),
                                           controller.getHeight());
                                   return true;
+                              case MotionEvent.ACTION_UP:
+                              case MotionEvent.ACTION_CANCEL:
+                                  controller.saveBounds();
+                                  return true;
                               default:
                                   return false;
                           }
                       }
                   });
 
+                  // 右下角缩放并记忆尺寸
                   resizeGrip.setOnTouchListener(new View.OnTouchListener() {
                       private float startRawX, startRawY;
                       private int startW, startH;
@@ -913,9 +1409,13 @@ jobs:
                               case MotionEvent.ACTION_MOVE:
                                   int dx = Math.round(event.getRawX() - startRawX);
                                   int dy = Math.round(event.getRawY() - startRawY);
-                                  int nw = clamp(startW + dx, dp(ctx, 280), screenW - dp(ctx, 16));
-                                  int nh = clamp(startH + dy, dp(ctx, 220), screenH - statusBarH - dp(ctx, 20));
+                                  int nw = clamp(startW + dx, dp(ctx, 280), screenW - dp(ctx, 12));
+                                  int nh = clamp(startH + dy, dp(ctx, 240), screenH - statusBarH - dp(ctx, 16));
                                   controller.update(controller.getX(), controller.getY(), nw, nh);
+                                  return true;
+                              case MotionEvent.ACTION_UP:
+                              case MotionEvent.ACTION_CANCEL:
+                                  controller.saveBounds();
                                   return true;
                               default:
                                   return false;
@@ -924,6 +1424,115 @@ jobs:
                   });
 
                   return card;
+              }
+
+              // AI Studio 快捷指令悬浮胶囊（粘贴完图片后点一下即复制提示词）
+              public static void showQuickPromptPill(final Context context, final String title, final String promptContent) {
+                  if (!Settings.canDrawOverlays(context)) return;
+                  removeQuickPromptPill();
+
+                  final Context appCtx = new ContextThemeWrapper(
+                          context.getApplicationContext(), android.R.style.Theme_DeviceDefault_Light);
+                  final WindowManager wm = (WindowManager) appCtx.getSystemService(Context.WINDOW_SERVICE);
+                  DisplayMetrics dm = appCtx.getResources().getDisplayMetrics();
+
+                  int overlayType = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                          ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                          : WindowManager.LayoutParams.TYPE_PHONE;
+
+                  final WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                          WindowManager.LayoutParams.WRAP_CONTENT,
+                          WindowManager.LayoutParams.WRAP_CONTENT,
+                          overlayType,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                  | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                          PixelFormat.TRANSLUCENT);
+                  lp.gravity = Gravity.TOP | Gravity.END;
+                  lp.x = dp(appCtx, 14);
+                  lp.y = Math.round(dm.heightPixels * 0.22f);
+
+                  LinearLayout pill = new LinearLayout(appCtx);
+                  pill.setOrientation(LinearLayout.HORIZONTAL);
+                  pill.setGravity(Gravity.CENTER_VERTICAL);
+                  pill.setElevation(dp(appCtx, 10));
+                  pill.setPadding(dp(appCtx, 12), dp(appCtx, 8), dp(appCtx, 8), dp(appCtx, 8));
+
+                  GradientDrawable bg = new GradientDrawable();
+                  bg.setColor(Color.parseColor("#0F766E"));
+                  bg.setCornerRadius(dp(appCtx, 22));
+                  bg.setStroke(dp(appCtx, 1), Color.parseColor("#5EEAD4"));
+                  pill.setBackground(bg);
+
+                  TextView tvAction = new TextView(appCtx);
+                  tvAction.setText("📋 粘贴完图点此复制指令");
+                  tvAction.setTextColor(Color.WHITE);
+                  tvAction.setTextSize(13);
+                  tvAction.setTypeface(null, Typeface.BOLD);
+                  pill.addView(tvAction);
+
+                  TextView tvClose = new TextView(appCtx);
+                  tvClose.setText("  ✕");
+                  tvClose.setTextColor(Color.parseColor("#CCFBF1"));
+                  tvClose.setTextSize(14);
+                  tvClose.setPadding(dp(appCtx, 4), 0, dp(appCtx, 4), 0);
+                  tvClose.setOnClickListener(v -> removeQuickPromptPill());
+                  pill.addView(tvClose);
+
+                  pill.setOnTouchListener(new View.OnTouchListener() {
+                      private float downX, downY;
+                      private int startX, startY;
+                      private boolean moved;
+
+                      @Override
+                      public boolean onTouch(View v, MotionEvent e) {
+                          switch (e.getAction()) {
+                              case MotionEvent.ACTION_DOWN:
+                                  downX = e.getRawX();
+                                  downY = e.getRawY();
+                                  startX = lp.x;
+                                  startY = lp.y;
+                                  moved = false;
+                                  return true;
+                              case MotionEvent.ACTION_MOVE:
+                                  float dx = e.getRawX() - downX;
+                                  float dy = e.getRawY() - downY;
+                                  if (Math.abs(dx) > 10 || Math.abs(dy) > 10) moved = true;
+                                  lp.x = Math.max(0, startX - Math.round(dx));
+                                  lp.y = Math.max(dp(appCtx, 30), startY + Math.round(dy));
+                                  try {
+                                      wm.updateViewLayout(pill, lp);
+                                  } catch (Exception ignored) {
+                                  }
+                                  return true;
+                              case MotionEvent.ACTION_UP:
+                                  if (!moved) {
+                                      copyText(appCtx, promptContent, "✅ 已复制【" + title + "】，直接粘贴发送！");
+                                      removeQuickPromptPill();
+                                  }
+                                  return true;
+                              default:
+                                  return false;
+                          }
+                      }
+                  });
+
+                  try {
+                      wm.addView(pill, lp);
+                      activePillView = pill;
+                      activePillWm = wm;
+                  } catch (Exception ignored) {
+                  }
+              }
+
+              public static void removeQuickPromptPill() {
+                  if (activePillView != null && activePillWm != null) {
+                      try {
+                          activePillWm.removeView(activePillView);
+                      } catch (Exception ignored) {
+                      }
+                  }
+                  activePillView = null;
+                  activePillWm = null;
               }
 
               public static Button createActionButton(Context ctx, String text, String bgColor, String textColor) {
@@ -981,7 +1590,7 @@ jobs:
                   return dp(ctx, 28);
               }
 
-              private boolean isOverloadError(int code, String errBody) {
+              private static boolean isOverloadError(int code, String errBody) {
                   if (code == 429 || code == 500 || code == 502 || code == 503 || code == 504) {
                       return true;
                   }
@@ -996,7 +1605,79 @@ jobs:
                           || lower.contains("too many");
               }
 
-              private String callZhipuVisionApi(EncodedImage image, String apiUrl, String model, String apiKey) throws Exception {
+              private static String resolveGlmOcrUrl(String apiUrl) {
+                  if (apiUrl == null || apiUrl.trim().isEmpty()) return DEFAULT_GLM_OCR_URL;
+                  String u = apiUrl.trim();
+                  if (u.contains("layout_parsing")) return u;
+                  if (u.endsWith("/chat/completions")) {
+                      return u.substring(0, u.length() - "/chat/completions".length()) + "/layout_parsing";
+                  }
+                  return DEFAULT_GLM_OCR_URL;
+              }
+
+              private static String callZhipuApi(EncodedImage image, String apiUrl, String model, String apiKey) throws Exception {
+                  if ("glm-ocr".equalsIgnoreCase(model)) {
+                      return callGlmOcrApi(image, resolveGlmOcrUrl(apiUrl), apiKey);
+                  }
+                  return callZhipuVisionApi(image, apiUrl, model, apiKey);
+              }
+
+              private static String callGlmOcrApi(EncodedImage image, String layoutUrl, String apiKey) throws Exception {
+                  String base64Image = Base64.encodeToString(image.bytes, Base64.NO_WRAP);
+                  JSONObject payload = new JSONObject();
+                  payload.put("model", "glm-ocr");
+                  payload.put("file", "data:" + image.mimeType + ";base64," + base64Image);
+
+                  HttpURLConnection conn = (HttpURLConnection) new URL(layoutUrl).openConnection();
+                  try {
+                      conn.setRequestMethod("POST");
+                      conn.setConnectTimeout(15000);
+                      conn.setReadTimeout(45000);
+                      conn.setUseCaches(false);
+                      conn.setDoOutput(true);
+                      conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+                      conn.setRequestProperty("Content-Type", "application/json");
+
+                      try (OutputStream os = conn.getOutputStream()) {
+                          os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+                      }
+                      int code = conn.getResponseCode();
+                      if (code != 200) {
+                          String errBody = readStream(conn.getErrorStream());
+                          throw new ApiException(
+                                  "GLM-OCR报错(" + code + "): " + errBody,
+                                  isOverloadError(code, errBody));
+                      }
+                      JSONObject resJson = new JSONObject(readStream(conn.getInputStream()));
+                      String md = resJson.optString("md_results", "").trim();
+                      if (!md.isEmpty()) return md;
+
+                      JSONArray pages = resJson.optJSONArray("layout_details");
+                      if (pages != null) {
+                          StringBuilder sb = new StringBuilder();
+                          for (int p = 0; p < pages.length(); p++) {
+                              JSONArray items = pages.optJSONArray(p);
+                              if (items == null) continue;
+                              for (int i = 0; i < items.length(); i++) {
+                                  JSONObject item = items.optJSONObject(i);
+                                  if (item != null) {
+                                      String content = item.optString("content", "").trim();
+                                      if (!content.isEmpty()) {
+                                          if (sb.length() > 0) sb.append("\n");
+                                          sb.append(content);
+                                      }
+                                  }
+                              }
+                          }
+                          return sb.toString().trim();
+                      }
+                      return "";
+                  } finally {
+                      conn.disconnect();
+                  }
+              }
+
+              private static String callZhipuVisionApi(EncodedImage image, String apiUrl, String model, String apiKey) throws Exception {
                   String base64Image = Base64.encodeToString(image.bytes, Base64.NO_WRAP);
                   JSONObject payload = new JSONObject();
                   payload.put("model", model);
@@ -1067,23 +1748,37 @@ jobs:
                   }
               }
 
-              private String cleanOcrResult(String rawText) {
+              private static String cleanOcrResult(String rawText, boolean isDedicatedOcr) {
                   if (rawText == null) return "";
                   String text = rawText.trim();
                   text = text.replaceAll("(?s)<think>.*?</think>", "").trim();
                   text = text.replaceAll("^`{3}[a-zA-Z]*\\s*", "").replaceAll("\\s*`{3}$", "").trim();
                   text = text.replace("\r\n", "\n").replace("\r", "\n");
-                  text = text.replaceAll("_{2,}", "______");
 
-                  // 1. 补全遗漏的开头前引号 “
+                  if (isDedicatedOcr) {
+                      text = text.replace("\\_", "_");
+                      text = text.replaceAll("\\$?\\\\underline\\{[^}]*\\}\\$?", "______");
+                      text = text.replaceAll("(?m)^#{1,4}\\s+", "");
+                  }
+
+                  text = text.replaceAll("_{2,}", "______");
                   text = fixMissingOpeningQuote(text);
 
-                  // 2. 提问过渡句前自动换行
                   text = text.replaceAll(
                           "([。？！…”])\\s*(依次填入|填入画横|最贴切的一项|最恰当的一项|下列说法|下列选项|这段文字)",
                           "$1\n$2");
 
-                  // 3. 强制拆分被折叠成一行的 A/B/C/D 选项
+                  // 合并 GLM-OCR 可能把圆圈字母 A 和选项内容拆成两行的情况
+                  text = text.replaceAll("(?m)^([A-D])\\s*\\n\\s*([^A-D\\n].+)$", "$1. $2");
+
+                  boolean hasSpaceOpts = Pattern.compile("(?m)^A\\s+\\S").matcher(text).find()
+                          && Pattern.compile("(?m)^B\\s+\\S").matcher(text).find()
+                          && Pattern.compile("(?m)^C\\s+\\S").matcher(text).find()
+                          && Pattern.compile("(?m)^D\\s+\\S").matcher(text).find();
+                  if (hasSpaceOpts) {
+                      text = text.replaceAll("(?m)^([A-D])\\s+", "$1. ");
+                  }
+
                   boolean hasAllOpts = Pattern.compile("A[\\.．]").matcher(text).find()
                           && Pattern.compile("B[\\.．]").matcher(text).find()
                           && Pattern.compile("C[\\.．]").matcher(text).find()
@@ -1095,7 +1790,6 @@ jobs:
                   text = text.replaceAll("[ \\t]+\n", "\n");
                   text = text.replaceAll("\n{3,}", "\n\n").trim();
 
-                  // 4. 检测并剔除重复输出的第二组 A-D 选项块
                   String[] lines = text.split("\n");
                   Pattern optA = Pattern.compile("^A[\\.、．]\\s*(.+)$");
                   Pattern optB = Pattern.compile("^B[\\.、．]\\s*(.+)$");
@@ -1122,7 +1816,7 @@ jobs:
                   return text;
               }
 
-              private String fixMissingOpeningQuote(String text) {
+              private static String fixMissingOpeningQuote(String text) {
                   int rightIdx = text.indexOf('”');
                   if (rightIdx == -1) return text;
                   int leftIdx = text.indexOf('“');
@@ -1134,7 +1828,7 @@ jobs:
                   return "“" + text;
               }
 
-              private boolean hasOptionBNearby(String[] lines, int aIdx, Pattern optB) {
+              private static boolean hasOptionBNearby(String[] lines, int aIdx, Pattern optB) {
                   int limit = Math.min(lines.length, aIdx + 4);
                   for (int j = aIdx + 1; j < limit; j++) {
                       if (optB.matcher(lines[j].trim()).matches()) {
@@ -1144,7 +1838,7 @@ jobs:
                   return false;
               }
 
-              private boolean isMostlySame(String a, String b) {
+              private static boolean isMostlySame(String a, String b) {
                   if (a == null || b == null || a.isEmpty() || b.isEmpty()) return false;
                   int len = Math.min(a.length(), b.length());
                   int same = 0;
@@ -1175,16 +1869,22 @@ jobs:
           import android.graphics.Path;
           import android.graphics.RectF;
           import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
           import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
           import android.os.Environment;
           import android.provider.MediaStore;
+          import android.provider.Settings;
+          import android.text.Layout;
+          import android.text.StaticLayout;
+          import android.text.TextPaint;
           import android.view.Gravity;
           import android.view.MotionEvent;
           import android.view.View;
           import android.view.ViewGroup;
           import android.widget.Button;
+          import android.widget.HorizontalScrollView;
           import android.widget.LinearLayout;
           import android.widget.TextView;
           import android.widget.Toast;
@@ -1197,10 +1897,20 @@ jobs:
           public class RedactActivity extends Activity {
               private static final String AI_STUDIO_URL = "https://aistudio.google.com/prompts/new_chat";
 
+              private static final int TOOL_RECT = 0;
+              private static final int TOOL_BRUSH = 1;
+              private static final int TOOL_STAMP = 2;
+
               private RedactCanvasView canvasView;
-              private Button btnModeToggle;
-              private Button btnDecolor;
+              private Button btnRect, btnBrush, btnStamp, btnDecolor, btnBurnPrompt;
+              private LinearLayout stampSubBar;
+              private final Button[] stampLetterBtns = new Button[4];
+              private final Button[] stampSizeBtns = new Button[3];
               private TextView tvHint;
+
+              private List<PromptStore.Template> templates;
+              private int selectedTplIdx = 0;
+              private boolean burnPromptIntoImage = false;
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
@@ -1223,6 +1933,7 @@ jobs:
                       return;
                   }
 
+                  templates = PromptStore.load(this);
                   buildUi(bmp);
               }
 
@@ -1255,78 +1966,157 @@ jobs:
                   topBar.setOrientation(LinearLayout.HORIZONTAL);
                   topBar.setGravity(Gravity.CENTER_VERTICAL);
                   topBar.setBackgroundColor(Color.parseColor("#1E293B"));
-                  topBar.setPadding(dp(10), dp(10), dp(10), dp(10));
+                  topBar.setPadding(dp(8), dp(8), dp(8), dp(8));
 
-                  btnModeToggle = MainActivity.createActionButton(this, "⬜ 白框遮挡", "#3B82F6", "#FFFFFF");
-                  btnModeToggle.setTextSize(13);
-                  btnModeToggle.setSingleLine(true);
-                  LinearLayout.LayoutParams t1 = new LinearLayout.LayoutParams(0, dp(38), 1.1f);
-                  t1.rightMargin = dp(6);
-                  topBar.addView(btnModeToggle, t1);
+                  btnRect = makeTopBtn("⬜白框", "#3B82F6", "#FFFFFF");
+                  btnBrush = makeTopBtn("🖌️白笔", "#334155", "#E2E8F0");
+                  btnStamp = makeTopBtn("🔤印章", "#334155", "#E2E8F0");
+                  btnDecolor = makeTopBtn("✨消彩", "#334155", "#E2E8F0");
+                  Button btnUndo = makeTopBtn("↩撤销", "#334155", "#E2E8F0");
+                  Button btnReset = makeTopBtn("重置", "#334155", "#E2E8F0");
 
-                  btnDecolor = MainActivity.createActionButton(this, "✨ 消彩色:关", "#475569", "#FFFFFF");
-                  btnDecolor.setTextSize(13);
-                  btnDecolor.setSingleLine(true);
-                  LinearLayout.LayoutParams t2 = new LinearLayout.LayoutParams(0, dp(38), 1.1f);
-                  t2.rightMargin = dp(6);
-                  topBar.addView(btnDecolor, t2);
-
-                  Button btnUndo = MainActivity.createActionButton(this, "↩ 撤销", "#334155", "#E2E8F0");
-                  btnUndo.setTextSize(13);
-                  btnUndo.setSingleLine(true);
-                  LinearLayout.LayoutParams t3 = new LinearLayout.LayoutParams(0, dp(38), 0.78f);
-                  t3.rightMargin = dp(6);
-                  topBar.addView(btnUndo, t3);
-
-                  Button btnReset = MainActivity.createActionButton(this, "重置", "#334155", "#E2E8F0");
-                  btnReset.setTextSize(13);
-                  btnReset.setSingleLine(true);
-                  LinearLayout.LayoutParams t4 = new LinearLayout.LayoutParams(0, dp(38), 0.65f);
-                  topBar.addView(btnReset, t4);
+                  addWeighted(topBar, btnRect, 1f, 5);
+                  addWeighted(topBar, btnBrush, 1f, 5);
+                  addWeighted(topBar, btnStamp, 1f, 5);
+                  addWeighted(topBar, btnDecolor, 1f, 5);
+                  addWeighted(topBar, btnUndo, 0.9f, 5);
+                  addWeighted(topBar, btnReset, 0.72f, 0);
 
                   root.addView(topBar, new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+                  // 1.5 中性 A/B/C/D 印章二级控制栏（切换到印章时显示）
+                  stampSubBar = new LinearLayout(this);
+                  stampSubBar.setOrientation(LinearLayout.HORIZONTAL);
+                  stampSubBar.setGravity(Gravity.CENTER_VERTICAL);
+                  stampSubBar.setBackgroundColor(Color.parseColor("#172554"));
+                  stampSubBar.setPadding(dp(10), dp(6), dp(10), dp(6));
+                  stampSubBar.setVisibility(View.GONE);
+
+                  TextView tvStampLabel = new TextView(this);
+                  tvStampLabel.setText("盖章(自动递进): ");
+                  tvStampLabel.setTextColor(Color.parseColor("#BFDBFE"));
+                  tvStampLabel.setTextSize(12);
+                  stampSubBar.addView(tvStampLabel);
+
+                  final String[] letters = {"A", "B", "C", "D"};
+                  for (int i = 0; i < 4; i++) {
+                      final int idx = i;
+                      Button lb = makeTopBtn(letters[i], i == 0 ? "#2563EB" : "#334155", "#FFFFFF");
+                      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(30));
+                      lp.rightMargin = dp(5);
+                      lb.setOnClickListener(v -> {
+                          canvasView.setStampIndex(idx);
+                          refreshStampSubBar();
+                      });
+                      stampLetterBtns[i] = lb;
+                      stampSubBar.addView(lb, lp);
+                  }
+
+                  TextView tvSizeLabel = new TextView(this);
+                  tvSizeLabel.setText("  大小:");
+                  tvSizeLabel.setTextColor(Color.parseColor("#BFDBFE"));
+                  tvSizeLabel.setTextSize(12);
+                  stampSubBar.addView(tvSizeLabel);
+
+                  final String[] sizes = {"小", "中", "大"};
+                  for (int i = 0; i < 3; i++) {
+                      final int sIdx = i;
+                      Button sb = makeTopBtn(sizes[i], i == 1 ? "#0EA5E9" : "#334155", "#FFFFFF");
+                      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(30));
+                      lp.leftMargin = dp(4);
+                      sb.setOnClickListener(v -> {
+                          canvasView.setStampSizeLevel(sIdx);
+                          refreshStampSubBar();
+                      });
+                      stampSizeBtns[i] = sb;
+                      stampSubBar.addView(sb, lp);
+                  }
+
+                  root.addView(stampSubBar, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
                   // 提示条
                   tvHint = new TextView(this);
-                  tvHint.setText("提示：直接拖拽画白框盖住 A/B/C/D 选项圆圈或答案区，防 AI 倒推");
+                  tvHint.setText("拖拽画白框盖住红绿圆圈，再点「🔤印章」补上中性 A/B/C/D");
                   tvHint.setTextColor(Color.parseColor("#CBD5E1"));
                   tvHint.setTextSize(12);
                   tvHint.setGravity(Gravity.CENTER);
-                  tvHint.setPadding(dp(10), dp(6), dp(10), dp(6));
+                  tvHint.setPadding(dp(10), dp(5), dp(10), dp(5));
                   root.addView(tvHint, new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
                   // 2. 中间画布
-                  canvasView = new RedactCanvasView(this, bmp);
+                  canvasView = new RedactCanvasView(this, bmp, () -> runOnUiThread(this::refreshStampSubBar));
                   root.addView(canvasView, new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+                  // 2.5 提示词模板选择 + 「底部印指令」开关
+                  HorizontalScrollView tplScroll = new HorizontalScrollView(this);
+                  tplScroll.setHorizontalScrollBarEnabled(false);
+                  tplScroll.setBackgroundColor(Color.parseColor("#0F172A"));
+                  LinearLayout tplRow = new LinearLayout(this);
+                  tplRow.setOrientation(LinearLayout.HORIZONTAL);
+                  tplRow.setGravity(Gravity.CENTER_VERTICAL);
+                  tplRow.setPadding(dp(10), dp(6), dp(10), dp(6));
+
+                  btnBurnPrompt = makeTopBtn("📝 底部印指令:关", "#334155", "#E2E8F0");
+                  btnBurnPrompt.setPadding(dp(10), 0, dp(10), 0);
+                  LinearLayout.LayoutParams burnLp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+                  burnLp.rightMargin = dp(8);
+                  tplRow.addView(btnBurnPrompt, burnLp);
+
+                  final List<Button> tplBtns = new ArrayList<>();
+                  for (int i = 0; i < templates.size(); i++) {
+                      final int idx = i;
+                      Button tb = makeTopBtn(templates.get(i).title,
+                              i == 0 ? "#0F766E" : "#334155",
+                              i == 0 ? "#FFFFFF" : "#CBD5E1");
+                      tb.setPadding(dp(10), 0, dp(10), 0);
+                      LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                              ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+                      tlp.rightMargin = dp(6);
+                      tb.setOnClickListener(v -> {
+                          selectedTplIdx = idx;
+                          for (int k = 0; k < tplBtns.size(); k++) {
+                              setBtnStyle(tplBtns.get(k),
+                                      k == idx ? "#0F766E" : "#334155",
+                                      k == idx ? "#FFFFFF" : "#CBD5E1");
+                          }
+                      });
+                      tplBtns.add(tb);
+                      tplRow.addView(tb, tlp);
+                  }
+                  tplScroll.addView(tplRow);
+                  root.addView(tplScroll, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
                   // 3. 底部导出操作栏
                   LinearLayout bottomBar = new LinearLayout(this);
                   bottomBar.setOrientation(LinearLayout.HORIZONTAL);
                   bottomBar.setGravity(Gravity.CENTER_VERTICAL);
                   bottomBar.setBackgroundColor(Color.parseColor("#1E293B"));
-                  bottomBar.setPadding(dp(10), dp(10), dp(10), dp(12));
+                  bottomBar.setPadding(dp(10), dp(8), dp(10), dp(10));
 
                   Button btnSaveCopy = MainActivity.createActionButton(this, "💾 保存+复制图", "#334155", "#FFFFFF");
                   btnSaveCopy.setTextSize(13);
                   btnSaveCopy.setSingleLine(true);
-                  LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(0, dp(44), 1.15f);
+                  LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(0, dp(44), 1.1f);
                   b1.rightMargin = dp(8);
                   bottomBar.addView(btnSaveCopy, b1);
 
                   Button btnAiStudio = MainActivity.createActionButton(this, "🌐 复制并去AI Studio", "#0F766E", "#FFFFFF");
                   btnAiStudio.setTextSize(13);
                   btnAiStudio.setSingleLine(true);
-                  LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(0, dp(44), 1.25f);
+                  LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(0, dp(44), 1.3f);
                   b2.rightMargin = dp(8);
                   bottomBar.addView(btnAiStudio, b2);
 
                   Button btnShare = MainActivity.createActionButton(this, "🚀 分享App", "#2563EB", "#FFFFFF");
                   btnShare.setTextSize(13);
                   btnShare.setSingleLine(true);
-                  LinearLayout.LayoutParams b3 = new LinearLayout.LayoutParams(0, dp(44), 0.95f);
+                  LinearLayout.LayoutParams b3 = new LinearLayout.LayoutParams(0, dp(44), 0.92f);
                   bottomBar.addView(btnShare, b3);
 
                   root.addView(bottomBar, new LinearLayout.LayoutParams(
@@ -1334,28 +2124,35 @@ jobs:
 
                   setContentView(root);
 
-                  // 事件绑定
-                  btnModeToggle.setOnClickListener(v -> {
-                      boolean rectMode = !canvasView.isRectMode();
-                      canvasView.setRectMode(rectMode);
-                      btnModeToggle.setText(rectMode ? "⬜ 白框遮挡" : "🖌️ 白笔涂抹");
-                      tvHint.setText(rectMode
-                              ? "当前：白框模式（拖拽画白框盖住四个选项圈或答案区）"
-                              : "当前：画笔模式（手指涂抹盖住选项圆圈或标记）");
-                  });
+                  // 工具切换事件
+                  btnRect.setOnClickListener(v -> selectTool(TOOL_RECT));
+                  btnBrush.setOnClickListener(v -> selectTool(TOOL_BRUSH));
+                  btnStamp.setOnClickListener(v -> selectTool(TOOL_STAMP));
 
                   btnDecolor.setOnClickListener(v -> {
                       boolean next = !canvasView.isDecolorEnabled();
                       canvasView.setDecolorEnabled(next);
-                      btnDecolor.setText(next ? "✨ 消彩色:开" : "✨ 消彩色:关");
-                      btnDecolor.setBackgroundColor(Color.parseColor(next ? "#059669" : "#475569"));
+                      setBtnStyle(btnDecolor, next ? "#059669" : "#334155", "#FFFFFF");
+                      btnDecolor.setText(next ? "✨已消彩" : "✨消彩");
                   });
 
                   btnUndo.setOnClickListener(v -> canvasView.undo());
                   btnReset.setOnClickListener(v -> {
                       canvasView.resetAll();
-                      btnDecolor.setText("✨ 消彩色:关");
-                      btnDecolor.setBackgroundColor(Color.parseColor("#475569"));
+                      setBtnStyle(btnDecolor, "#334155", "#E2E8F0");
+                      btnDecolor.setText("✨消彩");
+                      refreshStampSubBar();
+                  });
+
+                  btnBurnPrompt.setOnClickListener(v -> {
+                      burnPromptIntoImage = !burnPromptIntoImage;
+                      setBtnStyle(btnBurnPrompt,
+                              burnPromptIntoImage ? "#D97706" : "#334155",
+                              burnPromptIntoImage ? "#FFFFFF" : "#E2E8F0");
+                      btnBurnPrompt.setText(burnPromptIntoImage ? "📝 底部印指令:开" : "📝 底部印指令:关");
+                      tvHint.setText(burnPromptIntoImage
+                              ? "已开启：导出时自动把选中的推理指令印在图片底部，AI Studio 粘贴一次即可发送"
+                              : "已关闭：去 AI Studio 时将通过悬浮胶囊一键复制推理指令");
                   });
 
                   btnSaveCopy.setOnClickListener(v -> exportImage(false, false));
@@ -1363,9 +2160,100 @@ jobs:
                   btnShare.setOnClickListener(v -> exportImage(true, false));
               }
 
+              private void selectTool(int tool) {
+                  canvasView.setTool(tool);
+                  setBtnStyle(btnRect, tool == TOOL_RECT ? "#3B82F6" : "#334155", tool == TOOL_RECT ? "#FFFFFF" : "#E2E8F0");
+                  setBtnStyle(btnBrush, tool == TOOL_BRUSH ? "#3B82F6" : "#334155", tool == TOOL_BRUSH ? "#FFFFFF" : "#E2E8F0");
+                  setBtnStyle(btnStamp, tool == TOOL_STAMP ? "#3B82F6" : "#334155", tool == TOOL_STAMP ? "#FFFFFF" : "#E2E8F0");
+                  stampSubBar.setVisibility(tool == TOOL_STAMP ? View.VISIBLE : View.GONE);
+                  if (tool == TOOL_RECT) {
+                      tvHint.setText("当前：白框遮挡（拖拽画白框盖住四个选项圈或答案区）");
+                  } else if (tool == TOOL_BRUSH) {
+                      tvHint.setText("当前：白笔涂抹（手指自由涂白盖住标记）");
+                  } else {
+                      refreshStampSubBar();
+                      tvHint.setText("当前：中性印章（点一下直接盖上无颜色暗示的 A/B/C/D 圆章，自动递进）");
+                  }
+              }
+
+              private void refreshStampSubBar() {
+                  int curIdx = canvasView.getStampIndex();
+                  for (int i = 0; i < 4; i++) {
+                      setBtnStyle(stampLetterBtns[i], i == curIdx ? "#2563EB" : "#334155", "#FFFFFF");
+                  }
+                  int curSize = canvasView.getStampSizeLevel();
+                  for (int i = 0; i < 3; i++) {
+                      setBtnStyle(stampSizeBtns[i], i == curSize ? "#0EA5E9" : "#334155", "#FFFFFF");
+                  }
+              }
+
+              private Button makeTopBtn(String text, String bgHex, String textHex) {
+                  Button b = MainActivity.createActionButton(this, text, bgHex, textHex);
+                  b.setTextSize(12.5f);
+                  b.setSingleLine(true);
+                  return b;
+              }
+
+              private void setBtnStyle(Button btn, String bgHex, String textHex) {
+                  GradientDrawable bg = new GradientDrawable();
+                  bg.setColor(Color.parseColor(bgHex));
+                  bg.setCornerRadius(dp(8));
+                  btn.setBackground(bg);
+                  btn.setTextColor(Color.parseColor(textHex));
+              }
+
+              private void addWeighted(LinearLayout parent, View child, float weight, int rightMarginDp) {
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(36), weight);
+                  if (rightMarginDp > 0) lp.rightMargin = dp(rightMarginDp);
+                  parent.addView(child, lp);
+              }
+
+              private Bitmap appendPromptFooter(Bitmap src, String promptText) {
+                  int w = src.getWidth();
+                  int padX = Math.max(24, Math.round(w * 0.03f));
+                  int padY = Math.max(20, Math.round(w * 0.022f));
+                  float textSize = Math.max(24f, Math.min(44f, w * 0.024f));
+
+                  TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+                  tp.setColor(Color.parseColor("#111827"));
+                  tp.setTextSize(textSize);
+                  tp.setTypeface(Typeface.DEFAULT_BOLD);
+
+                  int contentW = Math.max(100, w - padX * 2);
+                  StaticLayout layout = StaticLayout.Builder
+                          .obtain(promptText, 0, promptText.length(), tp, contentW)
+                          .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                          .setLineSpacing(6f, 1.15f)
+                          .build();
+
+                  int footerH = layout.getHeight() + padY * 2 + 8;
+                  Bitmap out = Bitmap.createBitmap(w, src.getHeight() + footerH, Bitmap.Config.ARGB_8888);
+                  Canvas c = new Canvas(out);
+                  c.drawColor(Color.WHITE);
+                  c.drawBitmap(src, 0, 0, null);
+
+                  Paint linePaint = new Paint();
+                  linePaint.setColor(Color.parseColor("#CBD5E1"));
+                  linePaint.setStrokeWidth(2f);
+                  c.drawLine(padX, src.getHeight() + 4, w - padX, src.getHeight() + 4, linePaint);
+
+                  c.save();
+                  c.translate(padX, src.getHeight() + padY + 4);
+                  layout.draw(c);
+                  c.restore();
+                  return out;
+              }
+
               private void exportImage(final boolean shareToApps, final boolean openAiStudio) {
                   try {
+                      PromptStore.Template activeTpl = templates.get(selectedTplIdx);
                       Bitmap finalBmp = canvasView.renderFinalBitmap();
+                      if (burnPromptIntoImage) {
+                          Bitmap withFooter = appendPromptFooter(finalBmp, activeTpl.content);
+                          finalBmp.recycle();
+                          finalBmp = withFooter;
+                      }
+
                       Uri savedUri = saveBitmapToGallery(finalBmp);
                       finalBmp.recycle();
 
@@ -1375,14 +2263,14 @@ jobs:
                       }
 
                       if (shareToApps) {
-                          MainActivity.copyText(this, MainActivity.DEFAULT_AI_PROMPT, null);
+                          MainActivity.copyText(this, activeTpl.content, null);
                           Intent share = new Intent(Intent.ACTION_SEND);
                           share.setType("image/png");
                           share.putExtra(Intent.EXTRA_STREAM, savedUri);
-                          share.putExtra(Intent.EXTRA_TEXT, MainActivity.DEFAULT_AI_PROMPT);
+                          share.putExtra(Intent.EXTRA_TEXT, activeTpl.content);
                           share.setClipData(ClipData.newUri(getContentResolver(), "FenbiClean", savedUri));
                           share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                          Toast.makeText(this, "✅ 已保存！提示词也已复制，若目标App未自动填入可直接粘贴", Toast.LENGTH_SHORT).show();
+                          Toast.makeText(this, "✅ 已保存！提示词也已复制，若未自动填入可直接粘贴", Toast.LENGTH_SHORT).show();
                           startActivity(Intent.createChooser(share, "分享去标图片到 Gemini / DeepSeek"));
                           finish();
                       } else {
@@ -1390,10 +2278,19 @@ jobs:
                           if (cm != null) {
                               cm.setPrimaryClip(ClipData.newUri(getContentResolver(), "FenbiClean", savedUri));
                           }
-                          Toast.makeText(this, "✅ 已保存到相册并复制图片（可直接在 AI Studio 粘贴或选最新图）", Toast.LENGTH_LONG).show();
                           if (openAiStudio) {
+                              if (!burnPromptIntoImage && Settings.canDrawOverlays(this)) {
+                                  MainActivity.showQuickPromptPill(this, activeTpl.title, activeTpl.content);
+                                  Toast.makeText(this, "✅ 图片已复制！粘贴图片后点悬浮胶囊复制指令", Toast.LENGTH_LONG).show();
+                              } else if (burnPromptIntoImage) {
+                                  Toast.makeText(this, "✅ 图片（已附底部指令）已复制，直接粘贴发送！", Toast.LENGTH_LONG).show();
+                              } else {
+                                  Toast.makeText(this, "✅ 图片已复制！（开启悬浮窗权限可显示一键复制指令胶囊）", Toast.LENGTH_LONG).show();
+                              }
                               Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(AI_STUDIO_URL));
                               startActivity(webIntent);
+                          } else {
+                              Toast.makeText(this, "✅ 已保存到相册并复制图片到剪贴板", Toast.LENGTH_LONG).show();
                           }
                           finish();
                       }
@@ -1434,250 +2331,35 @@ jobs:
               }
 
               private static class MaskAction {
-                  final boolean isRect;
+                  static final int TYPE_RECT = 0;
+                  static final int TYPE_BRUSH = 1;
+                  static final int TYPE_STAMP = 2;
+
+                  final int type;
                   final RectF rect;
                   final Path path;
                   final float strokeWidth;
+                  final float cx, cy, radius;
+                  final String label;
 
                   MaskAction(RectF rect) {
-                      this.isRect = true;
+                      this.type = TYPE_RECT;
                       this.rect = rect;
                       this.path = null;
                       this.strokeWidth = 0f;
+                      this.cx = 0; this.cy = 0; this.radius = 0; this.label = null;
                   }
 
                   MaskAction(Path path, float strokeWidth) {
-                      this.isRect = false;
+                      this.type = TYPE_BRUSH;
                       this.rect = null;
                       this.path = path;
                       this.strokeWidth = strokeWidth;
-                  }
-              }
-
-              private static class RedactCanvasView extends View {
-                  private final Bitmap originalBmp;
-                  private Bitmap decoloredBmp;
-                  private boolean decolorEnabled = false;
-                  private boolean rectMode = true;
-
-                  private final List<MaskAction> masks = new ArrayList<>();
-                  private final RectF imageRect = new RectF();
-                  private float scale = 1f;
-
-                  private final Paint whiteFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                  private final Paint whiteBrushPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                  private final Paint previewFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                  private final Paint previewBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-
-                  private float downBmpX, downBmpY;
-                  private RectF activeRect;
-                  private Path activePath;
-                  private final float brushWidthBmp;
-
-                  RedactCanvasView(Context context, Bitmap bitmap) {
-                      super(context);
-                      this.originalBmp = bitmap;
-                      this.brushWidthBmp = Math.max(24f, Math.max(bitmap.getWidth(), bitmap.getHeight()) * 0.032f);
-
-                      whiteFillPaint.setColor(Color.WHITE);
-                      whiteFillPaint.setStyle(Paint.Style.FILL);
-
-                      whiteBrushPaint.setColor(Color.WHITE);
-                      whiteBrushPaint.setStyle(Paint.Style.STROKE);
-                      whiteBrushPaint.setStrokeCap(Paint.Cap.ROUND);
-                      whiteBrushPaint.setStrokeJoin(Paint.Join.ROUND);
-
-                      previewFillPaint.setColor(Color.parseColor("#B3FFFFFF"));
-                      previewFillPaint.setStyle(Paint.Style.FILL);
-
-                      previewBorderPaint.setColor(Color.parseColor("#2563EB"));
-                      previewBorderPaint.setStyle(Paint.Style.STROKE);
-                      previewBorderPaint.setStrokeWidth(4f);
-                      previewBorderPaint.setPathEffect(new DashPathEffect(new float[]{12f, 8f}, 0f));
+                      this.cx = 0; this.cy = 0; this.radius = 0; this.label = null;
                   }
 
-                  boolean isRectMode() { return rectMode; }
-
-                  void setRectMode(boolean rectMode) { this.rectMode = rectMode; }
-
-                  boolean isDecolorEnabled() { return decolorEnabled; }
-
-                  void setDecolorEnabled(boolean enabled) {
-                      this.decolorEnabled = enabled;
-                      if (enabled && decoloredBmp == null) {
-                          decoloredBmp = buildDecoloredBitmap(originalBmp);
-                      }
-                      invalidate();
-                  }
-
-                  void undo() {
-                      if (!masks.isEmpty()) {
-                          masks.remove(masks.size() - 1);
-                          invalidate();
-                      }
-                  }
-
-                  void resetAll() {
-                      masks.clear();
-                      decolorEnabled = false;
-                      invalidate();
-                  }
-
-                  private Bitmap buildDecoloredBitmap(Bitmap src) {
-                      int w = src.getWidth();
-                      int h = src.getHeight();
-                      int[] pixels = new int[w * h];
-                      src.getPixels(pixels, 0, w, 0, 0, w, h);
-                      for (int i = 0; i < pixels.length; i++) {
-                          int p = pixels[i];
-                          int r = (p >> 16) & 0xFF;
-                          int g = (p >> 8) & 0xFF;
-                          int b = p & 0xFF;
-                          int max = Math.max(r, Math.max(g, b));
-                          int min = Math.min(r, Math.min(g, b));
-                          if (max - min > 38) {
-                              pixels[i] = Color.WHITE;
-                          }
-                      }
-                      Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-                      out.setPixels(pixels, 0, w, 0, 0, w, h);
-                      return out;
-                  }
-
-                  Bitmap renderFinalBitmap() {
-                      Bitmap base = (decolorEnabled && decoloredBmp != null) ? decoloredBmp : originalBmp;
-                      Bitmap out = base.copy(Bitmap.Config.ARGB_8888, true);
-                      Canvas c = new Canvas(out);
-                      for (MaskAction m : masks) {
-                          if (m.isRect) {
-                              c.drawRect(m.rect, whiteFillPaint);
-                          } else {
-                              whiteBrushPaint.setStrokeWidth(m.strokeWidth);
-                              c.drawPath(m.path, whiteBrushPaint);
-                          }
-                      }
-                      return out;
-                  }
-
-                  @Override
-                  protected void onSizeChanged(int w, int h, int oldw, int oldh) {
-                      super.onSizeChanged(w, h, oldw, oldh);
-                      computeImageRect(w, h);
-                  }
-
-                  private void computeImageRect(int vw, int vh) {
-                      if (vw <= 0 || vh <= 0) return;
-                      int pad = MainActivity.dp(getContext(), 8);
-                      float availW = Math.max(1f, vw - pad * 2);
-                      float availH = Math.max(1f, vh - pad * 2);
-                      float bw = originalBmp.getWidth();
-                      float bh = originalBmp.getHeight();
-                      scale = Math.min(availW / bw, availH / bh);
-                      float drawW = bw * scale;
-                      float drawH = bh * scale;
-                      float left = (vw - drawW) / 2f;
-                      float top = (vh - drawH) / 2f;
-                      imageRect.set(left, top, left + drawW, top + drawH);
-                  }
-
-                  private float toBmpX(float vx) {
-                      float x = (vx - imageRect.left) / scale;
-                      return Math.max(0f, Math.min(originalBmp.getWidth(), x));
-                  }
-
-                  private float toBmpY(float vy) {
-                      float y = (vy - imageRect.top) / scale;
-                      return Math.max(0f, Math.min(originalBmp.getHeight(), y));
-                  }
-
-                  @Override
-                  protected void onDraw(Canvas canvas) {
-                      super.onDraw(canvas);
-                      if (imageRect.isEmpty()) computeImageRect(getWidth(), getHeight());
-                      Bitmap base = (decolorEnabled && decoloredBmp != null) ? decoloredBmp : originalBmp;
-                      canvas.drawBitmap(base, null, imageRect, null);
-
-                      canvas.save();
-                      canvas.translate(imageRect.left, imageRect.top);
-                      canvas.scale(scale, scale);
-
-                      for (MaskAction m : masks) {
-                          if (m.isRect) {
-                              canvas.drawRect(m.rect, whiteFillPaint);
-                          } else {
-                              whiteBrushPaint.setStrokeWidth(m.strokeWidth);
-                              canvas.drawPath(m.path, whiteBrushPaint);
-                          }
-                      }
-
-                      if (activeRect != null) {
-                          canvas.drawRect(activeRect, previewFillPaint);
-                          previewBorderPaint.setStrokeWidth(Math.max(2f, 3f / scale));
-                          canvas.drawRect(activeRect, previewBorderPaint);
-                      }
-                      if (activePath != null) {
-                          whiteBrushPaint.setStrokeWidth(brushWidthBmp);
-                          canvas.drawPath(activePath, whiteBrushPaint);
-                      }
-
-                      canvas.restore();
-                  }
-
-                  @Override
-                  public boolean onTouchEvent(MotionEvent event) {
-                      float bx = toBmpX(event.getX());
-                      float by = toBmpY(event.getY());
-
-                      switch (event.getAction()) {
-                          case MotionEvent.ACTION_DOWN:
-                              downBmpX = bx;
-                              downBmpY = by;
-                              if (rectMode) {
-                                  activeRect = new RectF(bx, by, bx, by);
-                              } else {
-                                  activePath = new Path();
-                                  activePath.moveTo(bx, by);
-                              }
-                              invalidate();
-                              return true;
-                          case MotionEvent.ACTION_MOVE:
-                              if (rectMode && activeRect != null) {
-                                  activeRect.set(
-                                          Math.min(downBmpX, bx),
-                                          Math.min(downBmpY, by),
-                                          Math.max(downBmpX, bx),
-                                          Math.max(downBmpY, by));
-                              } else if (!rectMode && activePath != null) {
-                                  activePath.lineTo(bx, by);
-                              }
-                              invalidate();
-                              return true;
-                          case MotionEvent.ACTION_UP:
-                          case MotionEvent.ACTION_CANCEL:
-                              if (rectMode && activeRect != null) {
-                                  if (activeRect.width() * scale >= 6f && activeRect.height() * scale >= 6f) {
-                                      masks.add(new MaskAction(new RectF(activeRect)));
-                                  }
-                                  activeRect = null;
-                              } else if (!rectMode && activePath != null) {
-                                  masks.add(new MaskAction(activePath, brushWidthBmp));
-                                  activePath = null;
-                              }
-                              invalidate();
-                              return true;
-                          default:
-                              return false;
-                      }
-                  }
-              }
-          }
-          EOF
-
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
-
-      - name: Upload Compiled APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: Fenbi-ZhipuOCR-APK
-          path: build/outputs/apk/debug/*.apk
+                  MaskAction(float cx, float cy, float radius, String label) {
+                      this.type = TYPE_STAMP;
+                      this.rect = null;
+                      this.path = null;
+                      this.strokeWidth = 0f;
