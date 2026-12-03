@@ -52,8 +52,8 @@ jobs:
                   applicationId "com.fenbi.zhipuocr"
                   minSdk 24
                   targetSdk 34
-                  versionCode 1
-                  versionName "1.0"
+                  versionCode 2
+                  versionName "1.1"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -105,10 +105,14 @@ jobs:
           import android.os.Handler;
           import android.os.Looper;
           import android.util.Base64;
+          import android.view.View;
+          import android.widget.AdapterView;
+          import android.widget.ArrayAdapter;
           import android.widget.CheckBox;
           import android.widget.EditText;
           import android.widget.LinearLayout;
           import android.widget.ScrollView;
+          import android.widget.Spinner;
           import android.widget.TextView;
           import android.widget.Toast;
 
@@ -123,6 +127,8 @@ jobs:
           import java.net.HttpURLConnection;
           import java.net.URL;
           import java.nio.charset.StandardCharsets;
+          import java.util.ArrayList;
+          import java.util.List;
           import java.util.Locale;
           import java.util.regex.Matcher;
           import java.util.regex.Pattern;
@@ -133,10 +139,24 @@ jobs:
               private static final String KEY_MODEL = "model_name";
               private static final String KEY_API_KEY = "api_key";
               private static final String KEY_SHOW_VERIFY = "show_verify_dialog";
+              private static final String KEY_AUTO_FALLBACK = "auto_fallback_model";
 
               private static final String DEFAULT_ZHIPU_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
               private static final String DEFAULT_ZHIPU_MODEL = "glm-4.6v-flash";
               private static final String DEFAULT_AI_SUFFIX = "\n\n请一步步独立推理这道行测题，重点分析题干语境呼应与选项差异，给出最终答案。";
+
+              private static final String[] FREE_MODEL_IDS = {
+                  "glm-4.6v-flash",
+                  "glm-4.1v-thinking-flash",
+                  "glm-4v-flash"
+              };
+
+              private static final String[] MODEL_LABELS = {
+                  "glm-4.6v-flash（免费·最新高精度）",
+                  "glm-4.1v-thinking-flash（免费·推理稳）",
+                  "glm-4v-flash（免费·极速低限流）",
+                  "自定义模型（下方手动输入）"
+              };
 
               private volatile boolean isCancelled = false;
 
@@ -147,6 +167,15 @@ jobs:
                   EncodedImage(String mimeType, byte[] bytes) {
                       this.mimeType = mimeType;
                       this.bytes = bytes;
+                  }
+              }
+
+              private static class ApiException extends Exception {
+                  final boolean retryable;
+
+                  ApiException(String message, boolean retryable) {
+                      super(message);
+                      this.retryable = retryable;
                   }
               }
 
@@ -182,6 +211,7 @@ jobs:
 
               private void showConfigDialog(final Uri pendingImageUri) {
                   SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+                  ScrollView scrollView = new ScrollView(this);
                   LinearLayout layout = new LinearLayout(this);
                   layout.setOrientation(LinearLayout.VERTICAL);
                   int pad = (int) (20 * getResources().getDisplayMetrics().density);
@@ -196,12 +226,46 @@ jobs:
                   layout.addView(etUrl);
 
                   TextView tv2 = new TextView(this);
-                  tv2.setText("\n2. 视觉模型名称 (推荐 glm-4.6v-flash 免费):");
+                  tv2.setText("\n2. 选择免费视觉模型:");
                   layout.addView(tv2);
 
-                  final EditText etModel = new EditText(this);
-                  etModel.setText(sp.getString(KEY_MODEL, DEFAULT_ZHIPU_MODEL));
-                  layout.addView(etModel);
+                  final Spinner spModel = new Spinner(this);
+                  ArrayAdapter<String> adapter = new ArrayAdapter<>(
+                          this, android.R.layout.simple_spinner_item, MODEL_LABELS);
+                  adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+                  spModel.setAdapter(adapter);
+                  layout.addView(spModel);
+
+                  final EditText etCustomModel = new EditText(this);
+                  etCustomModel.setHint("输入自定义模型 ID，例如 glm-4.6v-flashx");
+                  layout.addView(etCustomModel);
+
+                  String savedModel = sp.getString(KEY_MODEL, DEFAULT_ZHIPU_MODEL).trim();
+                  int selectedIdx = FREE_MODEL_IDS.length;
+                  for (int i = 0; i < FREE_MODEL_IDS.length; i++) {
+                      if (FREE_MODEL_IDS[i].equalsIgnoreCase(savedModel)) {
+                          selectedIdx = i;
+                          break;
+                      }
+                  }
+                  spModel.setSelection(selectedIdx);
+                  if (selectedIdx == FREE_MODEL_IDS.length) {
+                      etCustomModel.setText(savedModel);
+                      etCustomModel.setVisibility(View.VISIBLE);
+                  } else {
+                      etCustomModel.setVisibility(View.GONE);
+                  }
+
+                  spModel.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                      @Override
+                      public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                          etCustomModel.setVisibility(pos == FREE_MODEL_IDS.length ? View.VISIBLE : View.GONE);
+                      }
+
+                      @Override
+                      public void onNothingSelected(AdapterView<?> parent) {
+                      }
+                  });
 
                   TextView tv3 = new TextView(this);
                   tv3.setText("\n3. 智谱 API Key (必填):");
@@ -212,24 +276,40 @@ jobs:
                   etKey.setText(sp.getString(KEY_API_KEY, ""));
                   layout.addView(etKey);
 
+                  final CheckBox cbAutoFallback = new CheckBox(this);
+                  cbAutoFallback.setText("遇“访问量过大/限流”自动切备用免费模型重试");
+                  cbAutoFallback.setChecked(sp.getBoolean(KEY_AUTO_FALLBACK, true));
+                  LinearLayout.LayoutParams cbParams1 = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.WRAP_CONTENT,
+                          LinearLayout.LayoutParams.WRAP_CONTENT);
+                  cbParams1.topMargin = (int) (12 * getResources().getDisplayMetrics().density);
+                  layout.addView(cbAutoFallback, cbParams1);
+
                   final CheckBox cbVerify = new CheckBox(this);
                   cbVerify.setText("识别后弹出文字核对/编辑框 (推荐)");
                   cbVerify.setChecked(sp.getBoolean(KEY_SHOW_VERIFY, true));
-                  LinearLayout.LayoutParams cbParams = new LinearLayout.LayoutParams(
+                  LinearLayout.LayoutParams cbParams2 = new LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.WRAP_CONTENT,
                           LinearLayout.LayoutParams.WRAP_CONTENT);
-                  cbParams.topMargin = (int) (12 * getResources().getDisplayMetrics().density);
-                  layout.addView(cbVerify, cbParams);
+                  cbParams2.topMargin = (int) (6 * getResources().getDisplayMetrics().density);
+                  layout.addView(cbVerify, cbParams2);
+
+                  scrollView.addView(layout);
 
                   new AlertDialog.Builder(this)
                           .setTitle("智谱行测提字配置")
-                          .setView(layout)
+                          .setView(scrollView)
                           .setCancelable(false)
                           .setPositiveButton("保存配置", (d, w) -> {
                               String u = etUrl.getText().toString().trim();
-                              String m = etModel.getText().toString().trim();
+                              int pos = spModel.getSelectedItemPosition();
+                              String m = (pos < FREE_MODEL_IDS.length)
+                                      ? FREE_MODEL_IDS[pos]
+                                      : etCustomModel.getText().toString().trim();
                               String k = etKey.getText().toString().trim();
                               boolean showVerify = cbVerify.isChecked();
+                              boolean autoFallback = cbAutoFallback.isChecked();
+
                               if (u.isEmpty()) u = DEFAULT_ZHIPU_URL;
                               if (m.isEmpty()) m = DEFAULT_ZHIPU_MODEL;
 
@@ -238,9 +318,10 @@ jobs:
                                       .putString(KEY_MODEL, m)
                                       .putString(KEY_API_KEY, k)
                                       .putBoolean(KEY_SHOW_VERIFY, showVerify)
+                                      .putBoolean(KEY_AUTO_FALLBACK, autoFallback)
                                       .apply();
 
-                              Toast.makeText(this, "✅ 配置已保存", Toast.LENGTH_SHORT).show();
+                              Toast.makeText(this, "✅ 已保存，当前模型：" + m, Toast.LENGTH_SHORT).show();
                               if (pendingImageUri != null && !k.isEmpty()) {
                                   startZhipuOcr(pendingImageUri, u, m, k);
                               } else {
@@ -295,10 +376,34 @@ jobs:
                   return sb.toString();
               }
 
-              private void startZhipuOcr(final Uri imageUri, final String apiUrl, final String model, final String apiKey) {
+              private List<String> buildCandidateModels(String primaryModel, boolean autoFallback) {
+                  List<String> list = new ArrayList<>();
+                  list.add(primaryModel);
+                  if (autoFallback) {
+                      for (String fallback : FREE_MODEL_IDS) {
+                          boolean exists = false;
+                          for (String existing : list) {
+                              if (existing.equalsIgnoreCase(fallback)) {
+                                  exists = true;
+                                  break;
+                              }
+                          }
+                          if (!exists) {
+                              list.add(fallback);
+                          }
+                      }
+                  }
+                  return list;
+              }
+
+              private void startZhipuOcr(final Uri imageUri, final String apiUrl, final String primaryModel, final String apiKey) {
                   isCancelled = false;
+                  SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+                  final boolean showVerify = sp.getBoolean(KEY_SHOW_VERIFY, true);
+                  final boolean autoFallback = sp.getBoolean(KEY_AUTO_FALLBACK, true);
+
                   final AlertDialog loadingDialog = new AlertDialog.Builder(this)
-                          .setMessage("🚀 智谱 " + model + " 正在提取题目（保留下划线 ______）...")
+                          .setMessage("🚀 智谱 " + primaryModel + " 正在提取题目...")
                           .setCancelable(false)
                           .setNegativeButton("取消", (d, w) -> {
                               isCancelled = true;
@@ -310,23 +415,51 @@ jobs:
                   new Thread(() -> {
                       try {
                           EncodedImage image = loadAndCompressImage(imageUri);
-                          String rawText = callZhipuVisionApi(image, apiUrl, model, apiKey);
-                          String recognizedText = cleanOcrResult(rawText);
+                          List<String> candidates = buildCandidateModels(primaryModel, autoFallback);
+                          String recognizedText = null;
+                          String usedModel = primaryModel;
+                          Exception lastError = null;
 
-                          if (isCancelled) return;
-                          if (recognizedText.isEmpty()) {
-                              throw new Exception("未提取到题目文字");
+                          for (int i = 0; i < candidates.size(); i++) {
+                              if (isCancelled) return;
+                              final String currentModel = candidates.get(i);
+                              if (i > 0) {
+                                  runOnUiThread(() -> {
+                                      if (loadingDialog.isShowing()) {
+                                          loadingDialog.setMessage("⚠️ 主模型繁忙，自动切换 " + currentModel + " 重试中...");
+                                      }
+                                  });
+                              }
+                              try {
+                                  String rawText = callZhipuVisionApi(image, apiUrl, currentModel, apiKey);
+                                  recognizedText = cleanOcrResult(rawText);
+                                  if (!recognizedText.isEmpty()) {
+                                      usedModel = currentModel;
+                                      break;
+                                  }
+                                  lastError = new ApiException("未提取到题目文字", true);
+                              } catch (ApiException ae) {
+                                  lastError = ae;
+                                  if (!ae.retryable) {
+                                      throw ae;
+                                  }
+                              }
                           }
 
-                          SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
-                          final boolean showVerify = sp.getBoolean(KEY_SHOW_VERIFY, true);
+                          if (isCancelled) return;
+                          if (recognizedText == null || recognizedText.isEmpty()) {
+                              throw (lastError != null) ? lastError : new Exception("所有候选模型均识别失败");
+                          }
+
+                          final String finalResult = recognizedText;
+                          final String finalModel = usedModel;
 
                           runOnUiThread(() -> {
                               if (loadingDialog.isShowing()) loadingDialog.dismiss();
                               if (showVerify) {
-                                  showVerifyAndEditDialog(recognizedText);
+                                  showVerifyAndEditDialog(finalResult, finalModel);
                               } else {
-                                  copyAndExit(recognizedText, "✅ 已自动复制题目到剪贴板！");
+                                  copyAndExit(finalResult, "✅ [" + finalModel + "] 已自动复制到剪贴板！");
                               }
                           });
                       } catch (Exception e) {
@@ -340,7 +473,7 @@ jobs:
                   }).start();
               }
 
-              private void showVerifyAndEditDialog(String initialText) {
+              private void showVerifyAndEditDialog(String initialText, String usedModel) {
                   ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                   cm.setPrimaryClip(ClipData.newPlainText("FenbiZhipuOCR", initialText));
 
@@ -359,7 +492,7 @@ jobs:
                   scrollView.addView(container);
 
                   new AlertDialog.Builder(this)
-                          .setTitle("✅ 识别完成（可核对或直接修改）")
+                          .setTitle("✅ 识别完成 [" + usedModel + "]")
                           .setView(scrollView)
                           .setCancelable(false)
                           .setPositiveButton("确认复制", (d, w) -> {
@@ -381,12 +514,27 @@ jobs:
                   new Handler(Looper.getMainLooper()).postDelayed(this::finish, 220);
               }
 
+              private boolean isOverloadError(int code, String errBody) {
+                  if (code == 429 || code == 500 || code == 502 || code == 503 || code == 504) {
+                      return true;
+                  }
+                  if (errBody == null) return false;
+                  String lower = errBody.toLowerCase(Locale.ROOT);
+                  return errBody.contains("访问量过大")
+                          || errBody.contains("并发")
+                          || errBody.contains("繁忙")
+                          || errBody.contains("1302")
+                          || errBody.contains("1305")
+                          || lower.contains("rate limit")
+                          || lower.contains("too many");
+              }
+
               private String callZhipuVisionApi(EncodedImage image, String apiUrl, String model, String apiKey) throws Exception {
                   String base64Image = Base64.encodeToString(image.bytes, Base64.NO_WRAP);
                   JSONObject payload = new JSONObject();
                   payload.put("model", model);
                   payload.put("temperature", 0.1);
-                  payload.put("max_tokens", 2048);
+                  payload.put("max_tokens", 4096);
 
                   String lowerModel = model.toLowerCase(Locale.ROOT);
                   if (lowerModel.startsWith("glm-4.6v")) {
@@ -436,7 +584,10 @@ jobs:
                       }
                       int code = conn.getResponseCode();
                       if (code != 200) {
-                          throw new Exception("智谱接口报错(" + code + "): " + readStream(conn.getErrorStream()));
+                          String errBody = readStream(conn.getErrorStream());
+                          throw new ApiException(
+                                  "智谱接口报错(" + code + "): " + errBody,
+                                  isOverloadError(code, errBody));
                       }
                       JSONObject resJson = new JSONObject(readStream(conn.getInputStream()));
                       return resJson.getJSONArray("choices")
@@ -452,6 +603,8 @@ jobs:
               private String cleanOcrResult(String rawText) {
                   if (rawText == null) return "";
                   String text = rawText.trim();
+                  // 清理思考模型可能混入正文的 <think> 块
+                  text = text.replaceAll("(?s)<think>.*?</think>", "").trim();
                   text = text.replaceAll("^`{3}[a-zA-Z]*\\s*", "").replaceAll("\\s*`{3}$", "").trim();
                   text = text.replace("\r\n", "\n").replace("\r", "\n");
                   text = text.replaceAll("\n{3,}", "\n\n");
