@@ -1,4 +1,4 @@
-name: Build Fenbi PaddleVL APK
+name: Build Fenbi PaddleVL v2 APK
 
 on:
   push:
@@ -52,8 +52,8 @@ jobs:
                   applicationId "com.fenbi.ocr"
                   minSdk 24
                   targetSdk 34
-                  versionCode 1
-                  versionName "1.0"
+                  versionCode 2
+                  versionName "2.0"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -94,7 +94,7 @@ jobs:
           import android.app.AlertDialog;
           import android.content.ClipData;
           import android.content.ClipboardManager;
-          import android:content.Context;
+          import android.content.Context;
           import android.content.Intent;
           import android.content.SharedPreferences;
           import android.graphics.Bitmap;
@@ -103,7 +103,6 @@ jobs:
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.Looper;
-          import android.util.Base64;
           import android.widget.EditText;
           import android.widget.LinearLayout;
           import android.widget.TextView;
@@ -114,17 +113,21 @@ jobs:
 
           import java.io.BufferedReader;
           import java.io.ByteArrayOutputStream;
+          import java.io.DataOutputStream;
           import java.io.InputStream;
           import java.io.InputStreamReader;
-          import java.io.OutputStream;
           import java.net.HttpURLConnection;
           import java.net.URL;
           import java.nio.charset.StandardCharsets;
 
           public class MainActivity extends Activity {
-              private static final String PREFS = "paddle_vl_prefs";
-              private static final String KEY_URL = "api_url";
+              private static final String PREFS = "paddle_vl_v2_prefs";
+              private static final String KEY_URL = "job_url";
+              private static final String KEY_MODEL = "model_name";
               private static final String KEY_TOKEN = "api_token";
+
+              private static final String DEFAULT_JOB_URL = "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs";
+              private static final String DEFAULT_MODEL = "PaddleOCR-VL-1.6";
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
@@ -134,7 +137,8 @@ jobs:
 
               private void handleIntent(Intent intent) {
                   SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
-                  String apiUrl = sp.getString(KEY_URL, "").trim();
+                  String jobUrl = sp.getString(KEY_URL, DEFAULT_JOB_URL).trim();
+                  String model = sp.getString(KEY_MODEL, DEFAULT_MODEL).trim();
                   String token = sp.getString(KEY_TOKEN, "").trim();
 
                   if (intent != null && Intent.ACTION_SEND.equals(intent.getAction())
@@ -145,10 +149,10 @@ jobs:
                           finish();
                           return;
                       }
-                      if (apiUrl.isEmpty() || token.isEmpty()) {
+                      if (token.isEmpty()) {
                           showConfigDialog(imageUri);
                       } else {
-                          startOnlineOcr(imageUri, apiUrl, token);
+                          startAsyncOcrJob(imageUri, jobUrl, model, token);
                       }
                   } else {
                       showConfigDialog(null);
@@ -163,34 +167,44 @@ jobs:
                   layout.setPadding(pad, pad, pad, pad);
 
                   TextView tv1 = new TextView(this);
-                  tv1.setText("1. 飞桨 PaddleOCR-VL API_URL:");
+                  tv1.setText("1. JOB_URL (默认已填好):");
                   layout.addView(tv1);
 
                   final EditText etUrl = new EditText(this);
-                  etUrl.setHint("https://xxx.aistudio-app.com/layout-parsing");
-                  etUrl.setText(sp.getString(KEY_URL, ""));
+                  etUrl.setText(sp.getString(KEY_URL, DEFAULT_JOB_URL));
                   layout.addView(etUrl);
 
                   TextView tv2 = new TextView(this);
-                  tv2.setText("\n2. 飞桨 Access Token:");
+                  tv2.setText("\n2. MODEL (默认已填好):");
                   layout.addView(tv2);
 
+                  final EditText etModel = new EditText(this);
+                  etModel.setText(sp.getString(KEY_MODEL, DEFAULT_MODEL));
+                  layout.addView(etModel);
+
+                  TextView tv3 = new TextView(this);
+                  tv3.setText("\n3. 飞桨 Access Token (必填):");
+                  layout.addView(tv3);
+
                   final EditText etToken = new EditText(this);
-                  etToken.setHint("粘贴你的 Token");
+                  etToken.setHint("粘贴你的 TOKEN");
                   etToken.setText(sp.getString(KEY_TOKEN, ""));
                   layout.addView(etToken);
 
                   new AlertDialog.Builder(this)
-                          .setTitle("飞桨下划线提字配置")
+                          .setTitle("飞桨 VL-1.6 提字配置")
                           .setView(layout)
                           .setCancelable(false)
                           .setPositiveButton("保存", (d, w) -> {
                               String u = etUrl.getText().toString().trim();
+                              String m = etModel.getText().toString().trim();
                               String t = etToken.getText().toString().trim();
-                              sp.edit().putString(KEY_URL, u).putString(KEY_TOKEN, t).apply();
+                              if (u.isEmpty()) u = DEFAULT_JOB_URL;
+                              if (m.isEmpty()) m = DEFAULT_MODEL;
+                              sp.edit().putString(KEY_URL, u).putString(KEY_MODEL, m).putString(KEY_TOKEN, t).apply();
                               Toast.makeText(this, "✅ 配置已保存", Toast.LENGTH_SHORT).show();
-                              if (pendingImageUri != null && !u.isEmpty() && !t.isEmpty()) {
-                                  startOnlineOcr(pendingImageUri, u, t);
+                              if (pendingImageUri != null && !t.isEmpty()) {
+                                  startAsyncOcrJob(pendingImageUri, u, m, t);
                               } else {
                                   finish();
                               }
@@ -199,95 +213,104 @@ jobs:
                           .show();
               }
 
-              private void startOnlineOcr(final Uri imageUri, final String apiUrl, final String token) {
+              private String readStream(InputStream is) throws Exception {
+                  if (is == null) return "";
+                  BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
+                  StringBuilder sb = new StringBuilder();
+                  String line;
+                  while ((line = br.readLine()) != null) {
+                      sb.append(line).append("\n");
+                  }
+                  br.close();
+                  return sb.toString();
+              }
+
+              private void startAsyncOcrJob(final Uri imageUri, final String jobUrl, final String model, final String token) {
                   final AlertDialog loadingDialog = new AlertDialog.Builder(this)
-                          .setMessage("⏳ 正在提取题目（保留下划线 ______）...")
+                          .setMessage("⏳ 正在上传截图至飞桨 " + model + "...")
                           .setCancelable(false)
                           .create();
                   loadingDialog.show();
 
                   new Thread(() -> {
                       try {
+                          // 1. 读取截屏图片并压缩为 JPEG 字节数组
                           InputStream is = getContentResolver().openInputStream(imageUri);
                           Bitmap bitmap = BitmapFactory.decodeStream(is);
                           if (is != null) is.close();
 
                           ByteArrayOutputStream baos = new ByteArrayOutputStream();
                           bitmap.compress(Bitmap.CompressFormat.JPEG, 90, baos);
-                          String base64Image = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+                          byte[] jpegBytes = baos.toByteArray();
 
-                          JSONObject payload = new JSONObject();
-                          payload.put("file", base64Image);
-                          payload.put("fileType", 1);
-                          payload.put("useDocOrientationClassify", false);
-                          payload.put("useDocUnwarping", false);
-                          payload.put("useChartRecognition", false);
-
-                          URL url = new URL(apiUrl);
+                          // 2. 使用 multipart/form-data 提交异步解析任务
+                          String boundary = "----FenbiPaddleBoundary" + System.currentTimeMillis();
+                          String CRLF = "\r\n";
+                          URL url = new URL(jobUrl);
                           HttpURLConnection conn = (HttpURLConnection) url.openConnection();
                           conn.setRequestMethod("POST");
                           conn.setConnectTimeout(15000);
                           conn.setReadTimeout(30000);
-                          conn.setRequestProperty("Authorization", "token " + token);
-                          conn.setRequestProperty("Content-Type", "application/json");
                           conn.setDoOutput(true);
+                          conn.setDoInput(true);
+                          conn.setUseCaches(false);
+                          conn.setRequestProperty("Authorization", "bearer " + token);
+                          conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
 
-                          try (OutputStream os = conn.getOutputStream()) {
-                              os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+                          String optionalPayload = "{\"useDocOrientationClassify\":false,\"useDocUnwarping\":false,\"useChartRecognition\":false}";
+
+                          try (DataOutputStream dos = new DataOutputStream(conn.getOutputStream())) {
+                              // model 字段
+                              dos.writeBytes("--" + boundary + CRLF);
+                              dos.writeBytes("Content-Disposition: form-data; name=\"model\"" + CRLF + CRLF);
+                              dos.write(model.getBytes(StandardCharsets.UTF_8));
+                              dos.writeBytes(CRLF);
+
+                              // optionalPayload 字段
+                              dos.writeBytes("--" + boundary + CRLF);
+                              dos.writeBytes("Content-Disposition: form-data; name=\"optionalPayload\"" + CRLF + CRLF);
+                              dos.write(optionalPayload.getBytes(StandardCharsets.UTF_8));
+                              dos.writeBytes(CRLF);
+
+                              // file 二进制图片字段
+                              dos.writeBytes("--" + boundary + CRLF);
+                              dos.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"screenshot.jpg\"" + CRLF);
+                              dos.writeBytes("Content-Type: image/jpeg" + CRLF + CRLF);
+                              dos.write(jpegBytes);
+                              dos.writeBytes(CRLF);
+
+                              dos.writeBytes("--" + boundary + "--" + CRLF);
+                              dos.flush();
                           }
 
-                          int code = conn.getResponseCode();
-                          if (code == 200) {
-                              BufferedReader br = new BufferedReader(
-                                      new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
-                              StringBuilder sb = new StringBuilder();
-                              String line;
-                              while ((line = br.readLine()) != null) sb.append(line);
-                              br.close();
+                          int submitCode = conn.getResponseCode();
+                          if (submitCode != 200) {
+                              String err = readStream(conn.getErrorStream());
+                              throw new Exception("提交失败(" + submitCode + "): " + err);
+                          }
 
-                              JSONObject resJson = new JSONObject(sb.toString());
-                              JSONArray arr = resJson.getJSONObject("result").getJSONArray("layoutParsingResults");
-                              StringBuilder md = new StringBuilder();
-                              for (int i = 0; i < arr.length(); i++) {
-                                  md.append(arr.getJSONObject(i).getJSONObject("markdown").getString("text")).append("\n");
+                          JSONObject submitJson = new JSONObject(readStream(conn.getInputStream()));
+                          if (!submitJson.has("data") || submitJson.isNull("data")) {
+                              throw new Exception("未返回jobId: " + submitJson.toString());
+                          }
+                          String jobId = submitJson.getJSONObject("data").getString("jobId");
+
+                          // 3. 轮询任务状态直到 state == "done"
+                          String jsonlUrl = null;
+                          for (int i = 1; i <= 40; i++) {
+                              final int step = i;
+                              runOnUiThread(() -> loadingDialog.setMessage("⏳ 飞桨正在提取下划线题干 (" + step + "s)..."));
+                              Thread.sleep(1000);
+
+                              URL pollUrl = new URL(jobUrl + "/" + jobId);
+                              HttpURLConnection pollConn = (HttpURLConnection) pollUrl.openConnection();
+                              pollConn.setRequestMethod("GET");
+                              pollConn.setConnectTimeout(10000);
+                              pollConn.setReadTimeout(15000);
+                              pollConn.setRequestProperty("Authorization", "bearer " + token);
+
+                              if (pollConn.getResponseCode() != 200) {
+                                  throw new Exception("轮询失败 HTTP " + pollConn.getResponseCode());
                               }
-                              final String resultText = md.toString().trim();
-
-                              runOnUiThread(() -> {
-                                  ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                                  cm.setPrimaryClip(ClipData.newPlainText("FenbiOCR", resultText));
-                                  Toast.makeText(MainActivity.this, "✅ 已复制带下划线题目到剪贴板！", Toast.LENGTH_SHORT).show();
-                                  new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                                      if (loadingDialog.isShowing()) loadingDialog.dismiss();
-                                      finish();
-                                  }, 250);
-                              });
-                          } else {
-                              runOnUiThread(() -> {
-                                  if (loadingDialog.isShowing()) loadingDialog.dismiss();
-                                  Toast.makeText(MainActivity.this, "❌ API请求失败，状态码: " + code, Toast.LENGTH_LONG).show();
-                                  finish();
-                              });
-                          }
-                      } catch (Exception e) {
-                          runOnUiThread(() -> {
-                              if (loadingDialog.isShowing()) loadingDialog.dismiss();
-                              Toast.makeText(MainActivity.this, "❌ 识别出错: " + e.getMessage(), Toast.LENGTH_LONG).show();
-                              finish();
-                          });
-                      }
-                  }).start();
-              }
-          }
-          EOF
-
-      - name: Fix Typo & Build Debug APK
-        run: |
-          sed -i 's/android:content.Context/android.content.Context/g' src/main/java/com/fenbi/ocr/MainActivity.java
-          gradle assembleDebug --no-daemon
-
-      - name: Upload Compiled APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: Fenbi-PaddleVL-OCR-APK
-          path: build/outputs/apk/debug/*.apk
+                              JSONObject pollJson = new JSONObject(readStream(pollConn.getInputStream()));
+                              JSONObject dataO
