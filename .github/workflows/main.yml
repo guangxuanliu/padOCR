@@ -1,426 +1,418 @@
-name: Build Fenbi ZhipuOCR APK
+package com.fenbi.zhipuocr;
 
-on:
-  push:
-  workflow_dispatch:
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Base64;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
+import org.json.JSONArray;
+import org.json.JSONObject;
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
-      - name: Generate Android Project Files
-        run: |
-          mkdir -p src/main/java/com/fenbi/zhipuocr
+public class MainActivity extends Activity {
+    private static final String PREFS = "zhipu_ocr_prefs";
+    private static final String KEY_URL = "api_url";
+    private static final String KEY_MODEL = "model_name";
+    private static final String KEY_API_KEY = "api_key";
+    private static final String KEY_SHOW_VERIFY = "show_verify_dialog";
 
-          cat << 'EOF' > settings.gradle
-          pluginManagement {
-              repositories {
-                  google()
-                  mavenCentral()
-                  gradlePluginPortal()
-              }
-          }
-          dependencyResolutionManagement {
-              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-          }
-          rootProject.name = "FenbiZhipuOCR"
-          EOF
+    private static final String DEFAULT_ZHIPU_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
+    private static final String DEFAULT_ZHIPU_MODEL = "glm-4.6v-flash";
+    private static final String DEFAULT_AI_SUFFIX = "\n\n请一步步独立推理这道行测题，重点分析题干语境呼应与选项差异，给出最终答案。";
 
-          cat << 'EOF' > build.gradle
-          plugins {
-              id 'com.android.application' version '8.5.2'
-          }
-          android {
-              namespace 'com.fenbi.zhipuocr'
-              compileSdk 34
-              defaultConfig {
-                  applicationId "com.fenbi.zhipuocr"
-                  minSdk 24
-                  targetSdk 34
-                  versionCode 1
-                  versionName "1.0"
-              }
-              compileOptions {
-                  sourceCompatibility JavaVersion.VERSION_17
-                  targetCompatibility JavaVersion.VERSION_17
-              }
-          }
-          EOF
+    private volatile boolean isCancelled = false;
 
-          cat << 'EOF' > src/main/AndroidManifest.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.INTERNET" />
-              <application
-                  android:label="智谱行测提字"
-                  android:icon="@android:drawable/ic_menu_edit">
-                  <activity
-                      android:name=".MainActivity"
-                      android:exported="true"
-                      android:windowSoftInputMode="adjustResize"
-                      android:theme="@android:style/Theme.Translucent.NoTitleBar">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
-                      </intent-filter>
-                      <intent-filter>
-                          <action android:name="android.intent.action.SEND" />
-                          <category android:name="android.intent.category.DEFAULT" />
-                          <data android:mimeType="image/*" />
-                      </intent-filter>
-                  </activity>
-              </application>
-          </manifest>
-          EOF
+    private static class EncodedImage {
+        final String mimeType;
+        final byte[] bytes;
 
-          cat << 'EOF' > src/main/java/com/fenbi/zhipuocr/MainActivity.java
-          package com.fenbi.zhipuocr;
+        EncodedImage(String mimeType, byte[] bytes) {
+            this.mimeType = mimeType;
+            this.bytes = bytes;
+        }
+    }
 
-          import android.app.Activity;
-          import android.app.AlertDialog;
-          import android.content.ClipData;
-          import android.content.ClipboardManager;
-          import android.content.Context;
-          import android.content.Intent;
-          import android.content.SharedPreferences;
-          import android.graphics.Bitmap;
-          import android.graphics.BitmapFactory;
-          import android.net.Uri;
-          import android.os.Bundle;
-          import android.os.Handler;
-          import android.os.Looper;
-          import android.util.Base64;
-          import android.widget.CheckBox;
-          import android.widget.EditText;
-          import android.widget.LinearLayout;
-          import android.widget.ScrollView;
-          import android.widget.TextView;
-          import android.widget.Toast;
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        handleIntent(getIntent());
+    }
 
-          import org.json.JSONArray;
-          import org.json.JSONObject;
+    private void handleIntent(Intent intent) {
+        SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String apiUrl = sp.getString(KEY_URL, DEFAULT_ZHIPU_URL).trim();
+        String model = sp.getString(KEY_MODEL, DEFAULT_ZHIPU_MODEL).trim();
+        String apiKey = sp.getString(KEY_API_KEY, "").trim();
 
-          import java.io.BufferedReader;
-          import java.io.ByteArrayOutputStream;
-          import java.io.InputStream;
-          import java.io.InputStreamReader;
-          import java.io.OutputStream;
-          import java.net.HttpURLConnection;
-          import java.net.URL;
-          import java.nio.charset.StandardCharsets;
+        if (intent != null && Intent.ACTION_SEND.equals(intent.getAction())
+                && intent.getType() != null && intent.getType().startsWith("image/")) {
+            Uri imageUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (imageUri == null) {
+                Toast.makeText(this, "未获取到截屏图片", Toast.LENGTH_SHORT).show();
+                finish();
+                return;
+            }
+            if (apiKey.isEmpty()) {
+                showConfigDialog(imageUri);
+            } else {
+                startZhipuOcr(imageUri, apiUrl, model, apiKey);
+            }
+        } else {
+            showConfigDialog(null);
+        }
+    }
 
-          public class MainActivity extends Activity {
-              private static final String PREFS = "zhipu_ocr_prefs";
-              private static final String KEY_URL = "api_url";
-              private static final String KEY_MODEL = "model_name";
-              private static final String KEY_API_KEY = "api_key";
-              private static final String KEY_SHOW_VERIFY = "show_verify_dialog";
+    private void showConfigDialog(final Uri pendingImageUri) {
+        SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (20 * getResources().getDisplayMetrics().density);
+        layout.setPadding(pad, pad, pad, pad);
 
-              private static final String DEFAULT_ZHIPU_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
-              private static final String DEFAULT_ZHIPU_MODEL = "glm-4v-flash";
-              private static final String DEFAULT_AI_SUFFIX = "\n\n请一步步独立推理这道行测题，重点分析题干语境呼应与选项差异，给出最终答案。";
+        TextView tv1 = new TextView(this);
+        tv1.setText("1. 智谱接口地址 (默认已填好):");
+        layout.addView(tv1);
 
-              private volatile boolean isCancelled = false;
+        final EditText etUrl = new EditText(this);
+        etUrl.setText(sp.getString(KEY_URL, DEFAULT_ZHIPU_URL));
+        layout.addView(etUrl);
 
-              @Override
-              protected void onCreate(Bundle savedInstanceState) {
-                  super.onCreate(savedInstanceState);
-                  handleIntent(getIntent());
-              }
+        TextView tv2 = new TextView(this);
+        tv2.setText("\n2. 视觉模型名称 (推荐 glm-4.6v-flash 免费):");
+        layout.addView(tv2);
 
-              private void handleIntent(Intent intent) {
-                  SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
-                  String apiUrl = sp.getString(KEY_URL, DEFAULT_ZHIPU_URL).trim();
-                  String model = sp.getString(KEY_MODEL, DEFAULT_ZHIPU_MODEL).trim();
-                  String apiKey = sp.getString(KEY_API_KEY, "").trim();
+        final EditText etModel = new EditText(this);
+        etModel.setText(sp.getString(KEY_MODEL, DEFAULT_ZHIPU_MODEL));
+        layout.addView(etModel);
 
-                  if (intent != null && Intent.ACTION_SEND.equals(intent.getAction())
-                          && intent.getType() != null && intent.getType().startsWith("image/")) {
-                      Uri imageUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
-                      if (imageUri == null) {
-                          Toast.makeText(this, "未获取到截屏图片", Toast.LENGTH_SHORT).show();
-                          finish();
-                          return;
-                      }
-                      if (apiKey.isEmpty()) {
-                          showConfigDialog(imageUri);
-                      } else {
-                          startZhipuOcr(imageUri, apiUrl, model, apiKey);
-                      }
-                  } else {
-                      showConfigDialog(null);
-                  }
-              }
+        TextView tv3 = new TextView(this);
+        tv3.setText("\n3. 智谱 API Key (必填):");
+        layout.addView(tv3);
 
-              private void showConfigDialog(final Uri pendingImageUri) {
-                  SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
-                  LinearLayout layout = new LinearLayout(this);
-                  layout.setOrientation(LinearLayout.VERTICAL);
-                  int pad = (int) (20 * getResources().getDisplayMetrics().density);
-                  layout.setPadding(pad, pad, pad, pad);
+        final EditText etKey = new EditText(this);
+        etKey.setHint("粘贴你在 open.bigmodel.cn 获取的 API Key");
+        etKey.setText(sp.getString(KEY_API_KEY, ""));
+        layout.addView(etKey);
 
-                  TextView tv1 = new TextView(this);
-                  tv1.setText("1. 智谱接口地址 (默认已填好):");
-                  layout.addView(tv1);
+        final CheckBox cbVerify = new CheckBox(this);
+        cbVerify.setText("识别后弹出文字核对/编辑框 (推荐)");
+        cbVerify.setChecked(sp.getBoolean(KEY_SHOW_VERIFY, true));
+        LinearLayout.LayoutParams cbParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        cbParams.topMargin = (int) (12 * getResources().getDisplayMetrics().density);
+        layout.addView(cbVerify, cbParams);
 
-                  final EditText etUrl = new EditText(this);
-                  etUrl.setText(sp.getString(KEY_URL, DEFAULT_ZHIPU_URL));
-                  layout.addView(etUrl);
+        new AlertDialog.Builder(this)
+                .setTitle("智谱行测提字配置")
+                .setView(layout)
+                .setCancelable(false)
+                .setPositiveButton("保存配置", (d, w) -> {
+                    String u = etUrl.getText().toString().trim();
+                    String m = etModel.getText().toString().trim();
+                    String k = etKey.getText().toString().trim();
+                    boolean showVerify = cbVerify.isChecked();
+                    if (u.isEmpty()) u = DEFAULT_ZHIPU_URL;
+                    if (m.isEmpty()) m = DEFAULT_ZHIPU_MODEL;
 
-                  TextView tv2 = new TextView(this);
-                  tv2.setText("\n2. 视觉模型名称 (默认 glm-4v-flash 永久免费):");
-                  layout.addView(tv2);
+                    sp.edit()
+                            .putString(KEY_URL, u)
+                            .putString(KEY_MODEL, m)
+                            .putString(KEY_API_KEY, k)
+                            .putBoolean(KEY_SHOW_VERIFY, showVerify)
+                            .apply();
 
-                  final EditText etModel = new EditText(this);
-                  etModel.setText(sp.getString(KEY_MODEL, DEFAULT_ZHIPU_MODEL));
-                  layout.addView(etModel);
+                    Toast.makeText(this, "✅ 配置已保存", Toast.LENGTH_SHORT).show();
+                    if (pendingImageUri != null && !k.isEmpty()) {
+                        startZhipuOcr(pendingImageUri, u, m, k);
+                    } else {
+                        finish();
+                    }
+                })
+                .setNegativeButton("关闭", (d, w) -> finish())
+                .show();
+    }
 
-                  TextView tv3 = new TextView(this);
-                  tv3.setText("\n3. 智谱 API Key (必填):");
-                  layout.addView(tv3);
+    private EncodedImage loadAndCompressImage(Uri imageUri) throws Exception {
+        InputStream is = getContentResolver().openInputStream(imageUri);
+        Bitmap raw = BitmapFactory.decodeStream(is);
+        if (is != null) is.close();
+        if (raw == null) throw new Exception("无法读取截屏图片");
 
-                  final EditText etKey = new EditText(this);
-                  etKey.setHint("粘贴你在 open.bigmodel.cn 获取的 API Key");
-                  etKey.setText(sp.getString(KEY_API_KEY, ""));
-                  layout.addView(etKey);
+        // 提高分辨率上限，避免横屏宽图汉字被压糊
+        int maxSide = 2048;
+        int w = raw.getWidth();
+        int h = raw.getHeight();
+        Bitmap scaled = raw;
+        if (w > maxSide || h > maxSide) {
+            float ratio = Math.min((float) maxSide / w, (float) maxSide / h);
+            scaled = Bitmap.createScaledBitmap(raw, Math.round(w * ratio), Math.round(h * ratio), true);
+            if (scaled != raw) {
+                raw.recycle();
+            }
+        }
 
-                  final CheckBox cbVerify = new CheckBox(this);
-                  cbVerify.setText("识别后弹出文字核对/编辑框 (推荐)");
-                  cbVerify.setChecked(sp.getBoolean(KEY_SHOW_VERIFY, true));
-                  LinearLayout.LayoutParams cbParams = new LinearLayout.LayoutParams(
-                          LinearLayout.LayoutParams.WRAP_CONTENT,
-                          LinearLayout.LayoutParams.WRAP_CONTENT);
-                  cbParams.topMargin = (int) (12 * getResources().getDisplayMetrics().density);
-                  layout.addView(cbVerify, cbParams);
+        // 文字截图优先无损 PNG；超过 1.5MB 再回退高画质 JPEG
+        ByteArrayOutputStream pngOut = new ByteArrayOutputStream();
+        scaled.compress(Bitmap.CompressFormat.PNG, 100, pngOut);
+        byte[] pngBytes = pngOut.toByteArray();
+        if (pngBytes.length <= 1500 * 1024) {
+            scaled.recycle();
+            return new EncodedImage("image/png", pngBytes);
+        }
 
-                  new AlertDialog.Builder(this)
-                          .setTitle("智谱行测提字配置")
-                          .setView(layout)
-                          .setCancelable(false)
-                          .setPositiveButton("保存配置", (d, w) -> {
-                              String u = etUrl.getText().toString().trim();
-                              String m = etModel.getText().toString().trim();
-                              String k = etKey.getText().toString().trim();
-                              boolean showVerify = cbVerify.isChecked();
-                              if (u.isEmpty()) u = DEFAULT_ZHIPU_URL;
-                              if (m.isEmpty()) m = DEFAULT_ZHIPU_MODEL;
+        ByteArrayOutputStream jpgOut = new ByteArrayOutputStream();
+        scaled.compress(Bitmap.CompressFormat.JPEG, 92, jpgOut);
+        scaled.recycle();
+        return new EncodedImage("image/jpeg", jpgOut.toByteArray());
+    }
 
-                              sp.edit()
-                                      .putString(KEY_URL, u)
-                                      .putString(KEY_MODEL, m)
-                                      .putString(KEY_API_KEY, k)
-                                      .putBoolean(KEY_SHOW_VERIFY, showVerify)
-                                      .apply();
+    private String readStream(InputStream is) throws Exception {
+        if (is == null) return "";
+        BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
+        StringBuilder sb = new StringBuilder();
+        String line;
+        while ((line = br.readLine()) != null) {
+            sb.append(line).append("\n");
+        }
+        br.close();
+        return sb.toString();
+    }
 
-                              Toast.makeText(this, "✅ 配置已保存", Toast.LENGTH_SHORT).show();
-                              if (pendingImageUri != null && !k.isEmpty()) {
-                                  startZhipuOcr(pendingImageUri, u, m, k);
-                              } else {
-                                  finish();
-                              }
-                          })
-                          .setNegativeButton("关闭", (d, w) -> finish())
-                          .show();
-              }
+    private void startZhipuOcr(final Uri imageUri, final String apiUrl, final String model, final String apiKey) {
+        isCancelled = false;
+        final AlertDialog loadingDialog = new AlertDialog.Builder(this)
+                .setMessage("🚀 智谱 " + model + " 正在提取题目（保留下划线 ______）...")
+                .setCancelable(false)
+                .setNegativeButton("取消", (d, w) -> {
+                    isCancelled = true;
+                    finish();
+                })
+                .create();
+        loadingDialog.show();
 
-              private byte[] loadAndCompressImage(Uri imageUri) throws Exception {
-                  InputStream is = getContentResolver().openInputStream(imageUri);
-                  Bitmap raw = BitmapFactory.decodeStream(is);
-                  if (is != null) is.close();
-                  if (raw == null) throw new Exception("无法读取截屏图片");
+        new Thread(() -> {
+            try {
+                EncodedImage image = loadAndCompressImage(imageUri);
+                String rawText = callZhipuVisionApi(image, apiUrl, model, apiKey);
+                String recognizedText = cleanOcrResult(rawText);
 
-                  int maxSide = 1024;
-                  int w = raw.getWidth();
-                  int h = raw.getHeight();
-                  Bitmap scaled = raw;
-                  if (w > maxSide || h > maxSide) {
-                      float ratio = Math.min((float) maxSide / w, (float) maxSide / h);
-                      scaled = Bitmap.createScaledBitmap(raw, Math.round(w * ratio), Math.round(h * ratio), true);
-                  }
-                  ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                  scaled.compress(Bitmap.CompressFormat.JPEG, 80, baos);
-                  return baos.toByteArray();
-              }
+                if (isCancelled) return;
+                if (recognizedText.isEmpty()) {
+                    throw new Exception("未提取到题目文字");
+                }
 
-              private String readStream(InputStream is) throws Exception {
-                  if (is == null) return "";
-                  BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
-                  StringBuilder sb = new StringBuilder();
-                  String line;
-                  while ((line = br.readLine()) != null) {
-                      sb.append(line).append("\n");
-                  }
-                  br.close();
-                  return sb.toString();
-              }
+                SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+                final boolean showVerify = sp.getBoolean(KEY_SHOW_VERIFY, true);
 
-              private void startZhipuOcr(final Uri imageUri, final String apiUrl, final String model, final String apiKey) {
-                  isCancelled = false;
-                  final AlertDialog loadingDialog = new AlertDialog.Builder(this)
-                          .setMessage("🚀 智谱 " + model + " 正在提取题目（保留下划线 ______）...")
-                          .setCancelable(false)
-                          .setNegativeButton("取消", (d, w) -> {
-                              isCancelled = true;
-                              finish();
-                          })
-                          .create();
-                  loadingDialog.show();
+                runOnUiThread(() -> {
+                    if (loadingDialog.isShowing()) loadingDialog.dismiss();
+                    if (showVerify) {
+                        showVerifyAndEditDialog(recognizedText);
+                    } else {
+                        copyAndExit(recognizedText, "✅ 已自动复制题目到剪贴板！");
+                    }
+                });
+            } catch (Exception e) {
+                if (isCancelled) return;
+                runOnUiThread(() -> {
+                    if (loadingDialog.isShowing()) loadingDialog.dismiss();
+                    Toast.makeText(MainActivity.this, "❌ " + e.getMessage(), Toast.LENGTH_LONG).show();
+                    finish();
+                });
+            }
+        }).start();
+    }
 
-                  new Thread(() -> {
-                      try {
-                          byte[] jpegBytes = loadAndCompressImage(imageUri);
-                          String recognizedText = callZhipuVisionApi(jpegBytes, apiUrl, model, apiKey);
+    private void showVerifyAndEditDialog(String initialText) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        cm.setPrimaryClip(ClipData.newPlainText("FenbiZhipuOCR", initialText));
 
-                          if (isCancelled) return;
-                          if (recognizedText == null || recognizedText.isEmpty()) {
-                              throw new Exception("未提取到题目文字");
-                          }
+        ScrollView scrollView = new ScrollView(this);
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (16 * getResources().getDisplayMetrics().density);
+        container.setPadding(pad, pad / 2, pad, pad / 2);
 
-                          SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
-                          final boolean showVerify = sp.getBoolean(KEY_SHOW_VERIFY, true);
+        final EditText etResult = new EditText(this);
+        etResult.setText(initialText);
+        etResult.setTextSize(15);
+        etResult.setMinLines(6);
+        etResult.setMaxLines(14);
+        container.addView(etResult);
+        scrollView.addView(container);
 
-                          runOnUiThread(() -> {
-                              if (loadingDialog.isShowing()) loadingDialog.dismiss();
-                              if (showVerify) {
-                                  showVerifyAndEditDialog(recognizedText);
-                              } else {
-                                  copyAndExit(recognizedText, "✅ 已自动复制题目到剪贴板！");
-                              }
-                          });
-                      } catch (Exception e) {
-                          if (isCancelled) return;
-                          runOnUiThread(() -> {
-                              if (loadingDialog.isShowing()) loadingDialog.dismiss();
-                              Toast.makeText(MainActivity.this, "❌ " + e.getMessage(), Toast.LENGTH_LONG).show();
-                              finish();
-                          });
-                      }
-                  }).start();
-              }
+        new AlertDialog.Builder(this)
+                .setTitle("✅ 识别完成（可核对或直接修改）")
+                .setView(scrollView)
+                .setCancelable(false)
+                .setPositiveButton("确认复制", (d, w) -> {
+                    String edited = etResult.getText().toString().trim();
+                    copyAndExit(edited, "✅ 已复制题目到剪贴板！");
+                })
+                .setNeutralButton("复制+附带解题指令", (d, w) -> {
+                    String edited = etResult.getText().toString().trim() + DEFAULT_AI_SUFFIX;
+                    copyAndExit(edited, "✅ 已复制【题目+解题指令】到剪贴板！");
+                })
+                .setNegativeButton("关闭", (d, w) -> finish())
+                .show();
+    }
 
-              private void showVerifyAndEditDialog(String initialText) {
-                  // 先自动写入一次剪贴板兜底，防止误触关闭丢失
-                  ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                  cm.setPrimaryClip(ClipData.newPlainText("FenbiZhipuOCR", initialText));
+    private void copyAndExit(String text, String toastMsg) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        cm.setPrimaryClip(ClipData.newPlainText("FenbiZhipuOCR", text));
+        Toast.makeText(MainActivity.this, toastMsg, Toast.LENGTH_SHORT).show();
+        new Handler(Looper.getMainLooper()).postDelayed(this::finish, 220);
+    }
 
-                  ScrollView scrollView = new ScrollView(this);
-                  LinearLayout container = new LinearLayout(this);
-                  container.setOrientation(LinearLayout.VERTICAL);
-                  int pad = (int) (16 * getResources().getDisplayMetrics().density);
-                  container.setPadding(pad, pad / 2, pad, pad / 2);
+    private String callZhipuVisionApi(EncodedImage image, String apiUrl, String model, String apiKey) throws Exception {
+        String base64Image = Base64.encodeToString(image.bytes, Base64.NO_WRAP);
+        JSONObject payload = new JSONObject();
+        payload.put("model", model);
+        payload.put("temperature", 0.1);
+        payload.put("max_tokens", 2048);
 
-                  final EditText etResult = new EditText(this);
-                  etResult.setText(initialText);
-                  etResult.setTextSize(15);
-                  etResult.setMinLines(6);
-                  etResult.setMaxLines(14);
-                  container.addView(etResult);
-                  scrollView.addView(container);
+        // GLM-4.6V 系列默认带思考模式，纯 OCR 关闭思考可提速并减少冗余
+        String lowerModel = model.toLowerCase(Locale.ROOT);
+        if (lowerModel.startsWith("glm-4.6v")) {
+            JSONObject thinkingObj = new JSONObject();
+            thinkingObj.put("type", "disabled");
+            payload.put("thinking", thinkingObj);
+        }
 
-                  new AlertDialog.Builder(this)
-                          .setTitle("✅ 识别完成（可核对或直接修改）")
-                          .setView(scrollView)
-                          .setCancelable(false)
-                          .setPositiveButton("确认复制", (d, w) -> {
-                              String edited = etResult.getText().toString().trim();
-                              copyAndExit(edited, "✅ 已复制题目到剪贴板！");
-                          })
-                          .setNeutralButton("复制+附带解题指令", (d, w) -> {
-                              String edited = etResult.getText().toString().trim() + DEFAULT_AI_SUFFIX;
-                              copyAndExit(edited, "✅ 已复制【题目+解题指令】到剪贴板！");
-                          })
-                          .setNegativeButton("关闭", (d, w) -> finish())
-                          .show();
-              }
+        JSONArray messages = new JSONArray();
+        JSONObject userMsg = new JSONObject();
+        userMsg.put("role", "user");
 
-              private void copyAndExit(String text, String toastMsg) {
-                  ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                  cm.setPrimaryClip(ClipData.newPlainText("FenbiZhipuOCR", text));
-                  Toast.makeText(MainActivity.this, toastMsg, Toast.LENGTH_SHORT).show();
-                  new Handler(Looper.getMainLooper()).postDelayed(this::finish, 220);
-              }
+        JSONArray contentArr = new JSONArray();
+        JSONObject imgPart = new JSONObject();
+        imgPart.put("type", "image_url");
+        JSONObject imgUrlObj = new JSONObject();
+        imgUrlObj.put("url", "data:" + image.mimeType + ";base64," + base64Image);
+        imgPart.put("image_url", imgUrlObj);
+        contentArr.put(imgPart);
 
-              private String callZhipuVisionApi(byte[] jpegBytes, String apiUrl, String model, String apiKey) throws Exception {
-                  String base64Image = Base64.encodeToString(jpegBytes, Base64.NO_WRAP);
-                  JSONObject payload = new JSONObject();
-                  payload.put("model", model);
-                  payload.put("temperature", 0.1);
+        JSONObject txtPart = new JSONObject();
+        txtPart.put("type", "text");
+        txtPart.put("text", "请严格按照图片从上到下的顺序，逐字转录图中的行测题目，所有内容只输出一遍：\n"
+                + "1. 从顶部题号和题干完整转录，逐字忠实于原图，严禁凭语境猜测或改写词语。\n"
+                + "2. 题干中的填空横线统一输出为 ______（六个下划线）。\n"
+                + "3. 题干之后紧接着输出 A、B、C、D 四个选项，每行一个，格式为“A. 内容”，切勿重复输出选项。\n"
+                + "4. 忽略顶部按钮图标、选项圆圈红绿颜色以及可能出现的答案或解析区。\n"
+                + "5. 直接输出纯文本，不要包含任何开场白、说明或 Markdown 代码块。");
+        contentArr.put(txtPart);
 
-                  JSONArray messages = new JSONArray();
-                  JSONObject userMsg = new JSONObject();
-                  userMsg.put("role", "user");
+        userMsg.put("content", contentArr);
+        messages.put(userMsg);
+        payload.put("messages", messages);
 
-                  JSONArray contentArr = new JSONArray();
-                  JSONObject imgPart = new JSONObject();
-                  imgPart.put("type", "image_url");
-                  JSONObject imgUrlObj = new JSONObject();
-                  imgUrlObj.put("url", "data:image/jpeg;base64," + base64Image);
-                  imgPart.put("image_url", imgUrlObj);
-                  contentArr.put(imgPart);
+        HttpURLConnection conn = (HttpURLConnection) new URL(apiUrl).openConnection();
+        try {
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(45000);
+            conn.setUseCaches(false);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+            conn.setRequestProperty("Content-Type", "application/json");
 
-                  JSONObject txtPart = new JSONObject();
-                  txtPart.put("type", "text");
-                  txtPart.put("text", "请精准提取图片中的行测题目文本，严格遵守以下规则：\n"
-                          + "1. 完整提取【题干】，题干中的填空横线必须统一还原为 ______（六个下划线）。\n"
-                          + "2. 完整提取【A、B、C、D四个选项】，每个选项单独一行，格式统一为“A. xxx”、“B. xxx”、“C. xxx”、“D. xxx”（即使图片中选项字母被红绿圆圈包裹，也请按顺序输出A. B. C. D.）。\n"
-                          + "3. 严禁输出任何红绿颜色提示、对错标记、正确答案或解析文字。\n"
-                          + "4. 不要输出任何开场白或代码块符号，直接输出提取后的纯文本。");
-                  contentArr.put(txtPart);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            int code = conn.getResponseCode();
+            if (code != 200) {
+                throw new Exception("智谱接口报错(" + code + "): " + readStream(conn.getErrorStream()));
+            }
+            JSONObject resJson = new JSONObject(readStream(conn.getInputStream()));
+            return resJson.getJSONArray("choices")
+                    .getJSONObject(0)
+                    .getJSONObject("message")
+                    .getString("content")
+                    .trim();
+        } finally {
+            conn.disconnect();
+        }
+    }
 
-                  userMsg.put("content", contentArr);
-                  messages.put(userMsg);
-                  payload.put("messages", messages);
+    private String cleanOcrResult(String rawText) {
+        if (rawText == null) return "";
+        String text = rawText.trim();
+        // 清理首尾误带的 Markdown 代码块围栏
+        text = text.replaceAll("^```[a-zA-Z]*\\s*", "").replaceAll("\\s*```$", "").trim();
+        text = text.replace("\r\n", "\n").replace("\r", "\n");
+        text = text.replaceAll("\n{3,}", "\n\n");
 
-                  HttpURLConnection conn = (HttpURLConnection) new URL(apiUrl).openConnection();
-                  try {
-                      conn.setRequestMethod("POST");
-                      conn.setConnectTimeout(15000);
-                      conn.setReadTimeout(30000);
-                      conn.setUseCaches(false);
-                      conn.setDoOutput(true);
-                      conn.setRequestProperty("Authorization", "Bearer " + apiKey);
-                      conn.setRequestProperty("Content-Type", "application/json");
+        // 检测并剔除模型复读的第二组 A-D 选项块
+        String[] lines = text.split("\n");
+        Pattern optA = Pattern.compile("^A[\\.、．]\\s*(.+)$");
+        Pattern optB = Pattern.compile("^B[\\.、．]\\s*(.+)$");
+        int firstAIdx = -1;
+        String firstANorm = null;
 
-                      try (OutputStream os = conn.getOutputStream()) {
-                          os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
-                      }
-                      int code = conn.getResponseCode();
-                      if (code != 200) {
-                          throw new Exception("智谱接口报错(" + code + "): " + readStream(conn.getErrorStream()));
-                      }
-                      JSONObject resJson = new JSONObject(readStream(conn.getInputStream()));
-                      return resJson.getJSONArray("choices")
-                              .getJSONObject(0)
-                              .getJSONObject("message")
-                              .getString("content")
-                              .trim();
-                  } finally {
-                      conn.disconnect();
-                  }
-              }
-          }
-          EOF
+        for (int i = 0; i < lines.length; i++) {
+            String trimmed = lines[i].trim();
+            Matcher mA = optA.matcher(trimmed);
+            if (mA.matches() && hasOptionBNearby(lines, i, optB)) {
+                String norm = mA.group(1).replaceAll("[\\s\\p{P}]", "");
+                if (firstAIdx == -1) {
+                    firstAIdx = i;
+                    firstANorm = norm;
+                } else if (norm.equals(firstANorm) || isMostlySame(norm, firstANorm)) {
+                    StringBuilder sb = new StringBuilder();
+                    for (int j = 0; j < i; j++) {
+                        sb.append(lines[j]).append("\n");
+                    }
+                    return sb.toString().trim();
+                }
+            }
+        }
+        return text;
+    }
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+    private boolean hasOptionBNearby(String[] lines, int aIdx, Pattern optB) {
+        int limit = Math.min(lines.length, aIdx + 4);
+        for (int j = aIdx + 1; j < limit; j++) {
+            if (optB.matcher(lines[j].trim()).matches()) {
+                return true;
+            }
+        }
+        return false;
+    }
 
-      - name: Upload Compiled APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: Fenbi-ZhipuOCR-APK
-          path: build/outputs/apk/debug/*.apk
+    private boolean isMostlySame(String a, String b) {
+        if (a == null || b == null || a.isEmpty() || b.isEmpty()) return false;
+        int len = Math.min(a.length(), b.length());
+        int same = 0;
+        for (int i = 0; i < len; i++) {
+            if (a.charAt(i) == b.charAt(i)) same++;
+        }
+        return (float) same / Math.max(a.length(), b.length()) >= 0.7f;
+    }
+}
