@@ -1,0 +1,293 @@
+name: Build Fenbi PaddleVL APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate Android Project Files
+        run: |
+          mkdir -p src/main/java/com/fenbi/ocr
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "FenbiPaddleVL"
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'com.android.application' version '8.5.2'
+          }
+          android {
+              namespace 'com.fenbi.ocr'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.fenbi.ocr"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application
+                  android:label="飞桨下划线提字"
+                  android:icon="@android:drawable/ic_menu_edit">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:theme="@android:style/Theme.Translucent.NoTitleBar">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.SEND" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:mimeType="image/*" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > src/main/java/com/fenbi/ocr/MainActivity.java
+          package com.fenbi.ocr;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android:content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.util.Base64;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.io.BufferedReader;
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.io.InputStreamReader;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.nio.charset.StandardCharsets;
+
+          public class MainActivity extends Activity {
+              private static final String PREFS = "paddle_vl_prefs";
+              private static final String KEY_URL = "api_url";
+              private static final String KEY_TOKEN = "api_token";
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  handleIntent(getIntent());
+              }
+
+              private void handleIntent(Intent intent) {
+                  SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+                  String apiUrl = sp.getString(KEY_URL, "").trim();
+                  String token = sp.getString(KEY_TOKEN, "").trim();
+
+                  if (intent != null && Intent.ACTION_SEND.equals(intent.getAction())
+                          && intent.getType() != null && intent.getType().startsWith("image/")) {
+                      Uri imageUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                      if (imageUri == null) {
+                          Toast.makeText(this, "未获取到截屏图片", Toast.LENGTH_SHORT).show();
+                          finish();
+                          return;
+                      }
+                      if (apiUrl.isEmpty() || token.isEmpty()) {
+                          showConfigDialog(imageUri);
+                      } else {
+                          startOnlineOcr(imageUri, apiUrl, token);
+                      }
+                  } else {
+                      showConfigDialog(null);
+                  }
+              }
+
+              private void showConfigDialog(final Uri pendingImageUri) {
+                  SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+                  LinearLayout layout = new LinearLayout(this);
+                  layout.setOrientation(LinearLayout.VERTICAL);
+                  int pad = (int) (20 * getResources().getDisplayMetrics().density);
+                  layout.setPadding(pad, pad, pad, pad);
+
+                  TextView tv1 = new TextView(this);
+                  tv1.setText("1. 飞桨 PaddleOCR-VL API_URL:");
+                  layout.addView(tv1);
+
+                  final EditText etUrl = new EditText(this);
+                  etUrl.setHint("https://xxx.aistudio-app.com/layout-parsing");
+                  etUrl.setText(sp.getString(KEY_URL, ""));
+                  layout.addView(etUrl);
+
+                  TextView tv2 = new TextView(this);
+                  tv2.setText("\n2. 飞桨 Access Token:");
+                  layout.addView(tv2);
+
+                  final EditText etToken = new EditText(this);
+                  etToken.setHint("粘贴你的 Token");
+                  etToken.setText(sp.getString(KEY_TOKEN, ""));
+                  layout.addView(etToken);
+
+                  new AlertDialog.Builder(this)
+                          .setTitle("飞桨下划线提字配置")
+                          .setView(layout)
+                          .setCancelable(false)
+                          .setPositiveButton("保存", (d, w) -> {
+                              String u = etUrl.getText().toString().trim();
+                              String t = etToken.getText().toString().trim();
+                              sp.edit().putString(KEY_URL, u).putString(KEY_TOKEN, t).apply();
+                              Toast.makeText(this, "✅ 配置已保存", Toast.LENGTH_SHORT).show();
+                              if (pendingImageUri != null && !u.isEmpty() && !t.isEmpty()) {
+                                  startOnlineOcr(pendingImageUri, u, t);
+                              } else {
+                                  finish();
+                              }
+                          })
+                          .setNegativeButton("取消", (d, w) -> finish())
+                          .show();
+              }
+
+              private void startOnlineOcr(final Uri imageUri, final String apiUrl, final String token) {
+                  final AlertDialog loadingDialog = new AlertDialog.Builder(this)
+                          .setMessage("⏳ 正在提取题目（保留下划线 ______）...")
+                          .setCancelable(false)
+                          .create();
+                  loadingDialog.show();
+
+                  new Thread(() -> {
+                      try {
+                          InputStream is = getContentResolver().openInputStream(imageUri);
+                          Bitmap bitmap = BitmapFactory.decodeStream(is);
+                          if (is != null) is.close();
+
+                          ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                          bitmap.compress(Bitmap.CompressFormat.JPEG, 90, baos);
+                          String base64Image = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+
+                          JSONObject payload = new JSONObject();
+                          payload.put("file", base64Image);
+                          payload.put("fileType", 1);
+                          payload.put("useDocOrientationClassify", false);
+                          payload.put("useDocUnwarping", false);
+                          payload.put("useChartRecognition", false);
+
+                          URL url = new URL(apiUrl);
+                          HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                          conn.setRequestMethod("POST");
+                          conn.setConnectTimeout(15000);
+                          conn.setReadTimeout(30000);
+                          conn.setRequestProperty("Authorization", "token " + token);
+                          conn.setRequestProperty("Content-Type", "application/json");
+                          conn.setDoOutput(true);
+
+                          try (OutputStream os = conn.getOutputStream()) {
+                              os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+                          }
+
+                          int code = conn.getResponseCode();
+                          if (code == 200) {
+                              BufferedReader br = new BufferedReader(
+                                      new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
+                              StringBuilder sb = new StringBuilder();
+                              String line;
+                              while ((line = br.readLine()) != null) sb.append(line);
+                              br.close();
+
+                              JSONObject resJson = new JSONObject(sb.toString());
+                              JSONArray arr = resJson.getJSONObject("result").getJSONArray("layoutParsingResults");
+                              StringBuilder md = new StringBuilder();
+                              for (int i = 0; i < arr.length(); i++) {
+                                  md.append(arr.getJSONObject(i).getJSONObject("markdown").getString("text")).append("\n");
+                              }
+                              final String resultText = md.toString().trim();
+
+                              runOnUiThread(() -> {
+                                  ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                                  cm.setPrimaryClip(ClipData.newPlainText("FenbiOCR", resultText));
+                                  Toast.makeText(MainActivity.this, "✅ 已复制带下划线题目到剪贴板！", Toast.LENGTH_SHORT).show();
+                                  new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                                      if (loadingDialog.isShowing()) loadingDialog.dismiss();
+                                      finish();
+                                  }, 250);
+                              });
+                          } else {
+                              runOnUiThread(() -> {
+                                  if (loadingDialog.isShowing()) loadingDialog.dismiss();
+                                  Toast.makeText(MainActivity.this, "❌ API请求失败，状态码: " + code, Toast.LENGTH_LONG).show();
+                                  finish();
+                              });
+                          }
+                      } catch (Exception e) {
+                          runOnUiThread(() -> {
+                              if (loadingDialog.isShowing()) loadingDialog.dismiss();
+                              Toast.makeText(MainActivity.this, "❌ 识别出错: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                              finish();
+                          });
+                      }
+                  }).start();
+              }
+          }
+          EOF
+
+      - name: Fix Typo & Build Debug APK
+        run: |
+          sed -i 's/android:content.Context/android.content.Context/g' src/main/java/com/fenbi/ocr/MainActivity.java
+          gradle assembleDebug --no-daemon
+
+      - name: Upload Compiled APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Fenbi-PaddleVL-OCR-APK
+          path: build/outputs/apk/debug/*.apk
