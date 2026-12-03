@@ -1,4 +1,4 @@
-name: Build Fenbi PaddleVL v2 APK
+name: Build Fenbi PaddleVL v3 APK
 
 on:
   push:
@@ -52,8 +52,8 @@ jobs:
                   applicationId "com.fenbi.ocr"
                   minSdk 24
                   targetSdk 34
-                  versionCode 2
-                  versionName "2.0"
+                  versionCode 3
+                  versionName "3.0"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -103,6 +103,8 @@ jobs:
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.Looper;
+          import android.util.Base64;
+          import android.widget.Button;
           import android.widget.EditText;
           import android.widget.LinearLayout;
           import android.widget.TextView;
@@ -116,18 +118,25 @@ jobs:
           import java.io.DataOutputStream;
           import java.io.InputStream;
           import java.io.InputStreamReader;
+          import java.io.OutputStream;
           import java.net.HttpURLConnection;
           import java.net.URL;
           import java.nio.charset.StandardCharsets;
 
           public class MainActivity extends Activity {
-              private static final String PREFS = "paddle_vl_v2_prefs";
+              private static final String PREFS = "paddle_vl_v3_prefs";
               private static final String KEY_URL = "job_url";
               private static final String KEY_MODEL = "model_name";
               private static final String KEY_TOKEN = "api_token";
 
-              private static final String DEFAULT_JOB_URL = "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs";
-              private static final String DEFAULT_MODEL = "PaddleOCR-VL-1.6";
+              private static final String PADDLE_JOB_URL = "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs";
+              // 默认改用排队少得多的 1.5 模型（同样完美识别下划线 ______）
+              private static final String PADDLE_DEFAULT_MODEL = "PaddleOCR-VL-1.5";
+
+              private static final String ZHIPU_SYNC_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
+              private static final String ZHIPU_DEFAULT_MODEL = "glm-4v-flash";
+
+              private volatile boolean isCancelled = false;
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
@@ -137,8 +146,8 @@ jobs:
 
               private void handleIntent(Intent intent) {
                   SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
-                  String jobUrl = sp.getString(KEY_URL, DEFAULT_JOB_URL).trim();
-                  String model = sp.getString(KEY_MODEL, DEFAULT_MODEL).trim();
+                  String jobUrl = sp.getString(KEY_URL, PADDLE_JOB_URL).trim();
+                  String model = sp.getString(KEY_MODEL, PADDLE_DEFAULT_MODEL).trim();
                   String token = sp.getString(KEY_TOKEN, "").trim();
 
                   if (intent != null && Intent.ACTION_SEND.equals(intent.getAction())
@@ -152,7 +161,7 @@ jobs:
                       if (token.isEmpty()) {
                           showConfigDialog(imageUri);
                       } else {
-                          startAsyncOcrJob(imageUri, jobUrl, model, token);
+                          startOcrRouter(imageUri, jobUrl, model, token);
                       }
                   } else {
                       showConfigDialog(null);
@@ -163,54 +172,94 @@ jobs:
                   SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
                   LinearLayout layout = new LinearLayout(this);
                   layout.setOrientation(LinearLayout.VERTICAL);
-                  int pad = (int) (20 * getResources().getDisplayMetrics().density);
+                  int pad = (int) (18 * getResources().getDisplayMetrics().density);
                   layout.setPadding(pad, pad, pad, pad);
 
-                  TextView tv1 = new TextView(this);
-                  tv1.setText("1. JOB_URL (默认已填好):");
-                  layout.addView(tv1);
-
                   final EditText etUrl = new EditText(this);
-                  etUrl.setText(sp.getString(KEY_URL, DEFAULT_JOB_URL));
+                  final EditText etModel = new EditText(this);
+                  final EditText etToken = new EditText(this);
+
+                  LinearLayout btnRow = new LinearLayout(this);
+                  btnRow.setOrientation(LinearLayout.HORIZONTAL);
+
+                  Button btnPaddle = new Button(this);
+                  btnPaddle.setText("预设1:飞桨(推荐VL-1.5)");
+                  btnPaddle.setOnClickListener(v -> {
+                      etUrl.setText(PADDLE_JOB_URL);
+                      etModel.setText(PADDLE_DEFAULT_MODEL);
+                      Toast.makeText(this, "已填入飞桨 VL-1.5（排队更少）", Toast.LENGTH_SHORT).show();
+                  });
+                  btnRow.addView(btnPaddle);
+
+                  Button btnZhipu = new Button(this);
+                  btnZhipu.setText("预设2:智谱(0排队2秒出)");
+                  btnZhipu.setOnClickListener(v -> {
+                      etUrl.setText(ZHIPU_SYNC_URL);
+                      etModel.setText(ZHIPU_DEFAULT_MODEL);
+                      Toast.makeText(this, "已填入智谱免费实时接口，请填智谱API Key", Toast.LENGTH_SHORT).show();
+                  });
+                  btnRow.addView(btnZhipu);
+                  layout.addView(btnRow);
+
+                  TextView tv1 = new TextView(this);
+                  tv1.setText("\n1. 接口地址 URL:");
+                  layout.addView(tv1);
+                  etUrl.setText(sp.getString(KEY_URL, PADDLE_JOB_URL));
                   layout.addView(etUrl);
 
                   TextView tv2 = new TextView(this);
-                  tv2.setText("\n2. MODEL (默认已填好):");
+                  tv2.setText("\n2. 模型名称 (飞桨可填 PaddleOCR-VL-1.5 或 PaddleOCR-VL 或 PaddleOCR-VL-1.6):");
                   layout.addView(tv2);
-
-                  final EditText etModel = new EditText(this);
-                  etModel.setText(sp.getString(KEY_MODEL, DEFAULT_MODEL));
+                  etModel.setText(sp.getString(KEY_MODEL, PADDLE_DEFAULT_MODEL));
                   layout.addView(etModel);
 
                   TextView tv3 = new TextView(this);
-                  tv3.setText("\n3. 飞桨 Access Token (必填):");
+                  tv3.setText("\n3. Token / API Key (必填):");
                   layout.addView(tv3);
-
-                  final EditText etToken = new EditText(this);
-                  etToken.setHint("粘贴你的 TOKEN");
+                  etToken.setHint("粘贴你的飞桨TOKEN 或 智谱Key");
                   etToken.setText(sp.getString(KEY_TOKEN, ""));
                   layout.addView(etToken);
 
                   new AlertDialog.Builder(this)
-                          .setTitle("飞桨 VL-1.6 提字配置")
+                          .setTitle("下划线提字配置 (V3双引擎版)")
                           .setView(layout)
                           .setCancelable(false)
                           .setPositiveButton("保存", (d, w) -> {
                               String u = etUrl.getText().toString().trim();
                               String m = etModel.getText().toString().trim();
                               String t = etToken.getText().toString().trim();
-                              if (u.isEmpty()) u = DEFAULT_JOB_URL;
-                              if (m.isEmpty()) m = DEFAULT_MODEL;
+                              if (u.isEmpty()) u = PADDLE_JOB_URL;
+                              if (m.isEmpty()) m = PADDLE_DEFAULT_MODEL;
                               sp.edit().putString(KEY_URL, u).putString(KEY_MODEL, m).putString(KEY_TOKEN, t).apply();
                               Toast.makeText(this, "✅ 配置已保存", Toast.LENGTH_SHORT).show();
                               if (pendingImageUri != null && !t.isEmpty()) {
-                                  startAsyncOcrJob(pendingImageUri, u, m, t);
+                                  startOcrRouter(pendingImageUri, u, m, t);
                               } else {
                                   finish();
                               }
                           })
-                          .setNegativeButton("取消", (d, w) -> finish())
+                          .setNegativeButton("关闭", (d, w) -> finish())
                           .show();
+              }
+
+              private byte[] loadAndCompressImage(Uri imageUri) throws Exception {
+                  InputStream is = getContentResolver().openInputStream(imageUri);
+                  Bitmap raw = BitmapFactory.decodeStream(is);
+                  if (is != null) is.close();
+                  if (raw == null) throw new Exception("无法解码截屏图片");
+
+                  // 关键优化：将平板 2.5K 大图等比例缩小到长边不超过 1080px，大幅加快上传与大模型视觉编码速度
+                  int maxSide = 1080;
+                  int w = raw.getWidth();
+                  int h = raw.getHeight();
+                  Bitmap scaled = raw;
+                  if (w > maxSide || h > maxSide) {
+                      float ratio = Math.min((float) maxSide / w, (float) maxSide / h);
+                      scaled = Bitmap.createScaledBitmap(raw, Math.round(w * ratio), Math.round(h * ratio), true);
+                  }
+                  ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                  scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos);
+                  return baos.toByteArray();
               }
 
               private String readStream(InputStream is) throws Exception {
@@ -225,151 +274,49 @@ jobs:
                   return sb.toString();
               }
 
-              private void startAsyncOcrJob(final Uri imageUri, final String jobUrl, final String model, final String token) {
+              private void startOcrRouter(final Uri imageUri, final String apiUrl, final String model, final String token) {
+                  isCancelled = false;
                   final AlertDialog loadingDialog = new AlertDialog.Builder(this)
-                          .setMessage("⏳ 正在上传截图至飞桨 " + model + "...")
+                          .setMessage("⏳ 正在压缩图片并上传 (" + model + ")...")
                           .setCancelable(false)
+                          .setNegativeButton("取消", (d, w) -> {
+                              isCancelled = true;
+                              finish();
+                          })
                           .create();
                   loadingDialog.show();
 
                   new Thread(() -> {
                       try {
-                          // 1. 读取截屏图片并压缩为 JPEG 字节数组
-                          InputStream is = getContentResolver().openInputStream(imageUri);
-                          Bitmap bitmap = BitmapFactory.decodeStream(is);
-                          if (is != null) is.close();
+                          byte[] jpegBytes = loadAndCompressImage(imageUri);
+                          String finalResult;
 
-                          ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                          bitmap.compress(Bitmap.CompressFormat.JPEG, 90, baos);
-                          byte[] jpegBytes = baos.toByteArray();
-
-                          // 2. 使用 multipart/form-data 提交异步解析任务
-                          String boundary = "----FenbiPaddleBoundary" + System.currentTimeMillis();
-                          String CRLF = "\r\n";
-                          URL url = new URL(jobUrl);
-                          HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                          conn.setRequestMethod("POST");
-                          conn.setConnectTimeout(15000);
-                          conn.setReadTimeout(30000);
-                          conn.setDoOutput(true);
-                          conn.setDoInput(true);
-                          conn.setUseCaches(false);
-                          conn.setRequestProperty("Authorization", "bearer " + token);
-                          conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
-
-                          String optionalPayload = "{\"useDocOrientationClassify\":false,\"useDocUnwarping\":false,\"useChartRecognition\":false}";
-
-                          try (DataOutputStream dos = new DataOutputStream(conn.getOutputStream())) {
-                              // model 字段
-                              dos.writeBytes("--" + boundary + CRLF);
-                              dos.writeBytes("Content-Disposition: form-data; name=\"model\"" + CRLF + CRLF);
-                              dos.write(model.getBytes(StandardCharsets.UTF_8));
-                              dos.writeBytes(CRLF);
-
-                              // optionalPayload 字段
-                              dos.writeBytes("--" + boundary + CRLF);
-                              dos.writeBytes("Content-Disposition: form-data; name=\"optionalPayload\"" + CRLF + CRLF);
-                              dos.write(optionalPayload.getBytes(StandardCharsets.UTF_8));
-                              dos.writeBytes(CRLF);
-
-                              // file 二进制图片字段
-                              dos.writeBytes("--" + boundary + CRLF);
-                              dos.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"screenshot.jpg\"" + CRLF);
-                              dos.writeBytes("Content-Type: image/jpeg" + CRLF + CRLF);
-                              dos.write(jpegBytes);
-                              dos.writeBytes(CRLF);
-
-                              dos.writeBytes("--" + boundary + "--" + CRLF);
-                              dos.flush();
+                          if (apiUrl.contains("chat/completions")) {
+                              // 走同步实时视觉大模型引擎（0排队，2秒直出）
+                              runOnUiThread(() -> loadingDialog.setMessage("🚀 实时引擎识别中 (" + model + ")..."));
+                              finalResult = callSyncVisionApi(jpegBytes, apiUrl, model, token);
+                          } else {
+                              // 走飞桨异步任务引擎（已做图片瘦身 + 防缓存轮询优化）
+                              finalResult = callPaddleAsyncJobApi(jpegBytes, apiUrl, model, token, loadingDialog);
                           }
 
-                          int submitCode = conn.getResponseCode();
-                          if (submitCode != 200) {
-                              String err = readStream(conn.getErrorStream());
-                              throw new Exception("提交失败(" + submitCode + "): " + err);
+                          if (isCancelled) return;
+                          if (finalResult == null || finalResult.isEmpty()) {
+                              throw new Exception("未提取到题目文字");
                           }
 
-                          JSONObject submitJson = new JSONObject(readStream(conn.getInputStream()));
-                          if (!submitJson.has("data") || submitJson.isNull("data")) {
-                              throw new Exception("未返回jobId: " + submitJson.toString());
-                          }
-                          String jobId = submitJson.getJSONObject("data").getString("jobId");
-
-                          // 3. 轮询任务状态直到 state == "done"
-                          String jsonlUrl = null;
-                          for (int i = 1; i <= 40; i++) {
-                              final int step = i;
-                              runOnUiThread(() -> loadingDialog.setMessage("⏳ 飞桨正在提取下划线题干 (" + step + "s)..."));
-                              Thread.sleep(1000);
-
-                              URL pollUrl = new URL(jobUrl + "/" + jobId);
-                              HttpURLConnection pollConn = (HttpURLConnection) pollUrl.openConnection();
-                              pollConn.setRequestMethod("GET");
-                              pollConn.setConnectTimeout(10000);
-                              pollConn.setReadTimeout(15000);
-                              pollConn.setRequestProperty("Authorization", "bearer " + token);
-
-                              if (pollConn.getResponseCode() != 200) {
-                                  throw new Exception("轮询失败 HTTP " + pollConn.getResponseCode());
-                              }
-                              JSONObject pollJson = new JSONObject(readStream(pollConn.getInputStream()));
-                              JSONObject dataObj = pollJson.getJSONObject("data");
-                              String state = dataObj.optString("state", "");
-
-                              if ("done".equals(state)) {
-                                  jsonlUrl = dataObj.getJSONObject("resultUrl").getString("jsonUrl");
-                                  break;
-                              } else if ("failed".equals(state)) {
-                                  throw new Exception("解析失败: " + dataObj.optString("errorMsg", "未知原因"));
-                              }
-                          }
-
-                          if (jsonlUrl == null || jsonlUrl.isEmpty()) {
-                              throw new Exception("解析超时，请重试");
-                          }
-
-                          // 4. 下载 jsonUrl 提取 Markdown 文本（含下划线 ______）
-                          HttpURLConnection resConn = (HttpURLConnection) new URL(jsonlUrl).openConnection();
-                          resConn.setRequestMethod("GET");
-                          resConn.setConnectTimeout(15000);
-                          resConn.setReadTimeout(20000);
-                          String jsonlText = readStream(resConn.getInputStream());
-
-                          StringBuilder md = new StringBuilder();
-                          for (String line : jsonlText.split("\n")) {
-                              line = line.trim();
-                              if (line.isEmpty()) continue;
-                              JSONObject lineObj = new JSONObject(line);
-                              if (lineObj.has("result")) {
-                                  JSONObject resObj = lineObj.getJSONObject("result");
-                                  if (resObj.has("layoutParsingResults")) {
-                                      JSONArray arr = resObj.getJSONArray("layoutParsingResults");
-                                      for (int k = 0; k < arr.length(); k++) {
-                                          JSONObject item = arr.getJSONObject(k);
-                                          if (item.has("markdown")) {
-                                              md.append(item.getJSONObject("markdown").optString("text", "")).append("\n");
-                                          }
-                                      }
-                                  }
-                              }
-                          }
-
-                          final String finalResult = md.toString().trim();
-                          if (finalResult.isEmpty()) {
-                              throw new Exception("未提取到文字内容");
-                          }
-
+                          final String textToCopy = finalResult;
                           runOnUiThread(() -> {
                               ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                              cm.setPrimaryClip(ClipData.newPlainText("FenbiOCR", finalResult));
+                              cm.setPrimaryClip(ClipData.newPlainText("FenbiOCR", textToCopy));
                               Toast.makeText(MainActivity.this, "✅ 已复制带下划线题目到剪贴板！", Toast.LENGTH_SHORT).show();
                               new Handler(Looper.getMainLooper()).postDelayed(() -> {
                                   if (loadingDialog.isShowing()) loadingDialog.dismiss();
                                   finish();
                               }, 250);
                           });
-
                       } catch (Exception e) {
+                          if (isCancelled) return;
                           runOnUiThread(() -> {
                               if (loadingDialog.isShowing()) loadingDialog.dismiss();
                               Toast.makeText(MainActivity.this, "❌ " + e.getMessage(), Toast.LENGTH_LONG).show();
@@ -377,6 +324,188 @@ jobs:
                           });
                       }
                   }).start();
+              }
+
+              // 引擎 B：同步实时视觉接口（智谱 GLM-4V-Flash 等，0排队秒出）
+              private String callSyncVisionApi(byte[] jpegBytes, String apiUrl, String model, String token) throws Exception {
+                  String base64Image = Base64.encodeToString(jpegBytes, Base64.NO_WRAP);
+                  JSONObject payload = new JSONObject();
+                  payload.put("model", model);
+                  payload.put("temperature", 0.1);
+
+                  JSONArray messages = new JSONArray();
+                  JSONObject userMsg = new JSONObject();
+                  userMsg.put("role", "user");
+
+                  JSONArray contentArr = new JSONArray();
+                  JSONObject imgPart = new JSONObject();
+                  imgPart.put("type", "image_url");
+                  JSONObject imgUrlObj = new JSONObject();
+                  imgUrlObj.put("url", "data:image/jpeg;base64," + base64Image);
+                  imgPart.put("image_url", imgUrlObj);
+                  contentArr.put(imgPart);
+
+                  JSONObject txtPart = new JSONObject();
+                  txtPart.put("type", "text");
+                  txtPart.put("text", "请仅提取图片中的【题干】（必须完整保留填空下划线 ______）和【A、B、C、D四个选项的文字】。严禁输出任何红绿颜色提示、正确答案或解析。不要任何开场白，直接输出纯题目文本。");
+                  contentArr.put(txtPart);
+
+                  userMsg.put("content", contentArr);
+                  messages.put(userMsg);
+                  payload.put("messages", messages);
+
+                  HttpURLConnection conn = (HttpURLConnection) new URL(apiUrl).openConnection();
+                  try {
+                      conn.setRequestMethod("POST");
+                      conn.setConnectTimeout(15000);
+                      conn.setReadTimeout(30000);
+                      conn.setUseCaches(false);
+                      conn.setDoOutput(true);
+                      conn.setRequestProperty("Authorization", "Bearer " + token);
+                      conn.setRequestProperty("Content-Type", "application/json");
+
+                      try (OutputStream os = conn.getOutputStream()) {
+                          os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+                      }
+                      int code = conn.getResponseCode();
+                      if (code != 200) {
+                          throw new Exception("实时接口报错(" + code + "): " + readStream(conn.getErrorStream()));
+                      }
+                      JSONObject resJson = new JSONObject(readStream(conn.getInputStream()));
+                      return resJson.getJSONArray("choices")
+                              .getJSONObject(0)
+                              .getJSONObject("message")
+                              .getString("content")
+                              .trim();
+                  } finally {
+                      conn.disconnect();
+                  }
+              }
+
+              // 引擎 A：飞桨异步接口（含防缓存 + 状态实时显示 + 90秒容错）
+              private String callPaddleAsyncJobApi(byte[] jpegBytes, String jobUrl, String model, String token, AlertDialog loadingDialog) throws Exception {
+                  String boundary = "----FenbiPaddleBoundary" + System.currentTimeMillis();
+                  String CRLF = "\r\n";
+                  HttpURLConnection conn = (HttpURLConnection) new URL(jobUrl).openConnection();
+                  String jobId;
+                  try {
+                      conn.setRequestMethod("POST");
+                      conn.setConnectTimeout(15000);
+                      conn.setReadTimeout(30000);
+                      conn.setDoOutput(true);
+                      conn.setDoInput(true);
+                      conn.setUseCaches(false);
+                      conn.setRequestProperty("Connection", "close");
+                      conn.setRequestProperty("Authorization", "bearer " + token);
+                      conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+
+                      String optionalPayload = "{\"useDocOrientationClassify\":false,\"useDocUnwarping\":false,\"useChartRecognition\":false}";
+
+                      try (DataOutputStream dos = new DataOutputStream(conn.getOutputStream())) {
+                          dos.writeBytes("--" + boundary + CRLF);
+                          dos.writeBytes("Content-Disposition: form-data; name=\"model\"" + CRLF + CRLF);
+                          dos.write(model.getBytes(StandardCharsets.UTF_8));
+                          dos.writeBytes(CRLF);
+
+                          dos.writeBytes("--" + boundary + CRLF);
+                          dos.writeBytes("Content-Disposition: form-data; name=\"optionalPayload\"" + CRLF + CRLF);
+                          dos.write(optionalPayload.getBytes(StandardCharsets.UTF_8));
+                          dos.writeBytes(CRLF);
+
+                          dos.writeBytes("--" + boundary + CRLF);
+                          dos.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"q.jpg\"" + CRLF);
+                          dos.writeBytes("Content-Type: image/jpeg" + CRLF + CRLF);
+                          dos.write(jpegBytes);
+                          dos.writeBytes(CRLF);
+
+                          dos.writeBytes("--" + boundary + "--" + CRLF);
+                          dos.flush();
+                      }
+
+                      int submitCode = conn.getResponseCode();
+                      if (submitCode != 200) {
+                          throw new Exception("提交失败(" + submitCode + "): " + readStream(conn.getErrorStream()));
+                      }
+                      JSONObject submitJson = new JSONObject(readStream(conn.getInputStream()));
+                      jobId = submitJson.getJSONObject("data").getString("jobId");
+                  } finally {
+                      conn.disconnect();
+                  }
+
+                  String jsonlUrl = null;
+                  // 每 2 秒轮询一次，最多等待 90 秒，防止高频请求被网关限流
+                  for (int i = 1; i <= 45; i++) {
+                      if (isCancelled) return "";
+                      Thread.sleep(2000);
+                      if (isCancelled) return "";
+
+                      final int elapsed = i * 2;
+                      // 加上时间戳参数 ?_t= 彻底杜绝安卓 HttpURLConnection 缓存旧的 pending 状态
+                      URL pollUrl = new URL(jobUrl + "/" + jobId + "?_t=" + System.currentTimeMillis());
+                      HttpURLConnection pollConn = (HttpURLConnection) pollUrl.openConnection();
+                      try {
+                          pollConn.setRequestMethod("GET");
+                          pollConn.setConnectTimeout(10000);
+                          pollConn.setReadTimeout(15000);
+                          pollConn.setUseCaches(false);
+                          pollConn.setRequestProperty("Cache-Control", "no-cache");
+                          pollConn.setRequestProperty("Connection", "close");
+                          pollConn.setRequestProperty("Authorization", "bearer " + token);
+
+                          if (pollConn.getResponseCode() != 200) {
+                              continue;
+                          }
+                          JSONObject pollJson = new JSONObject(readStream(pollConn.getInputStream()));
+                          JSONObject dataObj = pollJson.getJSONObject("data");
+                          final String state = dataObj.optString("state", "unknown");
+
+                          if ("done".equals(state)) {
+                              jsonlUrl = dataObj.getJSONObject("resultUrl").getString("jsonUrl");
+                              break;
+                          } else if ("failed".equals(state)) {
+                              throw new Exception("解析失败: " + dataObj.optString("errorMsg", "未知错误"));
+                          } else {
+                              String stateDesc = "pending".equals(state) ? "飞桨队列排队中" : "飞桨GPU识别中";
+                              runOnUiThread(() -> loadingDialog.setMessage("⏳ " + stateDesc + " (" + model + " | " + elapsed + "s)..."));
+                          }
+                      } finally {
+                          pollConn.disconnect();
+                      }
+                  }
+
+                  if (jsonlUrl == null || jsonlUrl.isEmpty()) {
+                      throw new Exception("飞桨排队超过90秒，建议在设置中切换为 PaddleOCR-VL-1.5 或智谱实时接口");
+                  }
+
+                  HttpURLConnection resConn = (HttpURLConnection) new URL(jsonlUrl).openConnection();
+                  try {
+                      resConn.setRequestMethod("GET");
+                      resConn.setConnectTimeout(15000);
+                      resConn.setReadTimeout(20000);
+                      String jsonlText = readStream(resConn.getInputStream());
+
+                      StringBuilder md = new StringBuilder();
+                      for (String line : jsonlText.split("\n")) {
+                          line = line.trim();
+                          if (line.isEmpty()) continue;
+                          JSONObject lineObj = new JSONObject(line);
+                          if (lineObj.has("result")) {
+                              JSONObject resObj = lineObj.getJSONObject("result");
+                              if (resObj.has("layoutParsingResults")) {
+                                  JSONArray arr = resObj.getJSONArray("layoutParsingResults");
+                                  for (int k = 0; k < arr.length(); k++) {
+                                      JSONObject item = arr.getJSONObject(k);
+                                      if (item.has("markdown")) {
+                                          md.append(item.getJSONObject("markdown").optString("text", "")).append("\n");
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                      return md.toString().trim();
+                  } finally {
+                      resConn.disconnect();
+                  }
               }
           }
           EOF
@@ -387,5 +516,5 @@ jobs:
       - name: Upload Compiled APK
         uses: actions/upload-artifact@v4
         with:
-          name: Fenbi-PaddleVL-v2-APK
+          name: Fenbi-PaddleVL-v3-APK
           path: build/outputs/apk/debug/*.apk
