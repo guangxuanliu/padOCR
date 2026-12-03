@@ -313,4 +313,79 @@ jobs:
                                   throw new Exception("轮询失败 HTTP " + pollConn.getResponseCode());
                               }
                               JSONObject pollJson = new JSONObject(readStream(pollConn.getInputStream()));
-                              JSONObject dataO
+                              JSONObject dataObj = pollJson.getJSONObject("data");
+                              String state = dataObj.optString("state", "");
+
+                              if ("done".equals(state)) {
+                                  jsonlUrl = dataObj.getJSONObject("resultUrl").getString("jsonUrl");
+                                  break;
+                              } else if ("failed".equals(state)) {
+                                  throw new Exception("解析失败: " + dataObj.optString("errorMsg", "未知原因"));
+                              }
+                          }
+
+                          if (jsonlUrl == null || jsonlUrl.isEmpty()) {
+                              throw new Exception("解析超时，请重试");
+                          }
+
+                          // 4. 下载 jsonUrl 提取 Markdown 文本（含下划线 ______）
+                          HttpURLConnection resConn = (HttpURLConnection) new URL(jsonlUrl).openConnection();
+                          resConn.setRequestMethod("GET");
+                          resConn.setConnectTimeout(15000);
+                          resConn.setReadTimeout(20000);
+                          String jsonlText = readStream(resConn.getInputStream());
+
+                          StringBuilder md = new StringBuilder();
+                          for (String line : jsonlText.split("\n")) {
+                              line = line.trim();
+                              if (line.isEmpty()) continue;
+                              JSONObject lineObj = new JSONObject(line);
+                              if (lineObj.has("result")) {
+                                  JSONObject resObj = lineObj.getJSONObject("result");
+                                  if (resObj.has("layoutParsingResults")) {
+                                      JSONArray arr = resObj.getJSONArray("layoutParsingResults");
+                                      for (int k = 0; k < arr.length(); k++) {
+                                          JSONObject item = arr.getJSONObject(k);
+                                          if (item.has("markdown")) {
+                                              md.append(item.getJSONObject("markdown").optString("text", "")).append("\n");
+                                          }
+                                      }
+                                  }
+                              }
+                          }
+
+                          final String finalResult = md.toString().trim();
+                          if (finalResult.isEmpty()) {
+                              throw new Exception("未提取到文字内容");
+                          }
+
+                          runOnUiThread(() -> {
+                              ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                              cm.setPrimaryClip(ClipData.newPlainText("FenbiOCR", finalResult));
+                              Toast.makeText(MainActivity.this, "✅ 已复制带下划线题目到剪贴板！", Toast.LENGTH_SHORT).show();
+                              new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                                  if (loadingDialog.isShowing()) loadingDialog.dismiss();
+                                  finish();
+                              }, 250);
+                          });
+
+                      } catch (Exception e) {
+                          runOnUiThread(() -> {
+                              if (loadingDialog.isShowing()) loadingDialog.dismiss();
+                              Toast.makeText(MainActivity.this, "❌ " + e.getMessage(), Toast.LENGTH_LONG).show();
+                              finish();
+                          });
+                      }
+                  }).start();
+              }
+          }
+          EOF
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload Compiled APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Fenbi-PaddleVL-v2-APK
+          path: build/outputs/apk/debug/*.apk
