@@ -1,4 +1,4 @@
-name: Build Fenbi PaddleVL v3 APK
+name: Build Fenbi ZhipuOCR APK
 
 on:
   push:
@@ -21,7 +21,7 @@ jobs:
 
       - name: Generate Android Project Files
         run: |
-          mkdir -p src/main/java/com/fenbi/ocr
+          mkdir -p src/main/java/com/fenbi/zhipuocr
 
           cat << 'EOF' > settings.gradle
           pluginManagement {
@@ -38,7 +38,7 @@ jobs:
                   mavenCentral()
               }
           }
-          rootProject.name = "FenbiPaddleVL"
+          rootProject.name = "FenbiZhipuOCR"
           EOF
 
           cat << 'EOF' > build.gradle
@@ -46,14 +46,14 @@ jobs:
               id 'com.android.application' version '8.5.2'
           }
           android {
-              namespace 'com.fenbi.ocr'
+              namespace 'com.fenbi.zhipuocr'
               compileSdk 34
               defaultConfig {
-                  applicationId "com.fenbi.ocr"
+                  applicationId "com.fenbi.zhipuocr"
                   minSdk 24
                   targetSdk 34
-                  versionCode 3
-                  versionName "3.0"
+                  versionCode 1
+                  versionName "1.0"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -67,11 +67,12 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
               <application
-                  android:label="飞桨下划线提字"
+                  android:label="智谱行测提字"
                   android:icon="@android:drawable/ic_menu_edit">
                   <activity
                       android:name=".MainActivity"
                       android:exported="true"
+                      android:windowSoftInputMode="adjustResize"
                       android:theme="@android:style/Theme.Translucent.NoTitleBar">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -87,8 +88,8 @@ jobs:
           </manifest>
           EOF
 
-          cat << 'EOF' > src/main/java/com/fenbi/ocr/MainActivity.java
-          package com.fenbi.ocr;
+          cat << 'EOF' > src/main/java/com/fenbi/zhipuocr/MainActivity.java
+          package com.fenbi.zhipuocr;
 
           import android.app.Activity;
           import android.app.AlertDialog;
@@ -104,9 +105,10 @@ jobs:
           import android.os.Handler;
           import android.os.Looper;
           import android.util.Base64;
-          import android.widget.Button;
+          import android.widget.CheckBox;
           import android.widget.EditText;
           import android.widget.LinearLayout;
+          import android.widget.ScrollView;
           import android.widget.TextView;
           import android.widget.Toast;
 
@@ -115,7 +117,6 @@ jobs:
 
           import java.io.BufferedReader;
           import java.io.ByteArrayOutputStream;
-          import java.io.DataOutputStream;
           import java.io.InputStream;
           import java.io.InputStreamReader;
           import java.io.OutputStream;
@@ -124,17 +125,15 @@ jobs:
           import java.nio.charset.StandardCharsets;
 
           public class MainActivity extends Activity {
-              private static final String PREFS = "paddle_vl_v3_prefs";
-              private static final String KEY_URL = "job_url";
+              private static final String PREFS = "zhipu_ocr_prefs";
+              private static final String KEY_URL = "api_url";
               private static final String KEY_MODEL = "model_name";
-              private static final String KEY_TOKEN = "api_token";
+              private static final String KEY_API_KEY = "api_key";
+              private static final String KEY_SHOW_VERIFY = "show_verify_dialog";
 
-              private static final String PADDLE_JOB_URL = "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs";
-              // 默认改用排队少得多的 1.5 模型（同样完美识别下划线 ______）
-              private static final String PADDLE_DEFAULT_MODEL = "PaddleOCR-VL-1.5";
-
-              private static final String ZHIPU_SYNC_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
-              private static final String ZHIPU_DEFAULT_MODEL = "glm-4v-flash";
+              private static final String DEFAULT_ZHIPU_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
+              private static final String DEFAULT_ZHIPU_MODEL = "glm-4v-flash";
+              private static final String DEFAULT_AI_SUFFIX = "\n\n请一步步独立推理这道行测题，重点分析题干语境呼应与选项差异，给出最终答案。";
 
               private volatile boolean isCancelled = false;
 
@@ -146,9 +145,9 @@ jobs:
 
               private void handleIntent(Intent intent) {
                   SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
-                  String jobUrl = sp.getString(KEY_URL, PADDLE_JOB_URL).trim();
-                  String model = sp.getString(KEY_MODEL, PADDLE_DEFAULT_MODEL).trim();
-                  String token = sp.getString(KEY_TOKEN, "").trim();
+                  String apiUrl = sp.getString(KEY_URL, DEFAULT_ZHIPU_URL).trim();
+                  String model = sp.getString(KEY_MODEL, DEFAULT_ZHIPU_MODEL).trim();
+                  String apiKey = sp.getString(KEY_API_KEY, "").trim();
 
                   if (intent != null && Intent.ACTION_SEND.equals(intent.getAction())
                           && intent.getType() != null && intent.getType().startsWith("image/")) {
@@ -158,10 +157,10 @@ jobs:
                           finish();
                           return;
                       }
-                      if (token.isEmpty()) {
+                      if (apiKey.isEmpty()) {
                           showConfigDialog(imageUri);
                       } else {
-                          startOcrRouter(imageUri, jobUrl, model, token);
+                          startZhipuOcr(imageUri, apiUrl, model, apiKey);
                       }
                   } else {
                       showConfigDialog(null);
@@ -172,68 +171,65 @@ jobs:
                   SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
                   LinearLayout layout = new LinearLayout(this);
                   layout.setOrientation(LinearLayout.VERTICAL);
-                  int pad = (int) (18 * getResources().getDisplayMetrics().density);
+                  int pad = (int) (20 * getResources().getDisplayMetrics().density);
                   layout.setPadding(pad, pad, pad, pad);
 
-                  final EditText etUrl = new EditText(this);
-                  final EditText etModel = new EditText(this);
-                  final EditText etToken = new EditText(this);
-
-                  LinearLayout btnRow = new LinearLayout(this);
-                  btnRow.setOrientation(LinearLayout.HORIZONTAL);
-
-                  Button btnPaddle = new Button(this);
-                  btnPaddle.setText("预设1:飞桨(推荐VL-1.5)");
-                  btnPaddle.setOnClickListener(v -> {
-                      etUrl.setText(PADDLE_JOB_URL);
-                      etModel.setText(PADDLE_DEFAULT_MODEL);
-                      Toast.makeText(this, "已填入飞桨 VL-1.5（排队更少）", Toast.LENGTH_SHORT).show();
-                  });
-                  btnRow.addView(btnPaddle);
-
-                  Button btnZhipu = new Button(this);
-                  btnZhipu.setText("预设2:智谱(0排队2秒出)");
-                  btnZhipu.setOnClickListener(v -> {
-                      etUrl.setText(ZHIPU_SYNC_URL);
-                      etModel.setText(ZHIPU_DEFAULT_MODEL);
-                      Toast.makeText(this, "已填入智谱免费实时接口，请填智谱API Key", Toast.LENGTH_SHORT).show();
-                  });
-                  btnRow.addView(btnZhipu);
-                  layout.addView(btnRow);
-
                   TextView tv1 = new TextView(this);
-                  tv1.setText("\n1. 接口地址 URL:");
+                  tv1.setText("1. 智谱接口地址 (默认已填好):");
                   layout.addView(tv1);
-                  etUrl.setText(sp.getString(KEY_URL, PADDLE_JOB_URL));
+
+                  final EditText etUrl = new EditText(this);
+                  etUrl.setText(sp.getString(KEY_URL, DEFAULT_ZHIPU_URL));
                   layout.addView(etUrl);
 
                   TextView tv2 = new TextView(this);
-                  tv2.setText("\n2. 模型名称 (飞桨可填 PaddleOCR-VL-1.5 或 PaddleOCR-VL 或 PaddleOCR-VL-1.6):");
+                  tv2.setText("\n2. 视觉模型名称 (默认 glm-4v-flash 永久免费):");
                   layout.addView(tv2);
-                  etModel.setText(sp.getString(KEY_MODEL, PADDLE_DEFAULT_MODEL));
+
+                  final EditText etModel = new EditText(this);
+                  etModel.setText(sp.getString(KEY_MODEL, DEFAULT_ZHIPU_MODEL));
                   layout.addView(etModel);
 
                   TextView tv3 = new TextView(this);
-                  tv3.setText("\n3. Token / API Key (必填):");
+                  tv3.setText("\n3. 智谱 API Key (必填):");
                   layout.addView(tv3);
-                  etToken.setHint("粘贴你的飞桨TOKEN 或 智谱Key");
-                  etToken.setText(sp.getString(KEY_TOKEN, ""));
-                  layout.addView(etToken);
+
+                  final EditText etKey = new EditText(this);
+                  etKey.setHint("粘贴你在 open.bigmodel.cn 获取的 API Key");
+                  etKey.setText(sp.getString(KEY_API_KEY, ""));
+                  layout.addView(etKey);
+
+                  final CheckBox cbVerify = new CheckBox(this);
+                  cbVerify.setText("识别后弹出文字核对/编辑框 (推荐)");
+                  cbVerify.setChecked(sp.getBoolean(KEY_SHOW_VERIFY, true));
+                  LinearLayout.LayoutParams cbParams = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.WRAP_CONTENT,
+                          LinearLayout.LayoutParams.WRAP_CONTENT);
+                  cbParams.topMargin = (int) (12 * getResources().getDisplayMetrics().density);
+                  layout.addView(cbVerify, cbParams);
 
                   new AlertDialog.Builder(this)
-                          .setTitle("下划线提字配置 (V3双引擎版)")
+                          .setTitle("智谱行测提字配置")
                           .setView(layout)
                           .setCancelable(false)
-                          .setPositiveButton("保存", (d, w) -> {
+                          .setPositiveButton("保存配置", (d, w) -> {
                               String u = etUrl.getText().toString().trim();
                               String m = etModel.getText().toString().trim();
-                              String t = etToken.getText().toString().trim();
-                              if (u.isEmpty()) u = PADDLE_JOB_URL;
-                              if (m.isEmpty()) m = PADDLE_DEFAULT_MODEL;
-                              sp.edit().putString(KEY_URL, u).putString(KEY_MODEL, m).putString(KEY_TOKEN, t).apply();
+                              String k = etKey.getText().toString().trim();
+                              boolean showVerify = cbVerify.isChecked();
+                              if (u.isEmpty()) u = DEFAULT_ZHIPU_URL;
+                              if (m.isEmpty()) m = DEFAULT_ZHIPU_MODEL;
+
+                              sp.edit()
+                                      .putString(KEY_URL, u)
+                                      .putString(KEY_MODEL, m)
+                                      .putString(KEY_API_KEY, k)
+                                      .putBoolean(KEY_SHOW_VERIFY, showVerify)
+                                      .apply();
+
                               Toast.makeText(this, "✅ 配置已保存", Toast.LENGTH_SHORT).show();
-                              if (pendingImageUri != null && !t.isEmpty()) {
-                                  startOcrRouter(pendingImageUri, u, m, t);
+                              if (pendingImageUri != null && !k.isEmpty()) {
+                                  startZhipuOcr(pendingImageUri, u, m, k);
                               } else {
                                   finish();
                               }
@@ -246,10 +242,9 @@ jobs:
                   InputStream is = getContentResolver().openInputStream(imageUri);
                   Bitmap raw = BitmapFactory.decodeStream(is);
                   if (is != null) is.close();
-                  if (raw == null) throw new Exception("无法解码截屏图片");
+                  if (raw == null) throw new Exception("无法读取截屏图片");
 
-                  // 关键优化：将平板 2.5K 大图等比例缩小到长边不超过 1080px，大幅加快上传与大模型视觉编码速度
-                  int maxSide = 1080;
+                  int maxSide = 1024;
                   int w = raw.getWidth();
                   int h = raw.getHeight();
                   Bitmap scaled = raw;
@@ -258,7 +253,7 @@ jobs:
                       scaled = Bitmap.createScaledBitmap(raw, Math.round(w * ratio), Math.round(h * ratio), true);
                   }
                   ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                  scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos);
+                  scaled.compress(Bitmap.CompressFormat.JPEG, 80, baos);
                   return baos.toByteArray();
               }
 
@@ -274,10 +269,10 @@ jobs:
                   return sb.toString();
               }
 
-              private void startOcrRouter(final Uri imageUri, final String apiUrl, final String model, final String token) {
+              private void startZhipuOcr(final Uri imageUri, final String apiUrl, final String model, final String apiKey) {
                   isCancelled = false;
                   final AlertDialog loadingDialog = new AlertDialog.Builder(this)
-                          .setMessage("⏳ 正在压缩图片并上传 (" + model + ")...")
+                          .setMessage("🚀 智谱 " + model + " 正在提取题目（保留下划线 ______）...")
                           .setCancelable(false)
                           .setNegativeButton("取消", (d, w) -> {
                               isCancelled = true;
@@ -289,31 +284,23 @@ jobs:
                   new Thread(() -> {
                       try {
                           byte[] jpegBytes = loadAndCompressImage(imageUri);
-                          String finalResult;
-
-                          if (apiUrl.contains("chat/completions")) {
-                              // 走同步实时视觉大模型引擎（0排队，2秒直出）
-                              runOnUiThread(() -> loadingDialog.setMessage("🚀 实时引擎识别中 (" + model + ")..."));
-                              finalResult = callSyncVisionApi(jpegBytes, apiUrl, model, token);
-                          } else {
-                              // 走飞桨异步任务引擎（已做图片瘦身 + 防缓存轮询优化）
-                              finalResult = callPaddleAsyncJobApi(jpegBytes, apiUrl, model, token, loadingDialog);
-                          }
+                          String recognizedText = callZhipuVisionApi(jpegBytes, apiUrl, model, apiKey);
 
                           if (isCancelled) return;
-                          if (finalResult == null || finalResult.isEmpty()) {
+                          if (recognizedText == null || recognizedText.isEmpty()) {
                               throw new Exception("未提取到题目文字");
                           }
 
-                          final String textToCopy = finalResult;
+                          SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+                          final boolean showVerify = sp.getBoolean(KEY_SHOW_VERIFY, true);
+
                           runOnUiThread(() -> {
-                              ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                              cm.setPrimaryClip(ClipData.newPlainText("FenbiOCR", textToCopy));
-                              Toast.makeText(MainActivity.this, "✅ 已复制带下划线题目到剪贴板！", Toast.LENGTH_SHORT).show();
-                              new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                                  if (loadingDialog.isShowing()) loadingDialog.dismiss();
-                                  finish();
-                              }, 250);
+                              if (loadingDialog.isShowing()) loadingDialog.dismiss();
+                              if (showVerify) {
+                                  showVerifyAndEditDialog(recognizedText);
+                              } else {
+                                  copyAndExit(recognizedText, "✅ 已自动复制题目到剪贴板！");
+                              }
                           });
                       } catch (Exception e) {
                           if (isCancelled) return;
@@ -326,8 +313,49 @@ jobs:
                   }).start();
               }
 
-              // 引擎 B：同步实时视觉接口（智谱 GLM-4V-Flash 等，0排队秒出）
-              private String callSyncVisionApi(byte[] jpegBytes, String apiUrl, String model, String token) throws Exception {
+              private void showVerifyAndEditDialog(String initialText) {
+                  // 先自动写入一次剪贴板兜底，防止误触关闭丢失
+                  ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                  cm.setPrimaryClip(ClipData.newPlainText("FenbiZhipuOCR", initialText));
+
+                  ScrollView scrollView = new ScrollView(this);
+                  LinearLayout container = new LinearLayout(this);
+                  container.setOrientation(LinearLayout.VERTICAL);
+                  int pad = (int) (16 * getResources().getDisplayMetrics().density);
+                  container.setPadding(pad, pad / 2, pad, pad / 2);
+
+                  final EditText etResult = new EditText(this);
+                  etResult.setText(initialText);
+                  etResult.setTextSize(15);
+                  etResult.setMinLines(6);
+                  etResult.setMaxLines(14);
+                  container.addView(etResult);
+                  scrollView.addView(container);
+
+                  new AlertDialog.Builder(this)
+                          .setTitle("✅ 识别完成（可核对或直接修改）")
+                          .setView(scrollView)
+                          .setCancelable(false)
+                          .setPositiveButton("确认复制", (d, w) -> {
+                              String edited = etResult.getText().toString().trim();
+                              copyAndExit(edited, "✅ 已复制题目到剪贴板！");
+                          })
+                          .setNeutralButton("复制+附带解题指令", (d, w) -> {
+                              String edited = etResult.getText().toString().trim() + DEFAULT_AI_SUFFIX;
+                              copyAndExit(edited, "✅ 已复制【题目+解题指令】到剪贴板！");
+                          })
+                          .setNegativeButton("关闭", (d, w) -> finish())
+                          .show();
+              }
+
+              private void copyAndExit(String text, String toastMsg) {
+                  ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                  cm.setPrimaryClip(ClipData.newPlainText("FenbiZhipuOCR", text));
+                  Toast.makeText(MainActivity.this, toastMsg, Toast.LENGTH_SHORT).show();
+                  new Handler(Looper.getMainLooper()).postDelayed(this::finish, 220);
+              }
+
+              private String callZhipuVisionApi(byte[] jpegBytes, String apiUrl, String model, String apiKey) throws Exception {
                   String base64Image = Base64.encodeToString(jpegBytes, Base64.NO_WRAP);
                   JSONObject payload = new JSONObject();
                   payload.put("model", model);
@@ -347,7 +375,11 @@ jobs:
 
                   JSONObject txtPart = new JSONObject();
                   txtPart.put("type", "text");
-                  txtPart.put("text", "请仅提取图片中的【题干】（必须完整保留填空下划线 ______）和【A、B、C、D四个选项的文字】。严禁输出任何红绿颜色提示、正确答案或解析。不要任何开场白，直接输出纯题目文本。");
+                  txtPart.put("text", "请精准提取图片中的行测题目文本，严格遵守以下规则：\n"
+                          + "1. 完整提取【题干】，题干中的填空横线必须统一还原为 ______（六个下划线）。\n"
+                          + "2. 完整提取【A、B、C、D四个选项】，每个选项单独一行，格式统一为“A. xxx”、“B. xxx”、“C. xxx”、“D. xxx”（即使图片中选项字母被红绿圆圈包裹，也请按顺序输出A. B. C. D.）。\n"
+                          + "3. 严禁输出任何红绿颜色提示、对错标记、正确答案或解析文字。\n"
+                          + "4. 不要输出任何开场白或代码块符号，直接输出提取后的纯文本。");
                   contentArr.put(txtPart);
 
                   userMsg.put("content", contentArr);
@@ -361,7 +393,7 @@ jobs:
                       conn.setReadTimeout(30000);
                       conn.setUseCaches(false);
                       conn.setDoOutput(true);
-                      conn.setRequestProperty("Authorization", "Bearer " + token);
+                      conn.setRequestProperty("Authorization", "Bearer " + apiKey);
                       conn.setRequestProperty("Content-Type", "application/json");
 
                       try (OutputStream os = conn.getOutputStream()) {
@@ -369,7 +401,7 @@ jobs:
                       }
                       int code = conn.getResponseCode();
                       if (code != 200) {
-                          throw new Exception("实时接口报错(" + code + "): " + readStream(conn.getErrorStream()));
+                          throw new Exception("智谱接口报错(" + code + "): " + readStream(conn.getErrorStream()));
                       }
                       JSONObject resJson = new JSONObject(readStream(conn.getInputStream()));
                       return resJson.getJSONArray("choices")
@@ -381,132 +413,6 @@ jobs:
                       conn.disconnect();
                   }
               }
-
-              // 引擎 A：飞桨异步接口（含防缓存 + 状态实时显示 + 90秒容错）
-              private String callPaddleAsyncJobApi(byte[] jpegBytes, String jobUrl, String model, String token, AlertDialog loadingDialog) throws Exception {
-                  String boundary = "----FenbiPaddleBoundary" + System.currentTimeMillis();
-                  String CRLF = "\r\n";
-                  HttpURLConnection conn = (HttpURLConnection) new URL(jobUrl).openConnection();
-                  String jobId;
-                  try {
-                      conn.setRequestMethod("POST");
-                      conn.setConnectTimeout(15000);
-                      conn.setReadTimeout(30000);
-                      conn.setDoOutput(true);
-                      conn.setDoInput(true);
-                      conn.setUseCaches(false);
-                      conn.setRequestProperty("Connection", "close");
-                      conn.setRequestProperty("Authorization", "bearer " + token);
-                      conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
-
-                      String optionalPayload = "{\"useDocOrientationClassify\":false,\"useDocUnwarping\":false,\"useChartRecognition\":false}";
-
-                      try (DataOutputStream dos = new DataOutputStream(conn.getOutputStream())) {
-                          dos.writeBytes("--" + boundary + CRLF);
-                          dos.writeBytes("Content-Disposition: form-data; name=\"model\"" + CRLF + CRLF);
-                          dos.write(model.getBytes(StandardCharsets.UTF_8));
-                          dos.writeBytes(CRLF);
-
-                          dos.writeBytes("--" + boundary + CRLF);
-                          dos.writeBytes("Content-Disposition: form-data; name=\"optionalPayload\"" + CRLF + CRLF);
-                          dos.write(optionalPayload.getBytes(StandardCharsets.UTF_8));
-                          dos.writeBytes(CRLF);
-
-                          dos.writeBytes("--" + boundary + CRLF);
-                          dos.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"q.jpg\"" + CRLF);
-                          dos.writeBytes("Content-Type: image/jpeg" + CRLF + CRLF);
-                          dos.write(jpegBytes);
-                          dos.writeBytes(CRLF);
-
-                          dos.writeBytes("--" + boundary + "--" + CRLF);
-                          dos.flush();
-                      }
-
-                      int submitCode = conn.getResponseCode();
-                      if (submitCode != 200) {
-                          throw new Exception("提交失败(" + submitCode + "): " + readStream(conn.getErrorStream()));
-                      }
-                      JSONObject submitJson = new JSONObject(readStream(conn.getInputStream()));
-                      jobId = submitJson.getJSONObject("data").getString("jobId");
-                  } finally {
-                      conn.disconnect();
-                  }
-
-                  String jsonlUrl = null;
-                  // 每 2 秒轮询一次，最多等待 90 秒，防止高频请求被网关限流
-                  for (int i = 1; i <= 45; i++) {
-                      if (isCancelled) return "";
-                      Thread.sleep(2000);
-                      if (isCancelled) return "";
-
-                      final int elapsed = i * 2;
-                      // 加上时间戳参数 ?_t= 彻底杜绝安卓 HttpURLConnection 缓存旧的 pending 状态
-                      URL pollUrl = new URL(jobUrl + "/" + jobId + "?_t=" + System.currentTimeMillis());
-                      HttpURLConnection pollConn = (HttpURLConnection) pollUrl.openConnection();
-                      try {
-                          pollConn.setRequestMethod("GET");
-                          pollConn.setConnectTimeout(10000);
-                          pollConn.setReadTimeout(15000);
-                          pollConn.setUseCaches(false);
-                          pollConn.setRequestProperty("Cache-Control", "no-cache");
-                          pollConn.setRequestProperty("Connection", "close");
-                          pollConn.setRequestProperty("Authorization", "bearer " + token);
-
-                          if (pollConn.getResponseCode() != 200) {
-                              continue;
-                          }
-                          JSONObject pollJson = new JSONObject(readStream(pollConn.getInputStream()));
-                          JSONObject dataObj = pollJson.getJSONObject("data");
-                          final String state = dataObj.optString("state", "unknown");
-
-                          if ("done".equals(state)) {
-                              jsonlUrl = dataObj.getJSONObject("resultUrl").getString("jsonUrl");
-                              break;
-                          } else if ("failed".equals(state)) {
-                              throw new Exception("解析失败: " + dataObj.optString("errorMsg", "未知错误"));
-                          } else {
-                              String stateDesc = "pending".equals(state) ? "飞桨队列排队中" : "飞桨GPU识别中";
-                              runOnUiThread(() -> loadingDialog.setMessage("⏳ " + stateDesc + " (" + model + " | " + elapsed + "s)..."));
-                          }
-                      } finally {
-                          pollConn.disconnect();
-                      }
-                  }
-
-                  if (jsonlUrl == null || jsonlUrl.isEmpty()) {
-                      throw new Exception("飞桨排队超过90秒，建议在设置中切换为 PaddleOCR-VL-1.5 或智谱实时接口");
-                  }
-
-                  HttpURLConnection resConn = (HttpURLConnection) new URL(jsonlUrl).openConnection();
-                  try {
-                      resConn.setRequestMethod("GET");
-                      resConn.setConnectTimeout(15000);
-                      resConn.setReadTimeout(20000);
-                      String jsonlText = readStream(resConn.getInputStream());
-
-                      StringBuilder md = new StringBuilder();
-                      for (String line : jsonlText.split("\n")) {
-                          line = line.trim();
-                          if (line.isEmpty()) continue;
-                          JSONObject lineObj = new JSONObject(line);
-                          if (lineObj.has("result")) {
-                              JSONObject resObj = lineObj.getJSONObject("result");
-                              if (resObj.has("layoutParsingResults")) {
-                                  JSONArray arr = resObj.getJSONArray("layoutParsingResults");
-                                  for (int k = 0; k < arr.length(); k++) {
-                                      JSONObject item = arr.getJSONObject(k);
-                                      if (item.has("markdown")) {
-                                          md.append(item.getJSONObject("markdown").optString("text", "")).append("\n");
-                                      }
-                                  }
-                              }
-                          }
-                      }
-                      return md.toString().trim();
-                  } finally {
-                      resConn.disconnect();
-                  }
-              }
           }
           EOF
 
@@ -516,5 +422,5 @@ jobs:
       - name: Upload Compiled APK
         uses: actions/upload-artifact@v4
         with:
-          name: Fenbi-PaddleVL-v3-APK
+          name: Fenbi-ZhipuOCR-APK
           path: build/outputs/apk/debug/*.apk
