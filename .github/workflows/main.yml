@@ -814,6 +814,7 @@ jobs:
 
                   setContentView(root);
                   renderList();
+                  MainActivity.showLastCrashIfAny(this);
               }
 
               private void renderList() {
@@ -914,95 +915,103 @@ jobs:
 
                           @Override
                           public boolean onTouch(View v, MotionEvent event) {
-                              switch (event.getActionMasked()) {
-                                  case MotionEvent.ACTION_DOWN: {
-                                      startIdx = listContainer.indexOfChild(row);
-                                      int count = listContainer.getChildCount();
-                                      if (startIdx < 0 || startIdx >= phrases.size() || count <= 1) {
-                                          startIdx = -1;
-                                          return false;
-                                      }
-                                      targetIdx = startIdx;
-                                      startRawY = event.getRawY();
-                                      centers = new float[count];
-                                      for (int k = 0; k < count; k++) {
-                                          View ch = listContainer.getChildAt(k);
-                                          centers[k] = (ch.getTop() + ch.getBottom()) * 0.5f;
-                                      }
-                                      View first = listContainer.getChildAt(0);
-                                      View last = listContainer.getChildAt(count - 1);
-                                      dragUnitH = row.getHeight() + rowGapPx;
-                                      minDy = first.getTop() - row.getTop() - dp(4);
-                                      maxDy = last.getBottom() - row.getBottom() + dp(4);
-
-                                      if (scrollView != null) scrollView.requestDisallowInterceptTouchEvent(true);
-                                      applyRowStyle(row, true);
-                                      row.setTranslationZ(dp(8));
-                                      row.setElevation(dp(8));
-                                      return true;
-                                  }
-                                  case MotionEvent.ACTION_MOVE: {
-                                      if (startIdx < 0 || centers == null) return false;
-                                      if (scrollView != null) scrollView.requestDisallowInterceptTouchEvent(true);
-                                      float dy = event.getRawY() - startRawY;
-                                      if (dy < minDy) dy = minDy;
-                                      if (dy > maxDy) dy = maxDy;
-                                      row.setTranslationY(dy);
-
-                                      float draggedCenter = centers[startIdx] + dy;
-                                      int newTarget = startIdx;
-                                      if (dy > 0) {
-                                          for (int k = startIdx + 1; k < centers.length; k++) {
-                                              if (draggedCenter > centers[k]) newTarget = k;
+                              try {
+                                  switch (event.getActionMasked()) {
+                                      case MotionEvent.ACTION_DOWN: {
+                                          startIdx = listContainer.indexOfChild(row);
+                                          int count = listContainer.getChildCount();
+                                          if (startIdx < 0 || startIdx >= phrases.size() || count <= 1) {
+                                              startIdx = -1;
+                                              return false;
                                           }
-                                      } else if (dy < 0) {
-                                          for (int k = startIdx - 1; k >= 0; k--) {
-                                              if (draggedCenter < centers[k]) newTarget = k;
-                                          }
-                                      }
-
-                                      if (newTarget != targetIdx) {
-                                          targetIdx = newTarget;
-                                          for (int k = 0; k < listContainer.getChildCount(); k++) {
-                                              if (k == startIdx) continue;
+                                          targetIdx = startIdx;
+                                          startRawY = event.getRawY();
+                                          centers = new float[count];
+                                          for (int k = 0; k < count; k++) {
                                               View ch = listContainer.getChildAt(k);
-                                              float shift = 0f;
-                                              if (targetIdx > startIdx && k > startIdx && k <= targetIdx) {
-                                                  shift = -dragUnitH;
-                                              } else if (targetIdx < startIdx && k >= targetIdx && k < startIdx) {
-                                                  shift = dragUnitH;
+                                              centers[k] = (ch.getTop() + ch.getBottom()) * 0.5f;
+                                          }
+                                          View first = listContainer.getChildAt(0);
+                                          View last = listContainer.getChildAt(count - 1);
+                                          dragUnitH = row.getHeight() + rowGapPx;
+                                          minDy = first.getTop() - row.getTop() - dp(4);
+                                          maxDy = last.getBottom() - row.getBottom() + dp(4);
+
+                                          if (scrollView != null) scrollView.requestDisallowInterceptTouchEvent(true);
+                                          applyRowStyle(row, true);
+                                          row.setTranslationZ(dp(8));
+                                          row.setElevation(dp(8));
+                                          return true;
+                                      }
+                                      case MotionEvent.ACTION_MOVE: {
+                                          if (startIdx < 0 || centers == null) return false;
+                                          if (scrollView != null) scrollView.requestDisallowInterceptTouchEvent(true);
+                                          float dy = event.getRawY() - startRawY;
+                                          if (dy < minDy) dy = minDy;
+                                          if (dy > maxDy) dy = maxDy;
+                                          row.setTranslationY(dy);
+
+                                          float draggedCenter = centers[startIdx] + dy;
+                                          int newTarget = startIdx;
+                                          if (dy > 0) {
+                                              for (int k = startIdx + 1; k < centers.length; k++) {
+                                                  if (draggedCenter > centers[k]) newTarget = k;
                                               }
-                                              ch.animate().translationY(shift).setDuration(110).start();
+                                          } else if (dy < 0) {
+                                              for (int k = startIdx - 1; k >= 0; k--) {
+                                                  if (draggedCenter < centers[k]) newTarget = k;
+                                              }
                                           }
+
+                                          if (newTarget != targetIdx) {
+                                              targetIdx = newTarget;
+                                              for (int k = 0; k < listContainer.getChildCount(); k++) {
+                                                  if (k == startIdx) continue;
+                                                  View ch = listContainer.getChildAt(k);
+                                                  float shift = 0f;
+                                                  if (targetIdx > startIdx && k > startIdx && k <= targetIdx) {
+                                                      shift = -dragUnitH;
+                                                  } else if (targetIdx < startIdx && k >= targetIdx && k < startIdx) {
+                                                      shift = dragUnitH;
+                                                  }
+                                                  ch.animate().translationY(shift).setDuration(110).start();
+                                              }
+                                          }
+                                          return true;
                                       }
-                                      return true;
-                                  }
-                                  case MotionEvent.ACTION_UP:
-                                  case MotionEvent.ACTION_CANCEL: {
-                                      if (scrollView != null) scrollView.requestDisallowInterceptTouchEvent(false);
-                                      if (startIdx >= 0) {
-                                          for (int k = 0; k < listContainer.getChildCount(); k++) {
-                                              View ch = listContainer.getChildAt(k);
-                                              ch.animate().cancel();
-                                              ch.setTranslationY(0f);
+                                      case MotionEvent.ACTION_UP:
+                                      case MotionEvent.ACTION_CANCEL: {
+                                          if (scrollView != null) scrollView.requestDisallowInterceptTouchEvent(false);
+                                          if (startIdx >= 0) {
+                                              for (int k = 0; k < listContainer.getChildCount(); k++) {
+                                                  View ch = listContainer.getChildAt(k);
+                                                  ch.animate().cancel();
+                                                  ch.setTranslationY(0f);
+                                              }
+                                              row.setTranslationZ(0f);
+                                              row.setElevation(0f);
+                                              applyRowStyle(row, false);
+                                              if (targetIdx >= 0 && targetIdx != startIdx && targetIdx < phrases.size()) {
+                                                  PhraseStore.Phrase moved = phrases.remove(startIdx);
+                                                  phrases.add(targetIdx, moved);
+                                                  persistAndSync();
+                                                  listContainer.post(PhraseManagerActivity.this::renderList);
+                                              }
                                           }
-                                          row.setTranslationZ(0f);
-                                          row.setElevation(0f);
-                                          applyRowStyle(row, false);
-                                          if (targetIdx >= 0 && targetIdx != startIdx && targetIdx < phrases.size()) {
-                                              PhraseStore.Phrase moved = phrases.remove(startIdx);
-                                              phrases.add(targetIdx, moved);
-                                              persistAndSync();
-                                              renderList();
-                                          }
+                                          startIdx = -1;
+                                          targetIdx = -1;
+                                          centers = null;
+                                          return true;
                                       }
-                                      startIdx = -1;
-                                      targetIdx = -1;
-                                      centers = null;
-                                      return true;
+                                      default:
+                                          return false;
                                   }
-                                  default:
-                                      return false;
+                              } catch (Throwable t) {
+                                  startIdx = -1;
+                                  targetIdx = -1;
+                                  centers = null;
+                                  Toast.makeText(PhraseManagerActivity.this, "❌ 拖动异常: " + t.getMessage(), Toast.LENGTH_LONG).show();
+                                  return false;
                               }
                           }
                       });
@@ -2273,7 +2282,7 @@ jobs:
                           })
                           .setNegativeButton("关闭", (d, w) -> finish())
                           .show();
-                  showLastCrashIfAny();
+                  showLastCrashIfAny(this);
               }
 
               private void showPromptManagerDialog() {
@@ -3321,15 +3330,16 @@ jobs:
                   });
               }
 
-              private void showLastCrashIfAny() {
-                  SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+              public static void showLastCrashIfAny(final Activity act) {
+                  if (act == null || act.isFinishing()) return;
+                  SharedPreferences sp = act.getSharedPreferences(PREFS, MODE_PRIVATE);
                   String log = sp.getString(KEY_LAST_CRASH, "");
                   if (log == null || log.trim().isEmpty()) return;
                   sp.edit().remove(KEY_LAST_CRASH).apply();
-                  new AlertDialog.Builder(this)
+                  new AlertDialog.Builder(act)
                           .setTitle("检测到上次运行异常日志")
                           .setMessage(log)
-                          .setPositiveButton("复制日志", (d, w) -> copyText(this, log, "已复制异常日志"))
+                          .setPositiveButton("复制日志", (d, w) -> copyText(act, log, "已复制异常日志"))
                           .setNegativeButton("关闭", null)
                           .show();
               }
