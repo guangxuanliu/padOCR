@@ -3474,9 +3474,9 @@ jobs:
                   String base64Image = Base64.encodeToString(image.bytes, Base64.NO_WRAP);
                   JSONObject payload = new JSONObject();
                   payload.put("model", model);
-                  payload.put("max_tokens", 4096);
 
                   String lowerModel = model.toLowerCase(Locale.ROOT);
+                  payload.put("max_tokens", lowerModel.startsWith("glm-4v") ? 1024 : 4096);
                   if (lowerModel.startsWith("glm-4.6v")) {
                       payload.put("temperature", 0.01);
                       JSONObject thinkingObj = new JSONObject();
