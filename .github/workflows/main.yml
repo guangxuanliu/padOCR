@@ -65,7 +65,7 @@ jobs:
           cat << 'EOF' > src/main/res/values/strings.xml
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <string name="a11y_service_desc">监听外接键盘 Alt+A 区域截屏直达软件，以及 Alt+↑/↓ 快速滚回网页顶部/底部。</string>
+              <string name="a11y_service_desc">监听外接键盘 Alt+A 区域截屏直达软件，并支持悬浮常用语直接插入当前输入框。</string>
           </resources>
           EOF
 
@@ -75,7 +75,6 @@ jobs:
               android:accessibilityEventTypes="typeWindowStateChanged"
               android:accessibilityFeedbackType="feedbackGeneric"
               android:accessibilityFlags="flagRequestFilterKeyEvents|flagRetrieveInteractiveWindows"
-              android:canPerformGestures="true"
               android:canRequestFilterKeyEvents="true"
               android:canRetrieveWindowContent="true"
               android:canTakeScreenshot="true"
@@ -113,6 +112,11 @@ jobs:
                       android:name=".CropActivity"
                       android:exported="false"
                       android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
+                  <activity
+                      android:name=".PhraseManagerActivity"
+                      android:exported="false"
+                      android:windowSoftInputMode="adjustResize"
+                      android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
                   <service
                       android:name=".ShortcutAccessibilityService"
                       android:label="智谱行测提字快捷键"
@@ -127,6 +131,904 @@ jobs:
                   </service>
               </application>
           </manifest>
+          EOF
+
+          cat << 'EOF' > src/main/java/com/fenbi/zhipuocr/PhraseStore.java
+          package com.fenbi.zhipuocr;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class PhraseStore {
+              private static final String PREFS = "zhipu_ocr_prefs";
+              private static final String KEY_PHRASES = "quick_phrases_v1";
+
+              public static class Phrase {
+                  public String title;
+                  public String content;
+
+                  public Phrase(String title, String content) {
+                      this.title = title == null ? "" : title;
+                      this.content = content == null ? "" : content;
+                  }
+              }
+
+              public static List<Phrase> getDefaults() {
+                  List<Phrase> list = new ArrayList<>();
+                  list.add(new Phrase(
+                          "独立推理",
+                          "请自行从头推理，不要在网络上搜索现成答案。"));
+                  list.add(new Phrase(
+                          "逐项辨析",
+                          "请逐项分析 A、B、C、D 四个选项的对应依据与排除理由。"));
+                  list.add(new Phrase(
+                          "通俗精简",
+                          "请用更通俗精简的语言再讲解一遍核心考点。"));
+                  return list;
+              }
+
+              public static List<Phrase> load(Context ctx) {
+                  SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                  if (!sp.contains(KEY_PHRASES)) {
+                      List<Phrase> defaults = getDefaults();
+                      save(ctx, defaults);
+                      return defaults;
+                  }
+                  String json = sp.getString(KEY_PHRASES, "[]");
+                  List<Phrase> result = new ArrayList<>();
+                  if (json != null && !json.trim().isEmpty()) {
+                      try {
+                          JSONArray arr = new JSONArray(json);
+                          for (int i = 0; i < arr.length(); i++) {
+                              JSONObject obj = arr.getJSONObject(i);
+                              String t = obj.optString("title", "").trim();
+                              String c = obj.optString("content", "");
+                              if (!c.trim().isEmpty()) {
+                                  result.add(new Phrase(t, c));
+                              }
+                          }
+                      } catch (Exception ignored) {
+                      }
+                  }
+                  return result;
+              }
+
+              public static void save(Context ctx, List<Phrase> list) {
+                  JSONArray arr = new JSONArray();
+                  for (Phrase item : list) {
+                      try {
+                          JSONObject obj = new JSONObject();
+                          obj.put("title", item.title == null ? "" : item.title);
+                          obj.put("content", item.content == null ? "" : item.content);
+                          arr.put(obj);
+                      } catch (Exception ignored) {
+                      }
+                  }
+                  ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                          .edit()
+                          .putString(KEY_PHRASES, arr.toString())
+                          .apply();
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/fenbi/zhipuocr/PhraseDockManager.java
+          package com.fenbi.zhipuocr;
+
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.graphics.Color;
+          import android.graphics.PixelFormat;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.provider.Settings;
+          import android.text.TextUtils;
+          import android.util.DisplayMetrics;
+          import android.view.ContextThemeWrapper;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.ViewConfiguration;
+          import android.view.ViewGroup;
+          import android.view.WindowManager;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+
+          import java.util.List;
+
+          public class PhraseDockManager {
+              private static final Handler mainHandler = new Handler(Looper.getMainLooper());
+              private static DockRootLayout activeDockView;
+              private static WindowManager activeDockWm;
+              private static WindowManager.LayoutParams activeDockLp;
+              private static Context dockAppCtx;
+
+              private static View collapsedView;
+              private static View expandedView;
+              private static LinearLayout phrasesContainer;
+              private static boolean isExpanded = false;
+              private static int collapsedX = 0;
+              private static int collapsedY = 0;
+
+              private static final Runnable hoverExpandRunnable = () -> {
+                  if (dockAppCtx != null && activeDockView != null && !isExpanded) {
+                      expand(dockAppCtx);
+                  }
+              };
+
+              private static final Runnable collapseRunnable = () -> {
+                  if (dockAppCtx != null && activeDockView != null && isExpanded) {
+                      collapse(dockAppCtx);
+                  }
+              };
+
+              public static void syncWithPreference(Context ctx) {
+                  if (ctx == null) return;
+                  Context app = ctx.getApplicationContext();
+                  SharedPreferences sp = app.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+                  boolean enabled = sp.getBoolean(MainActivity.KEY_ENABLE_PHRASE_DOCK, true);
+                  if (enabled && Settings.canDrawOverlays(app)) {
+                      show(app);
+                  } else {
+                      hide();
+                  }
+              }
+
+              public static void refreshIfVisible(Context ctx) {
+                  if (ctx == null || activeDockView == null) return;
+                  mainHandler.post(() -> {
+                      if (dockAppCtx != null && phrasesContainer != null) {
+                          renderPhraseItems(dockAppCtx);
+                      }
+                  });
+              }
+
+              public static synchronized void show(Context ctx) {
+                  if (ctx == null) return;
+                  final Context app = new ContextThemeWrapper(
+                          ctx.getApplicationContext(), android.R.style.Theme_DeviceDefault_Light);
+                  if (!Settings.canDrawOverlays(app)) return;
+
+                  if (activeDockView != null) {
+                      dockAppCtx = app;
+                      renderPhraseItems(app);
+                      return;
+                  }
+
+                  dockAppCtx = app;
+                  final WindowManager wm = (WindowManager) app.getSystemService(Context.WINDOW_SERVICE);
+                  if (wm == null) return;
+
+                  DisplayMetrics dm = app.getResources().getDisplayMetrics();
+                  int screenW = dm.widthPixels;
+                  int screenH = dm.heightPixels;
+                  int statusBarH = MainActivity.getStatusBarHeight(app);
+                  boolean isLand = screenW > screenH;
+                  String prefix = isLand ? "dock_l_" : "dock_p_";
+
+                  SharedPreferences sp = app.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+                  int defX = Math.max(0, screenW - MainActivity.dp(app, 96));
+                  int defY = Math.round(screenH * 0.42f);
+                  collapsedX = MainActivity.clamp(sp.getInt(prefix + "x", defX), 0, Math.max(0, screenW - MainActivity.dp(app, 84)));
+                  collapsedY = MainActivity.clamp(sp.getInt(prefix + "y", defY), statusBarH, Math.max(statusBarH, screenH - MainActivity.dp(app, 52)));
+
+                  int overlayType = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                          ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                          : WindowManager.LayoutParams.TYPE_PHONE;
+
+                  final WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                          WindowManager.LayoutParams.WRAP_CONTENT,
+                          WindowManager.LayoutParams.WRAP_CONTENT,
+                          overlayType,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                  | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                                  | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                          PixelFormat.TRANSLUCENT);
+                  lp.gravity = Gravity.TOP | Gravity.START;
+                  lp.x = collapsedX;
+                  lp.y = collapsedY;
+
+                  DockRootLayout root = new DockRootLayout(app);
+                  root.setOrientation(LinearLayout.VERTICAL);
+
+                  collapsedView = buildCollapsedPill(app);
+                  expandedView = buildExpandedPanel(app);
+                  expandedView.setVisibility(View.GONE);
+                  isExpanded = false;
+
+                  root.addView(collapsedView);
+                  root.addView(expandedView);
+
+                  root.setOnTouchListener((v, event) -> {
+                      if (event.getAction() == MotionEvent.ACTION_OUTSIDE && isExpanded) {
+                          collapse(app);
+                      }
+                      return false;
+                  });
+
+                  try {
+                      wm.addView(root, lp);
+                      activeDockView = root;
+                      activeDockWm = wm;
+                      activeDockLp = lp;
+                      renderPhraseItems(app);
+                  } catch (Exception ignored) {
+                      activeDockView = null;
+                      activeDockWm = null;
+                      activeDockLp = null;
+                  }
+              }
+
+              public static synchronized void hide() {
+                  mainHandler.removeCallbacks(hoverExpandRunnable);
+                  mainHandler.removeCallbacks(collapseRunnable);
+                  if (activeDockView != null && activeDockWm != null) {
+                      try {
+                          activeDockWm.removeView(activeDockView);
+                      } catch (Exception ignored) {
+                      }
+                  }
+                  activeDockView = null;
+                  activeDockWm = null;
+                  activeDockLp = null;
+                  collapsedView = null;
+                  expandedView = null;
+                  phrasesContainer = null;
+                  isExpanded = false;
+              }
+
+              private static View buildCollapsedPill(final Context ctx) {
+                  LinearLayout pill = new LinearLayout(ctx);
+                  pill.setOrientation(LinearLayout.HORIZONTAL);
+                  pill.setGravity(Gravity.CENTER_VERTICAL);
+                  pill.setElevation(MainActivity.dp(ctx, 8));
+                  pill.setPadding(MainActivity.dp(ctx, 11), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 12), MainActivity.dp(ctx, 8));
+
+                  GradientDrawable bg = new GradientDrawable();
+                  bg.setColor(Color.parseColor("#E61E293B"));
+                  bg.setCornerRadius(MainActivity.dp(ctx, 20));
+                  bg.setStroke(MainActivity.dp(ctx, 1), Color.parseColor("#60A5FA"));
+                  pill.setBackground(bg);
+
+                  TextView tv = new TextView(ctx);
+                  tv.setText("💬 常用语");
+                  tv.setTextColor(Color.WHITE);
+                  tv.setTextSize(12.5f);
+                  tv.setTypeface(null, Typeface.BOLD);
+                  pill.addView(tv);
+
+                  final int touchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
+                  pill.setOnTouchListener(new View.OnTouchListener() {
+                      private float downRawX, downRawY;
+                      private int startX, startY;
+                      private boolean moved;
+
+                      @Override
+                      public boolean onTouch(View v, MotionEvent e) {
+                          if (activeDockLp == null || activeDockWm == null || activeDockView == null) return false;
+                          switch (e.getAction()) {
+                              case MotionEvent.ACTION_DOWN:
+                                  mainHandler.removeCallbacks(hoverExpandRunnable);
+                                  downRawX = e.getRawX();
+                                  downRawY = e.getRawY();
+                                  startX = activeDockLp.x;
+                                  startY = activeDockLp.y;
+                                  moved = false;
+                                  return true;
+                              case MotionEvent.ACTION_MOVE:
+                                  float dx = e.getRawX() - downRawX;
+                                  float dy = e.getRawY() - downRawY;
+                                  if (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop) {
+                                      moved = true;
+                                  }
+                                  if (moved) {
+                                      DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+                                      int maxX = Math.max(0, dm.widthPixels - Math.max(v.getWidth(), MainActivity.dp(ctx, 84)));
+                                      int maxY = Math.max(MainActivity.getStatusBarHeight(ctx), dm.heightPixels - Math.max(v.getHeight(), MainActivity.dp(ctx, 44)));
+                                      activeDockLp.x = MainActivity.clamp(startX + Math.round(dx), 0, maxX);
+                                      activeDockLp.y = MainActivity.clamp(startY + Math.round(dy), MainActivity.getStatusBarHeight(ctx), maxY);
+                                      collapsedX = activeDockLp.x;
+                                      collapsedY = activeDockLp.y;
+                                      try {
+                                          activeDockWm.updateViewLayout(activeDockView, activeDockLp);
+                                      } catch (Exception ignored) {
+                                      }
+                                  }
+                                  return true;
+                              case MotionEvent.ACTION_UP:
+                              case MotionEvent.ACTION_CANCEL:
+                                  if (moved) {
+                                      saveCollapsedPos(ctx, collapsedX, collapsedY);
+                                  } else if (e.getAction() == MotionEvent.ACTION_UP) {
+                                      expand(ctx);
+                                  }
+                                  return true;
+                              default:
+                                  return false;
+                          }
+                      }
+                  });
+
+                  return pill;
+              }
+
+              private static View buildExpandedPanel(final Context ctx) {
+                  LinearLayout card = new LinearLayout(ctx);
+                  card.setOrientation(LinearLayout.VERTICAL);
+                  card.setElevation(MainActivity.dp(ctx, 12));
+
+                  GradientDrawable cardBg = new GradientDrawable();
+                  cardBg.setColor(Color.parseColor("#FFFFFF"));
+                  cardBg.setCornerRadius(MainActivity.dp(ctx, 12));
+                  cardBg.setStroke(MainActivity.dp(ctx, 1), Color.parseColor("#CBD5E1"));
+                  card.setBackground(cardBg);
+
+                  LinearLayout header = new LinearLayout(ctx);
+                  header.setOrientation(LinearLayout.HORIZONTAL);
+                  header.setGravity(Gravity.CENTER_VERTICAL);
+                  header.setPadding(MainActivity.dp(ctx, 10), MainActivity.dp(ctx, 7), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 7));
+
+                  GradientDrawable headerBg = new GradientDrawable();
+                  headerBg.setColor(Color.parseColor("#EFF6FF"));
+                  float r = MainActivity.dp(ctx, 12);
+                  headerBg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
+                  header.setBackground(headerBg);
+
+                  TextView tvTitle = new TextView(ctx);
+                  tvTitle.setText("💬 常用语（点击插入）");
+                  tvTitle.setTextColor(Color.parseColor("#1E293B"));
+                  tvTitle.setTextSize(12.5f);
+                  tvTitle.setTypeface(null, Typeface.BOLD);
+                  header.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                  Button btnManage = MainActivity.createActionButton(ctx, "管理", "#DBEAFE", "#1D4ED8");
+                  btnManage.setTextSize(11.5f);
+                  btnManage.setMinWidth(0);
+                  btnManage.setMinimumWidth(0);
+                  btnManage.setPadding(MainActivity.dp(ctx, 8), 0, MainActivity.dp(ctx, 8), 0);
+                  btnManage.setOnClickListener(v -> {
+                      collapse(ctx);
+                      Intent i = new Intent(ctx, PhraseManagerActivity.class);
+                      i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      ctx.startActivity(i);
+                  });
+                  LinearLayout.LayoutParams mgLp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, MainActivity.dp(ctx, 26));
+                  mgLp.rightMargin = MainActivity.dp(ctx, 6);
+                  header.addView(btnManage, mgLp);
+
+                  TextView btnCollapse = new TextView(ctx);
+                  btnCollapse.setText("✕");
+                  btnCollapse.setTextColor(Color.parseColor("#64748B"));
+                  btnCollapse.setTextSize(15);
+                  btnCollapse.setPadding(MainActivity.dp(ctx, 6), 0, MainActivity.dp(ctx, 4), 0);
+                  btnCollapse.setOnClickListener(v -> collapse(ctx));
+                  header.addView(btnCollapse);
+
+                  card.addView(header, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  MaxHeightScrollView scroll = new MaxHeightScrollView(ctx, MainActivity.dp(ctx, 280));
+                  scroll.setVerticalScrollBarEnabled(true);
+                  phrasesContainer = new LinearLayout(ctx);
+                  phrasesContainer.setOrientation(LinearLayout.VERTICAL);
+                  phrasesContainer.setPadding(MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 6), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 8));
+                  scroll.addView(phrasesContainer);
+
+                  card.addView(scroll, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  return card;
+              }
+
+              private static void renderPhraseItems(final Context ctx) {
+                  if (phrasesContainer == null) return;
+                  phrasesContainer.removeAllViews();
+                  List<PhraseStore.Phrase> list = PhraseStore.load(ctx);
+                  if (list.isEmpty()) {
+                      TextView empty = new TextView(ctx);
+                      empty.setText("暂无常用语，点击右上角「管理」添加");
+                      empty.setTextColor(Color.parseColor("#64748B"));
+                      empty.setTextSize(12.5f);
+                      empty.setGravity(Gravity.CENTER);
+                      empty.setPadding(MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 18), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 18));
+                      phrasesContainer.addView(empty);
+                      return;
+                  }
+
+                  for (int i = 0; i < list.size(); i++) {
+                      final PhraseStore.Phrase item = list.get(i);
+                      LinearLayout row = new LinearLayout(ctx);
+                      row.setOrientation(LinearLayout.VERTICAL);
+                      row.setPadding(MainActivity.dp(ctx, 10), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 10), MainActivity.dp(ctx, 8));
+                      GradientDrawable bg = new GradientDrawable();
+                      bg.setColor(Color.parseColor("#F8FAFC"));
+                      bg.setCornerRadius(MainActivity.dp(ctx, 8));
+                      bg.setStroke(MainActivity.dp(ctx, 1), Color.parseColor("#E2E8F0"));
+                      row.setBackground(bg);
+
+                      if (!item.title.trim().isEmpty()) {
+                          TextView tvTitle = new TextView(ctx);
+                          tvTitle.setText(item.title.trim());
+                          tvTitle.setTextColor(Color.parseColor("#0F172A"));
+                          tvTitle.setTextSize(13);
+                          tvTitle.setTypeface(null, Typeface.BOLD);
+                          tvTitle.setSingleLine(true);
+                          tvTitle.setEllipsize(TextUtils.TruncateAt.END);
+                          row.addView(tvTitle);
+                      }
+
+                      TextView tvBody = new TextView(ctx);
+                      tvBody.setText(item.content);
+                      tvBody.setTextColor(Color.parseColor(item.title.trim().isEmpty() ? "#0F172A" : "#475569"));
+                      tvBody.setTextSize(12.5f);
+                      tvBody.setMaxLines(2);
+                      tvBody.setEllipsize(TextUtils.TruncateAt.END);
+                      row.addView(tvBody);
+
+                      row.setOnClickListener(v -> {
+                          collapse(ctx);
+                          ShortcutAccessibilityService.insertTextAtCursor(ctx, item.content);
+                      });
+
+                      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                              ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                      if (i < list.size() - 1) lp.bottomMargin = MainActivity.dp(ctx, 6);
+                      phrasesContainer.addView(row, lp);
+                  }
+              }
+
+              private static void expand(Context ctx) {
+                  if (activeDockView == null || activeDockWm == null || activeDockLp == null || isExpanded) return;
+                  mainHandler.removeCallbacks(hoverExpandRunnable);
+                  mainHandler.removeCallbacks(collapseRunnable);
+
+                  collapsedX = activeDockLp.x;
+                  collapsedY = activeDockLp.y;
+
+                  DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+                  int screenW = dm.widthPixels;
+                  int screenH = dm.heightPixels;
+                  int statusBarH = MainActivity.getStatusBarHeight(ctx);
+
+                  int panelW = MainActivity.clamp(MainActivity.dp(ctx, 270), MainActivity.dp(ctx, 220), screenW - MainActivity.dp(ctx, 24));
+                  ViewGroup.LayoutParams evLp = expandedView.getLayoutParams();
+                  if (evLp != null) {
+                      evLp.width = panelW;
+                      expandedView.setLayoutParams(evLp);
+                  }
+
+                  renderPhraseItems(ctx);
+
+                  int colW = (collapsedView != null && collapsedView.getWidth() > 0)
+                          ? collapsedView.getWidth()
+                          : MainActivity.dp(ctx, 88);
+                  int targetX = (collapsedX + colW / 2 > screenW / 2)
+                          ? (collapsedX + colW - panelW)
+                          : collapsedX;
+                  targetX = MainActivity.clamp(targetX, MainActivity.dp(ctx, 8), Math.max(MainActivity.dp(ctx, 8), screenW - panelW - MainActivity.dp(ctx, 8)));
+                  int targetY = MainActivity.clamp(collapsedY, statusBarH + MainActivity.dp(ctx, 4), Math.max(statusBarH + MainActivity.dp(ctx, 4), screenH - MainActivity.dp(ctx, 330)));
+
+                  collapsedView.setVisibility(View.GONE);
+                  expandedView.setVisibility(View.VISIBLE);
+                  isExpanded = true;
+
+                  activeDockLp.x = targetX;
+                  activeDockLp.y = targetY;
+                  try {
+                      activeDockWm.updateViewLayout(activeDockView, activeDockLp);
+                  } catch (Exception ignored) {
+                  }
+              }
+
+              private static void collapse(Context ctx) {
+                  if (activeDockView == null || activeDockWm == null || activeDockLp == null || !isExpanded) return;
+                  mainHandler.removeCallbacks(hoverExpandRunnable);
+                  mainHandler.removeCallbacks(collapseRunnable);
+
+                  expandedView.setVisibility(View.GONE);
+                  collapsedView.setVisibility(View.VISIBLE);
+                  isExpanded = false;
+
+                  DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+                  int screenW = dm.widthPixels;
+                  int screenH = dm.heightPixels;
+                  int statusBarH = MainActivity.getStatusBarHeight(ctx);
+
+                  activeDockLp.x = MainActivity.clamp(collapsedX, 0, Math.max(0, screenW - MainActivity.dp(ctx, 84)));
+                  activeDockLp.y = MainActivity.clamp(collapsedY, statusBarH, Math.max(statusBarH, screenH - MainActivity.dp(ctx, 52)));
+                  try {
+                      activeDockWm.updateViewLayout(activeDockView, activeDockLp);
+                  } catch (Exception ignored) {
+                  }
+              }
+
+              private static void saveCollapsedPos(Context ctx, int x, int y) {
+                  DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+                  String prefix = (dm.widthPixels > dm.heightPixels) ? "dock_l_" : "dock_p_";
+                  ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+                          .edit()
+                          .putInt(prefix + "x", x)
+                          .putInt(prefix + "y", y)
+                          .apply();
+              }
+
+              private static class DockRootLayout extends LinearLayout {
+                  DockRootLayout(Context context) {
+                      super(context);
+                  }
+
+                  @Override
+                  public boolean dispatchHoverEvent(MotionEvent event) {
+                      switch (event.getActionMasked()) {
+                          case MotionEvent.ACTION_HOVER_ENTER:
+                              mainHandler.removeCallbacks(collapseRunnable);
+                              if (!isExpanded) {
+                                  mainHandler.removeCallbacks(hoverExpandRunnable);
+                                  mainHandler.postDelayed(hoverExpandRunnable, 120);
+                              }
+                              break;
+                          case MotionEvent.ACTION_HOVER_MOVE:
+                              mainHandler.removeCallbacks(collapseRunnable);
+                              break;
+                          case MotionEvent.ACTION_HOVER_EXIT:
+                              mainHandler.removeCallbacks(hoverExpandRunnable);
+                              if (isExpanded) {
+                                  mainHandler.removeCallbacks(collapseRunnable);
+                                  mainHandler.postDelayed(collapseRunnable, 360);
+                              }
+                              break;
+                      }
+                      return super.dispatchHoverEvent(event);
+                  }
+              }
+
+              private static class MaxHeightScrollView extends ScrollView {
+                  private final int maxHeightPx;
+
+                  MaxHeightScrollView(Context context, int maxHeightPx) {
+                      super(context);
+                      this.maxHeightPx = maxHeightPx;
+                  }
+
+                  @Override
+                  protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                      int clampedSpec = MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST);
+                      super.onMeasure(widthMeasureSpec, clampedSpec);
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/fenbi/zhipuocr/PhraseManagerActivity.java
+          package com.fenbi.zhipuocr;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Bundle;
+          import android.text.TextUtils;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.List;
+
+          public class PhraseManagerActivity extends Activity {
+              private List<PhraseStore.Phrase> phrases;
+              private ScrollView scrollView;
+              private LinearLayout listContainer;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  phrases = new ArrayList<>(PhraseStore.load(this));
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(Color.parseColor("#F8FAFC"));
+
+                  LinearLayout topBar = new LinearLayout(this);
+                  topBar.setOrientation(LinearLayout.HORIZONTAL);
+                  topBar.setGravity(Gravity.CENTER_VERTICAL);
+                  topBar.setBackgroundColor(Color.WHITE);
+                  topBar.setElevation(dp(4));
+                  topBar.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+                  TextView tvTitle = new TextView(this);
+                  tvTitle.setText("💬 常用语管理");
+                  tvTitle.setTextColor(Color.parseColor("#0F172A"));
+                  tvTitle.setTextSize(17);
+                  tvTitle.setTypeface(null, Typeface.BOLD);
+                  topBar.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                  Button btnAdd = MainActivity.createActionButton(this, "+ 添加", "#2563EB", "#FFFFFF");
+                  btnAdd.setTextSize(13);
+                  btnAdd.setPadding(dp(12), 0, dp(12), 0);
+                  btnAdd.setOnClickListener(v -> showEditDialog(-1));
+                  LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+                  addLp.rightMargin = dp(8);
+                  topBar.addView(btnAdd, addLp);
+
+                  Button btnDone = MainActivity.createActionButton(this, "完成", "#E2E8F0", "#1E293B");
+                  btnDone.setTextSize(13);
+                  btnDone.setPadding(dp(12), 0, dp(12), 0);
+                  btnDone.setOnClickListener(v -> finish());
+                  topBar.addView(btnDone, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)));
+
+                  root.addView(topBar, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  TextView tvTip = new TextView(this);
+                  tvTip.setText("按住左侧 ⠿ 可上下拖动排序 · 悬浮球移入或点击即可展开并插入光标");
+                  tvTip.setTextColor(Color.parseColor("#64748B"));
+                  tvTip.setTextSize(12);
+                  tvTip.setPadding(dp(14), dp(8), dp(14), dp(4));
+                  root.addView(tvTip);
+
+                  scrollView = new ScrollView(this);
+                  listContainer = new LinearLayout(this);
+                  listContainer.setOrientation(LinearLayout.VERTICAL);
+                  listContainer.setPadding(dp(14), dp(6), dp(14), dp(18));
+                  scrollView.addView(listContainer);
+
+                  root.addView(scrollView, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+                  setContentView(root);
+                  renderList();
+              }
+
+              private void renderList() {
+                  listContainer.removeAllViews();
+                  if (phrases.isEmpty()) {
+                      TextView empty = new TextView(this);
+                      empty.setText("暂无常用语，点击右上角「+ 添加」创建");
+                      empty.setTextColor(Color.parseColor("#64748B"));
+                      empty.setTextSize(14);
+                      empty.setGravity(Gravity.CENTER);
+                      empty.setPadding(dp(16), dp(40), dp(16), dp(40));
+                      listContainer.addView(empty);
+                      return;
+                  }
+
+                  final int rowGapPx = dp(8);
+                  for (int i = 0; i < phrases.size(); i++) {
+                      final PhraseStore.Phrase item = phrases.get(i);
+                      final LinearLayout row = new LinearLayout(this);
+                      row.setOrientation(LinearLayout.HORIZONTAL);
+                      row.setGravity(Gravity.CENTER_VERTICAL);
+                      row.setPadding(dp(6), dp(10), dp(10), dp(10));
+                      applyRowStyle(row, false);
+
+                      TextView dragHandle = new TextView(this);
+                      dragHandle.setText("⠿");
+                      dragHandle.setTextColor(Color.parseColor("#64748B"));
+                      dragHandle.setTextSize(20);
+                      dragHandle.setGravity(Gravity.CENTER);
+                      dragHandle.setPadding(dp(8), dp(8), dp(8), dp(8));
+                      row.addView(dragHandle, new LinearLayout.LayoutParams(
+                              dp(40), ViewGroup.LayoutParams.MATCH_PARENT));
+
+                      LinearLayout textCol = new LinearLayout(this);
+                      textCol.setOrientation(LinearLayout.VERTICAL);
+                      if (!item.title.trim().isEmpty()) {
+                          TextView tvHead = new TextView(this);
+                          tvHead.setText(item.title.trim());
+                          tvHead.setTextColor(Color.parseColor("#0F172A"));
+                          tvHead.setTextSize(14);
+                          tvHead.setTypeface(null, Typeface.BOLD);
+                          tvHead.setSingleLine(true);
+                          tvHead.setEllipsize(TextUtils.TruncateAt.END);
+                          textCol.addView(tvHead);
+                      }
+                      TextView tvBody = new TextView(this);
+                      tvBody.setText(item.content);
+                      tvBody.setTextColor(Color.parseColor(item.title.trim().isEmpty() ? "#0F172A" : "#475569"));
+                      tvBody.setTextSize(13);
+                      tvBody.setMaxLines(2);
+                      tvBody.setEllipsize(TextUtils.TruncateAt.END);
+                      textCol.addView(tvBody);
+
+                      LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(
+                              0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                      textLp.leftMargin = dp(4);
+                      textLp.rightMargin = dp(8);
+                      row.addView(textCol, textLp);
+
+                      Button btnEdit = MainActivity.createActionButton(this, "编辑", "#DBEAFE", "#1D4ED8");
+                      btnEdit.setTextSize(12);
+                      btnEdit.setMinWidth(0);
+                      btnEdit.setMinimumWidth(0);
+                      btnEdit.setPadding(dp(10), 0, dp(10), 0);
+                      btnEdit.setOnClickListener(v -> {
+                          int idx = listContainer.indexOfChild(row);
+                          if (idx >= 0) showEditDialog(idx);
+                      });
+                      LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(
+                              ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
+                      editLp.rightMargin = dp(6);
+                      row.addView(btnEdit, editLp);
+
+                      Button btnDel = MainActivity.createActionButton(this, "删", "#FEE2E2", "#B91C1C");
+                      btnDel.setTextSize(12);
+                      btnDel.setMinWidth(0);
+                      btnDel.setMinimumWidth(0);
+                      btnDel.setPadding(dp(10), 0, dp(10), 0);
+                      btnDel.setOnClickListener(v -> {
+                          int idx = listContainer.indexOfChild(row);
+                          if (idx >= 0 && idx < phrases.size()) {
+                              phrases.remove(idx);
+                              persistAndSync();
+                              renderList();
+                          }
+                      });
+                      row.addView(btnDel, new LinearLayout.LayoutParams(
+                              ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)));
+
+                      dragHandle.setOnTouchListener(new View.OnTouchListener() {
+                          private float lastRawY;
+                          private int dragIdx = -1;
+
+                          @Override
+                          public boolean onTouch(View v, MotionEvent event) {
+                              switch (event.getActionMasked()) {
+                                  case MotionEvent.ACTION_DOWN:
+                                      dragIdx = listContainer.indexOfChild(row);
+                                      if (dragIdx < 0 || dragIdx >= phrases.size()) return false;
+                                      lastRawY = event.getRawY();
+                                      scrollView.requestDisallowInterceptTouchEvent(true);
+                                      applyRowStyle(row, true);
+                                      row.setElevation(dp(8));
+                                      row.bringToFront();
+                                      return true;
+                                  case MotionEvent.ACTION_MOVE:
+                                      if (dragIdx < 0) return false;
+                                      float dy = event.getRawY() - lastRawY;
+                                      if (dy > 0 && dragIdx < phrases.size() - 1) {
+                                          View next = listContainer.getChildAt(dragIdx + 1);
+                                          if (next != null && dy > next.getHeight() * 0.55f) {
+                                              int step = next.getHeight() + rowGapPx;
+                                              Collections.swap(phrases, dragIdx, dragIdx + 1);
+                                              listContainer.removeViewAt(dragIdx);
+                                              listContainer.addView(row, dragIdx + 1);
+                                              dragIdx++;
+                                              lastRawY += step;
+                                              dy = event.getRawY() - lastRawY;
+                                          }
+                                      } else if (dy < 0 && dragIdx > 0) {
+                                          View prev = listContainer.getChildAt(dragIdx - 1);
+                                          if (prev != null && dy < -prev.getHeight() * 0.55f) {
+                                              int step = prev.getHeight() + rowGapPx;
+                                              Collections.swap(phrases, dragIdx, dragIdx - 1);
+                                              listContainer.removeViewAt(dragIdx);
+                                              listContainer.addView(row, dragIdx - 1);
+                                              dragIdx--;
+                                              lastRawY -= step;
+                                              dy = event.getRawY() - lastRawY;
+                                          }
+                                      }
+                                      row.setTranslationY(dy);
+                                      return true;
+                                  case MotionEvent.ACTION_UP:
+                                  case MotionEvent.ACTION_CANCEL:
+                                      scrollView.requestDisallowInterceptTouchEvent(false);
+                                      row.setTranslationY(0f);
+                                      row.setElevation(0f);
+                                      applyRowStyle(row, false);
+                                      if (dragIdx >= 0) {
+                                          persistAndSync();
+                                      }
+                                      dragIdx = -1;
+                                      return true;
+                                  default:
+                                      return false;
+                              }
+                          }
+                      });
+
+                      LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                              ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                      rowLp.bottomMargin = rowGapPx;
+                      listContainer.addView(row, rowLp);
+                  }
+              }
+
+              private void applyRowStyle(View row, boolean active) {
+                  GradientDrawable bg = new GradientDrawable();
+                  bg.setColor(Color.parseColor(active ? "#EFF6FF" : "#FFFFFF"));
+                  bg.setCornerRadius(dp(10));
+                  bg.setStroke(dp(1), Color.parseColor(active ? "#3B82F6" : "#E2E8F0"));
+                  row.setBackground(bg);
+              }
+
+              private void showEditDialog(final int editIdx) {
+                  final PhraseStore.Phrase existing = (editIdx >= 0 && editIdx < phrases.size())
+                          ? phrases.get(editIdx)
+                          : null;
+
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  int pad = dp(16);
+                  box.setPadding(pad, pad, pad, pad);
+
+                  TextView tv1 = new TextView(this);
+                  tv1.setText("简短标题（可选，留空则直接显示正文）:");
+                  box.addView(tv1);
+
+                  final EditText etTitle = new EditText(this);
+                  etTitle.setSingleLine(true);
+                  etTitle.setHint("例如：独立推理");
+                  if (existing != null) etTitle.setText(existing.title);
+                  box.addView(etTitle);
+
+                  TextView tv2 = new TextView(this);
+                  tv2.setText("\n常用语内容（点击悬浮项时直接插入光标处）:");
+                  box.addView(tv2);
+
+                  final EditText etContent = new EditText(this);
+                  etContent.setMinLines(4);
+                  etContent.setGravity(Gravity.TOP | Gravity.START);
+                  etContent.setHint("输入需要快捷插入的文字...");
+                  if (existing != null) etContent.setText(existing.content);
+                  box.addView(etContent);
+
+                  new AlertDialog.Builder(this)
+                          .setTitle(existing == null ? "添加常用语" : "编辑常用语")
+                          .setView(box)
+                          .setPositiveButton("保存", (d, w) -> {
+                              String t = etTitle.getText().toString().trim();
+                              String c = etContent.getText().toString();
+                              if (c.trim().isEmpty()) {
+                                  Toast.makeText(this, "常用语内容不能为空", Toast.LENGTH_SHORT).show();
+                                  return;
+                              }
+                              if (existing == null) {
+                                  phrases.add(new PhraseStore.Phrase(t, c));
+                              } else {
+                                  existing.title = t;
+                                  existing.content = c;
+                              }
+                              persistAndSync();
+                              renderList();
+                          })
+                          .setNegativeButton("取消", null)
+                          .show();
+              }
+
+              private void persistAndSync() {
+                  PhraseStore.save(this, phrases);
+                  PhraseDockManager.refreshIfVisible(this);
+              }
+
+              private int dp(int v) {
+                  return MainActivity.dp(this, v);
+              }
+          }
           EOF
 
           cat << 'EOF' > src/main/java/com/fenbi/zhipuocr/PromptStore.java
@@ -235,26 +1137,26 @@ jobs:
           package com.fenbi.zhipuocr;
 
           import android.accessibilityservice.AccessibilityService;
-          import android.accessibilityservice.GestureDescription;
+          import android.content.Context;
           import android.content.Intent;
           import android.content.SharedPreferences;
           import android.graphics.Bitmap;
           import android.graphics.ColorSpace;
-          import android.graphics.Path;
-          import android.graphics.Rect;
           import android.hardware.HardwareBuffer;
           import android.os.Build;
+          import android.os.Bundle;
           import android.os.Handler;
           import android.os.Looper;
-          import android.util.DisplayMetrics;
           import android.view.Display;
           import android.view.KeyEvent;
           import android.view.accessibility.AccessibilityEvent;
           import android.view.accessibility.AccessibilityNodeInfo;
+          import android.view.accessibility.AccessibilityWindowInfo;
           import android.widget.Toast;
 
           import java.util.ArrayDeque;
           import java.util.Deque;
+          import java.util.List;
 
           public class ShortcutAccessibilityService extends AccessibilityService {
               private static volatile ShortcutAccessibilityService instance;
@@ -262,16 +1164,43 @@ jobs:
               private final Handler mainHandler = new Handler(Looper.getMainLooper());
               private volatile boolean isCapturing = false;
               private boolean consumedAltA = false;
-              private boolean consumedScrollKey = false;
 
               public static boolean isRunning() {
                   return instance != null;
+              }
+
+              public static boolean insertTextAtCursor(Context ctx, String text) {
+                  if (text == null || text.isEmpty()) return false;
+                  MainActivity.copyText(ctx, text, null);
+
+                  ShortcutAccessibilityService svc = instance;
+                  if (svc == null) {
+                      Toast.makeText(ctx, "已复制常用语（开启无障碍服务后可直接插入光标）", Toast.LENGTH_SHORT).show();
+                      return false;
+                  }
+
+                  AccessibilityNodeInfo target = svc.findEditableFocusNode();
+                  if (target == null) {
+                      Toast.makeText(ctx, "已复制到剪贴板（未检测到输入框光标，请直接粘贴）", Toast.LENGTH_SHORT).show();
+                      return false;
+                  }
+
+                  boolean inserted = target.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+                  if (!inserted && supportsActionStatic(target, AccessibilityNodeInfo.ACTION_SET_TEXT)) {
+                      inserted = svc.insertViaSetText(target, text);
+                  }
+
+                  if (!inserted) {
+                      Toast.makeText(ctx, "已复制到剪贴板，请直接粘贴", Toast.LENGTH_SHORT).show();
+                  }
+                  return inserted;
               }
 
               @Override
               protected void onServiceConnected() {
                   super.onServiceConnected();
                   instance = this;
+                  mainHandler.post(() -> PhraseDockManager.syncWithPreference(getApplicationContext()));
               }
 
               @Override
@@ -315,25 +1244,6 @@ jobs:
                       }
                       if (action == KeyEvent.ACTION_UP && consumedAltA) {
                           consumedAltA = false;
-                          return true;
-                      }
-                  }
-
-                  // 2. Alt + ↑ / ↓ 模拟网页快速回顶 / 到底
-                  boolean enableScroll = sp.getBoolean(MainActivity.KEY_ENABLE_SCROLL_KEYS, true);
-                  if (enableScroll && (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN)) {
-                      if (action == KeyEvent.ACTION_DOWN
-                              && event.isAltPressed()
-                              && !event.isCtrlPressed()) {
-                          consumedScrollKey = true;
-                          if (event.getRepeatCount() == 0) {
-                              final boolean toTop = (keyCode == KeyEvent.KEYCODE_DPAD_UP);
-                              mainHandler.post(() -> scrollPageExtreme(toTop));
-                          }
-                          return true;
-                      }
-                      if (action == KeyEvent.ACTION_UP && consumedScrollKey) {
-                          consumedScrollKey = false;
                           return true;
                       }
                   }
@@ -400,48 +1310,46 @@ jobs:
                   });
               }
 
-              private void scrollPageExtreme(boolean toTop) {
-                  int scrollAction = toTop
-                          ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-                          : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
+              private AccessibilityNodeInfo findEditableFocusNode() {
+                  AccessibilityNodeInfo direct = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                  if (isCandidateInput(direct)) return direct;
 
-                  AccessibilityNodeInfo root = getRootInActiveWindow();
-                  AccessibilityNodeInfo target = findLargestScrollableNode(root, scrollAction);
-
-                  int performed = 0;
-                  if (target != null) {
-                      for (int i = 0; i < 15; i++) {
-                          if (!target.performAction(scrollAction)) {
-                              break;
-                          }
-                          performed++;
+                  List<AccessibilityWindowInfo> windows = getWindows();
+                  if (windows != null) {
+                      for (AccessibilityWindowInfo win : windows) {
+                          if (win == null) continue;
+                          AccessibilityNodeInfo root = win.getRoot();
+                          if (root == null) continue;
+                          AccessibilityNodeInfo wf = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                          if (isCandidateInput(wf)) return wf;
+                      }
+                      for (AccessibilityWindowInfo win : windows) {
+                          if (win == null) continue;
+                          AccessibilityNodeInfo root = win.getRoot();
+                          if (root == null) continue;
+                          AccessibilityNodeInfo bfs = findFocusedEditableInTree(root);
+                          if (bfs != null) return bfs;
                       }
                   }
 
-                  // 若当前页面（如部分 Chrome 渲染层）未响应无障碍滚动动作，改用连续高速甩动手势
-                  if (performed == 0) {
-                      dispatchFastFlingSeries(toTop, 3);
+                  AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
+                  if (activeRoot != null) {
+                      AccessibilityNodeInfo af = activeRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                      if (isCandidateInput(af)) return af;
+                      return findFocusedEditableInTree(activeRoot);
                   }
+                  return null;
               }
 
-              private AccessibilityNodeInfo findLargestScrollableNode(AccessibilityNodeInfo root, int actionId) {
+              private AccessibilityNodeInfo findFocusedEditableInTree(AccessibilityNodeInfo root) {
                   if (root == null) return null;
                   Deque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
                   queue.add(root);
-                  AccessibilityNodeInfo best = null;
-                  long bestArea = -1;
-                  Rect r = new Rect();
-
                   while (!queue.isEmpty()) {
                       AccessibilityNodeInfo node = queue.poll();
                       if (node == null) continue;
-                      if (node.isScrollable() && supportsAction(node, actionId)) {
-                          node.getBoundsInScreen(r);
-                          long area = (long) Math.max(0, r.width()) * Math.max(0, r.height());
-                          if (area > bestArea) {
-                              bestArea = area;
-                              best = node;
-                          }
+                      if (node.isFocused() && isCandidateInput(node)) {
+                          return node;
                       }
                       int count = node.getChildCount();
                       for (int i = 0; i < count; i++) {
@@ -449,41 +1357,51 @@ jobs:
                           if (child != null) queue.add(child);
                       }
                   }
-                  return best;
+                  return null;
               }
 
-              private boolean supportsAction(AccessibilityNodeInfo node, int actionId) {
+              private static boolean isCandidateInput(AccessibilityNodeInfo node) {
+                  if (node == null) return false;
+                  return node.isEditable()
+                          || supportsActionStatic(node, AccessibilityNodeInfo.ACTION_PASTE)
+                          || supportsActionStatic(node, AccessibilityNodeInfo.ACTION_SET_TEXT);
+              }
+
+              private static boolean supportsActionStatic(AccessibilityNodeInfo node, int actionId) {
+                  if (node == null) return false;
                   for (AccessibilityNodeInfo.AccessibilityAction a : node.getActionList()) {
                       if (a.getId() == actionId) return true;
                   }
                   return false;
               }
 
-              private void dispatchFastFlingSeries(final boolean toTop, final int remaining) {
-                  if (remaining <= 0) return;
-                  DisplayMetrics dm = getResources().getDisplayMetrics();
-                  float x = dm.widthPixels * 0.5f;
-                  float startY = toTop ? dm.heightPixels * 0.22f : dm.heightPixels * 0.78f;
-                  float endY = toTop ? dm.heightPixels * 0.85f : dm.heightPixels * 0.15f;
-
-                  Path path = new Path();
-                  path.moveTo(x, startY);
-                  path.lineTo(x, endY);
-
-                  GestureDescription.StrokeDescription stroke =
-                          new GestureDescription.StrokeDescription(path, 0, 55);
-                  GestureDescription gesture = new GestureDescription.Builder()
-                          .addStroke(stroke)
-                          .build();
-
-                  dispatchGesture(gesture, new GestureResultCallback() {
-                      @Override
-                      public void onCompleted(GestureDescription gestureDescription) {
-                          if (remaining > 1) {
-                              mainHandler.postDelayed(() -> dispatchFastFlingSeries(toTop, remaining - 1), 95);
-                          }
-                      }
-                  }, null);
+              private boolean insertViaSetText(AccessibilityNodeInfo target, String insertText) {
+                  String existing = "";
+                  boolean isHint = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) && target.isShowingHintText();
+                  if (!isHint && target.getText() != null) {
+                      existing = target.getText().toString();
+                  }
+                  int selStart = target.getTextSelectionStart();
+                  int selEnd = target.getTextSelectionEnd();
+                  int start = (selStart >= 0 && selStart <= existing.length()) ? selStart : existing.length();
+                  int end = (selEnd >= 0 && selEnd <= existing.length()) ? selEnd : start;
+                  if (end < start) {
+                      int tmp = start;
+                      start = end;
+                      end = tmp;
+                  }
+                  String newText = existing.substring(0, start) + insertText + existing.substring(end);
+                  Bundle args = new Bundle();
+                  args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText);
+                  boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+                  if (ok) {
+                      int newCursor = start + insertText.length();
+                      Bundle selArgs = new Bundle();
+                      selArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, newCursor);
+                      selArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, newCursor);
+                      target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs);
+                  }
+                  return ok;
               }
           }
           EOF
@@ -898,7 +1816,7 @@ jobs:
           public class MainActivity extends Activity {
               public static final String PREFS = "zhipu_ocr_prefs";
               public static final String KEY_ENABLE_ALT_A = "enable_alt_a_screenshot";
-              public static final String KEY_ENABLE_SCROLL_KEYS = "enable_alt_scroll_keys";
+              public static final String KEY_ENABLE_PHRASE_DOCK = "enable_phrase_dock";
               public static final String EXTRA_LOCAL_IMAGE_PATH = "local_image_path";
               public static final String EXTRA_DIRECT_OCR = "direct_ocr";
               public static final String AI_STUDIO_URL = "https://aistudio.google.com/prompts/new_chat";
@@ -997,6 +1915,7 @@ jobs:
               protected void onResume() {
                   super.onResume();
                   refreshPermissionButtons();
+                  PhraseDockManager.syncWithPreference(getApplicationContext());
               }
 
               private void refreshPermissionButtons() {
@@ -1009,9 +1928,9 @@ jobs:
                   }
                   if (btnA11yPerm != null) {
                       if (ShortcutAccessibilityService.isRunning()) {
-                          btnA11yPerm.setText("✅ 无障碍快捷键已运行（Alt+A 截屏 · Alt+↑/↓ 滚页）");
+                          btnA11yPerm.setText("✅ 无障碍快捷键已运行（Alt+A 区域截屏）");
                       } else {
-                          btnA11yPerm.setText("♿ 开启无障碍服务（启用 Alt+A 截屏与网页回顶/底）");
+                          btnA11yPerm.setText("♿ 开启无障碍服务（启用 Alt+A 全局区域截屏）");
                       }
                   }
               }
@@ -1190,10 +2109,10 @@ jobs:
                   cbAltA.setChecked(sp.getBoolean(KEY_ENABLE_ALT_A, true));
                   layout.addView(cbAltA);
 
-                  final CheckBox cbScrollKeys = new CheckBox(this);
-                  cbScrollKeys.setText("键盘 Alt + ↑ / ↓ 模拟 Home / End 滚页");
-                  cbScrollKeys.setChecked(sp.getBoolean(KEY_ENABLE_SCROLL_KEYS, true));
-                  layout.addView(cbScrollKeys);
+                  final CheckBox cbPhraseDock = new CheckBox(this);
+                  cbPhraseDock.setText("桌面悬浮常用语球（悬停/点击展开，直接插入光标）");
+                  cbPhraseDock.setChecked(sp.getBoolean(KEY_ENABLE_PHRASE_DOCK, true));
+                  layout.addView(cbPhraseDock);
 
                   Button btnManagePrompts = createActionButton(this, "📋 管理解题指令模板（编辑 / 排序 / 新增）", "#1D4ED8", "#FFFFFF");
                   btnManagePrompts.setTextSize(13.5f);
@@ -1202,6 +2121,14 @@ jobs:
                   pmParams.topMargin = dp(this, 10);
                   btnManagePrompts.setOnClickListener(v -> showPromptManagerDialog());
                   layout.addView(btnManagePrompts, pmParams);
+
+                  Button btnManagePhrases = createActionButton(this, "💬 管理常用语（添加 / 编辑 / 拖动排序）", "#0F766E", "#FFFFFF");
+                  btnManagePhrases.setTextSize(13.5f);
+                  LinearLayout.LayoutParams phParams = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, dp(this, 42));
+                  phParams.topMargin = dp(this, 8);
+                  btnManagePhrases.setOnClickListener(v -> startActivity(new Intent(this, PhraseManagerActivity.class)));
+                  layout.addView(btnManagePhrases, phParams);
 
                   btnA11yPerm = new Button(this);
                   btnA11yPerm.setAllCaps(false);
@@ -1262,10 +2189,15 @@ jobs:
                                       .putBoolean(KEY_SHOW_VERIFY, cbVerify.isChecked())
                                       .putBoolean(KEY_AUTO_FALLBACK, cbAutoFallback.isChecked())
                                       .putBoolean(KEY_ENABLE_ALT_A, cbAltA.isChecked())
-                                      .putBoolean(KEY_ENABLE_SCROLL_KEYS, cbScrollKeys.isChecked())
+                                      .putBoolean(KEY_ENABLE_PHRASE_DOCK, cbPhraseDock.isChecked())
                                       .apply();
 
-                              Toast.makeText(this, "✅ 已保存，当前模型：" + m, Toast.LENGTH_SHORT).show();
+                              PhraseDockManager.syncWithPreference(getApplicationContext());
+                              if (cbPhraseDock.isChecked() && !Settings.canDrawOverlays(this)) {
+                                  Toast.makeText(this, "请先开启悬浮窗权限以显示桌面常用语球", Toast.LENGTH_LONG).show();
+                              } else {
+                                  Toast.makeText(this, "✅ 已保存，当前模型：" + m, Toast.LENGTH_SHORT).show();
+                              }
                               if ((pendingImageUri != null || pendingLocalPath != null) && !k.isEmpty()) {
                                   startZhipuOcr(pendingImageUri, pendingLocalPath, u, m, k);
                               } else {
@@ -1865,6 +2797,14 @@ jobs:
                   card.addView(retryScroll, new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+                  final TextView tvRetryStatus = new TextView(ctx);
+                  tvRetryStatus.setTextSize(12.5f);
+                  tvRetryStatus.setPadding(dp(ctx, 12), dp(ctx, 7), dp(ctx, 12), dp(ctx, 7));
+                  tvRetryStatus.setVisibility(View.GONE);
+                  tvRetryStatus.setOnClickListener(v -> tvRetryStatus.setVisibility(View.GONE));
+                  card.addView(tvRetryStatus, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
                   // 2. 中间可编辑文本区
                   final EditText etResult = new EditText(ctx);
                   etResult.setText(initialText);
@@ -1884,6 +2824,8 @@ jobs:
                       boolean isPaid = "glm-ocr".equalsIgnoreCase(targetModel);
                       Button mBtn = createActionButton(ctx, targetLabel, isPaid ? "#FEF3C7" : "#FFFFFF", isPaid ? "#92400E" : "#1E293B");
                       mBtn.setTextSize(12);
+                      mBtn.setMinWidth(0);
+                      mBtn.setMinimumWidth(0);
                       mBtn.setPadding(dp(ctx, 10), 0, dp(ctx, 10), 0);
                       LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
                               ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 30));
@@ -1891,8 +2833,14 @@ jobs:
                       mBtn.setOnClickListener(v -> {
                           if (isRetrying[0]) return;
                           isRetrying[0] = true;
+                          btnToggleRetry.setEnabled(false);
+                          btnToggleRetry.setText("⏳ 重识中");
                           retryScroll.setVisibility(View.GONE);
                           tvTitle.setText("⏳ 正在用 " + targetModel + " 重识...");
+                          tvRetryStatus.setBackgroundColor(Color.parseColor("#EFF6FF"));
+                          tvRetryStatus.setTextColor(Color.parseColor("#1D4ED8"));
+                          tvRetryStatus.setText("⏳ 正在请求 " + targetModel + " 重新识别...");
+                          tvRetryStatus.setVisibility(View.VISIBLE);
                           new Thread(() -> {
                               try {
                                   String raw = callZhipuApi(cachedImage, apiUrl, targetModel, apiKey);
@@ -1902,13 +2850,28 @@ jobs:
                                       currentModelRef[0] = targetModel;
                                       etResult.setText(cleaned);
                                       tvTitle.setText("⠿ [" + targetModel + "]");
+                                      btnToggleRetry.setEnabled(true);
+                                      btnToggleRetry.setText("🔄 换模型");
+                                      tvRetryStatus.setBackgroundColor(Color.parseColor("#ECFDF5"));
+                                      tvRetryStatus.setTextColor(Color.parseColor("#047857"));
+                                      tvRetryStatus.setText("✅ 已切换为 " + targetModel + " 重新识别并复制（点击关闭）");
+                                      tvRetryStatus.setVisibility(View.VISIBLE);
                                       copyText(ctx, cleaned, "✅ 已用 " + targetModel + " 重新识别！");
                                       isRetrying[0] = false;
                                   });
-                              } catch (Exception e) {
+                              } catch (Throwable e) {
+                                  final String errMsg = (e.getMessage() != null && !e.getMessage().trim().isEmpty())
+                                          ? e.getMessage().trim()
+                                          : e.getClass().getSimpleName();
                                   mainHandler.post(() -> {
                                       tvTitle.setText("⠿ [" + currentModelRef[0] + "]");
-                                      Toast.makeText(ctx, "❌ 重识失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                                      btnToggleRetry.setEnabled(true);
+                                      btnToggleRetry.setText("🔄 换模型");
+                                      tvRetryStatus.setBackgroundColor(Color.parseColor("#FEF2F2"));
+                                      tvRetryStatus.setTextColor(Color.parseColor("#B91C1C"));
+                                      tvRetryStatus.setText("❌ " + targetModel + " 重识失败: " + errMsg + "（点击关闭）");
+                                      tvRetryStatus.setVisibility(View.VISIBLE);
+                                      Toast.makeText(ctx, "❌ 重识失败: " + errMsg, Toast.LENGTH_LONG).show();
                                       isRetrying[0] = false;
                                   });
                               }
@@ -2286,12 +3249,12 @@ jobs:
                   return Math.round(value * ctx.getResources().getDisplayMetrics().density);
               }
 
-              private static int clamp(int val, int min, int max) {
+              public static int clamp(int val, int min, int max) {
                   if (max < min) return min;
                   return Math.max(min, Math.min(max, val));
               }
 
-              private static int getStatusBarHeight(Context ctx) {
+              public static int getStatusBarHeight(Context ctx) {
                   int resId = ctx.getResources().getIdentifier("status_bar_height", "dimen", "android");
                   if (resId > 0) {
                       return ctx.getResources().getDimensionPixelSize(resId);
@@ -2324,11 +3287,20 @@ jobs:
                   return DEFAULT_GLM_OCR_URL;
               }
 
+              private static String resolveVisionUrl(String apiUrl) {
+                  if (apiUrl == null || apiUrl.trim().isEmpty()) return DEFAULT_ZHIPU_URL;
+                  String u = apiUrl.trim();
+                  if (u.endsWith("/layout_parsing")) {
+                      return u.substring(0, u.length() - "/layout_parsing".length()) + "/chat/completions";
+                  }
+                  return u;
+              }
+
               private static String callZhipuApi(EncodedImage image, String apiUrl, String model, String apiKey) throws Exception {
                   if ("glm-ocr".equalsIgnoreCase(model)) {
                       return callGlmOcrApi(image, resolveGlmOcrUrl(apiUrl), apiKey);
                   }
-                  return callZhipuVisionApi(image, apiUrl, model, apiKey);
+                  return callZhipuVisionApi(image, resolveVisionUrl(apiUrl), model, apiKey);
               }
 
               private static String callGlmOcrApi(EncodedImage image, String layoutUrl, String apiKey) throws Exception {
@@ -2390,14 +3362,16 @@ jobs:
                   String base64Image = Base64.encodeToString(image.bytes, Base64.NO_WRAP);
                   JSONObject payload = new JSONObject();
                   payload.put("model", model);
-                  payload.put("do_sample", false);
                   payload.put("max_tokens", 4096);
 
                   String lowerModel = model.toLowerCase(Locale.ROOT);
                   if (lowerModel.startsWith("glm-4.6v")) {
+                      payload.put("temperature", 0.01);
                       JSONObject thinkingObj = new JSONObject();
                       thinkingObj.put("type", "disabled");
                       payload.put("thinking", thinkingObj);
+                  } else {
+                      payload.put("do_sample", false);
                   }
 
                   JSONArray messages = new JSONArray();
@@ -2446,12 +3420,24 @@ jobs:
                                   "智谱接口报错(" + code + "): " + errBody,
                                   isOverloadError(code, errBody));
                       }
-                      JSONObject resJson = new JSONObject(readStream(conn.getInputStream()));
-                      return resJson.getJSONArray("choices")
-                              .getJSONObject(0)
-                              .getJSONObject("message")
-                              .getString("content")
-                              .trim();
+                      String respBody = readStream(conn.getInputStream());
+                      JSONObject resJson = new JSONObject(respBody);
+                      if (resJson.has("error") && !resJson.isNull("error")) {
+                          throw new ApiException("智谱接口返回错误: " + resJson.opt("error"), false);
+                      }
+                      JSONArray choices = resJson.optJSONArray("choices");
+                      if (choices == null || choices.length() == 0) {
+                          throw new ApiException("智谱接口未返回 choices", true);
+                      }
+                      JSONObject msg = choices.getJSONObject(0).optJSONObject("message");
+                      if (msg == null) {
+                          throw new ApiException("智谱接口未返回 message", true);
+                      }
+                      String content = msg.isNull("content") ? "" : msg.optString("content", "").trim();
+                      if (content.isEmpty() && !msg.isNull("reasoning_content")) {
+                          content = msg.optString("reasoning_content", "").trim();
+                      }
+                      return content;
                   } finally {
                       conn.disconnect();
                   }
