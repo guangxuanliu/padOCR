@@ -22,6 +22,7 @@ public class ModelStore {
     private static final String KEY_PROVIDERS_JSON = "ocr_providers_v1";
     private static final String KEY_MODELS_JSON = "ocr_models_v1";
     private static final String KEY_MIGRATED_V19 = "migrated_model_preset_v19";
+    private static final String KEY_MIGRATED_V20 = "migrated_model_preset_v20";
 
     public static class ProviderConfig {
         public String id;
@@ -113,13 +114,12 @@ public class ModelStore {
                 "PaddleOCR-VL", "专用OCR·表格/公式强", true, false, true, false));
         list.add(new ModelItem(PROVIDER_SILICONFLOW, "deepseek-ai/DeepSeek-OCR",
                 "DeepSeek-OCR", "专用OCR备选", true, false, true, false));
-        list.add(new ModelItem(PROVIDER_SILICONFLOW, "THUDM/GLM-4.1V-9B-Thinking",
-                "GLM-4.1V-9B", "通用视觉免费", false, false, true, false));
         return list;
     }
 
     public static List<ProviderConfig> loadProviders(Context ctx) {
         ensureMigratedV19(ctx);
+        ensureMigratedV20(ctx);
         return loadProvidersRaw(ctx);
     }
 
@@ -224,6 +224,7 @@ public class ModelStore {
 
     public static List<ModelItem> loadModels(Context ctx) {
         ensureMigratedV19(ctx);
+        ensureMigratedV20(ctx);
         return loadModelsRaw(ctx);
     }
 
@@ -332,6 +333,32 @@ public class ModelStore {
                 || (PROVIDER_MODELSCOPE + ":PaddlePaddle/ERNIE-4.5-VL-28B-A3B-PT").equalsIgnoreCase(sel)
                 || (PROVIDER_MODELSCOPE + ":deepseek-ai/DeepSeek-V4.1-Flash").equalsIgnoreCase(sel)
                 || (PROVIDER_MODELSCOPE + ":moonshotai/Kimi-K3.1-Pro").equalsIgnoreCase(sel)) {
+            sp.edit().putString(OcrRouter.KEY_SELECTED_ROUTE, OcrRouter.ROUTE_AUTO).apply();
+        }
+    }
+
+    private static synchronized void ensureMigratedV20(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        if (sp.getBoolean(KEY_MIGRATED_V20, false)) return;
+        sp.edit().putBoolean(KEY_MIGRATED_V20, true).apply();
+
+        List<ModelItem> curModels = loadModelsRaw(ctx);
+        List<ModelItem> cleaned = new ArrayList<>();
+        boolean changed = false;
+        for (ModelItem m : curModels) {
+            if (PROVIDER_SILICONFLOW.equalsIgnoreCase(m.providerId)
+                    && "THUDM/GLM-4.1V-9B-Thinking".equalsIgnoreCase(m.modelId)) {
+                changed = true;
+            } else {
+                cleaned.add(m);
+            }
+        }
+        if (changed) {
+            saveModels(ctx, cleaned);
+        }
+
+        String sel = sp.getString(OcrRouter.KEY_SELECTED_ROUTE, "").trim();
+        if ((PROVIDER_SILICONFLOW + ":THUDM/GLM-4.1V-9B-Thinking").equalsIgnoreCase(sel)) {
             sp.edit().putString(OcrRouter.KEY_SELECTED_ROUTE, OcrRouter.ROUTE_AUTO).apply();
         }
     }

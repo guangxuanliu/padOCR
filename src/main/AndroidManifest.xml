@@ -3,7 +3,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <application
-        android:label="智谱行测提字"
+        android:label="行测提字"
         android:icon="@android:drawable/ic_menu_edit">
         <activity
             android:name=".MainActivity"
@@ -40,7 +40,7 @@
             android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
         <service
             android:name=".ShortcutAccessibilityService"
-            android:label="智谱行测提字快捷键"
+            android:label="行测提字快捷键"
             android:exported="false"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>

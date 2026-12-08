@@ -563,7 +563,7 @@ public class MainActivity extends Activity {
         btnA11yPerm.setOnClickListener(v -> {
             try {
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-                Toast.makeText(this, "请找到「智谱行测提字快捷键」并开启", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "请找到「行测提字快捷键」并开启", Toast.LENGTH_LONG).show();
             } catch (Exception e) {
                 Toast.makeText(this, "请手动前往 系统设置 - 无障碍 开启", Toast.LENGTH_LONG).show();
             }
