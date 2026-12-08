@@ -1096,108 +1096,6 @@ jobs:
           }
           EOF
 
-          cat << 'EOF' > src/main/java/com/fenbi/zhipuocr/PromptStore.java
-          package com.fenbi.zhipuocr;
-
-          import android.content.Context;
-          import android.content.SharedPreferences;
-
-          import org.json.JSONArray;
-          import org.json.JSONObject;
-
-          import java.util.ArrayList;
-          import java.util.List;
-
-          public class PromptStore {
-              private static final String PREFS = "zhipu_ocr_prefs";
-              private static final String KEY_TEMPLATES = "prompt_templates_v1";
-
-              public static class Template {
-                  public String title;
-                  public String content;
-
-                  public Template(String title, String content) {
-                      this.title = title;
-                      this.content = content;
-                  }
-              }
-
-              public static List<Template> getDefaults() {
-                  List<Template> list = new ArrayList<>();
-                  list.add(new Template(
-                          "默认·独立推理",
-                          "请帮我解析一下这道题。\n注意：不要在网络上搜索现成的答案，请自行从头推理。"));
-                  list.add(new Template(
-                          "言语·语境辨析",
-                          "请帮我解析这道行测言语题，重点分析文段逻辑呼应、每个选项词语的含义侧重与固定搭配差异。\n注意：不要在网络上搜索现成的答案，请自行从头推理。"));
-                  list.add(new Template(
-                          "图推/判断·严密推演",
-                          "请帮我解析这道行测判断推理题，按常见考点（位置、样式、属性、数量、逻辑规则等）一步步推演并排除干扰项。\n注意：不要在网络上搜索现成的答案，请自行从头推理。"));
-                  return list;
-              }
-
-              public static List<Template> load(Context ctx) {
-                  SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-                  String json = sp.getString(KEY_TEMPLATES, "");
-                  List<Template> result = new ArrayList<>();
-                  if (json != null && !json.trim().isEmpty()) {
-                      try {
-                          JSONArray arr = new JSONArray(json);
-                          for (int i = 0; i < arr.length(); i++) {
-                              JSONObject obj = arr.getJSONObject(i);
-                              String t = obj.optString("title", "").trim();
-                              String c = obj.optString("content", "").trim();
-                              if (!c.isEmpty()) {
-                                  if (t.isEmpty()) t = "模板 " + (i + 1);
-                                  result.add(new Template(t, c));
-                              }
-                          }
-                      } catch (Exception ignored) {
-                      }
-                  }
-                  if (result.isEmpty()) {
-                      result = getDefaults();
-                      save(ctx, result);
-                  }
-                  return result;
-              }
-
-              public static void save(Context ctx, List<Template> list) {
-                  JSONArray arr = new JSONArray();
-                  for (Template item : list) {
-                      try {
-                          JSONObject obj = new JSONObject();
-                          obj.put("title", item.title);
-                          obj.put("content", item.content);
-                          arr.put(obj);
-                      } catch (Exception ignored) {
-                      }
-                  }
-                  ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                          .edit()
-                          .putString(KEY_TEMPLATES, arr.toString())
-                          .apply();
-              }
-
-              public static String stripExistingTemplate(String text, List<Template> templates) {
-                  String cur = text == null ? "" : text.trim();
-                  for (Template t : templates) {
-                      String c = t.content.trim();
-                      if (!c.isEmpty() && cur.endsWith(c)) {
-                          return cur.substring(0, cur.length() - c.length()).trim();
-                      }
-                  }
-                  return cur;
-              }
-
-              public static String applyTemplate(String text, Template target, List<Template> allTemplates) {
-                  String cleanBase = stripExistingTemplate(text, allTemplates);
-                  if (cleanBase.isEmpty()) return target.content.trim();
-                  return cleanBase + "\n\n" + target.content.trim();
-              }
-          }
-          EOF
-
           cat << 'EOF' > src/main/java/com/fenbi/zhipuocr/ShortcutAccessibilityService.java
           package com.fenbi.zhipuocr;
 
@@ -1559,7 +1457,7 @@ jobs:
                   cropView = new CropOverlayView(this, fullScreenBmp, hasValidSelection -> {
                       actionBar.setVisibility(hasValidSelection ? View.VISIBLE : View.GONE);
                       tvTopTip.setText(hasValidSelection
-                              ? "选区就绪：按 Enter 文字提取 · 按 R 图片去标 · 拖动可重选 · Esc 取消"
+                              ? "选区就绪：按 Enter 文字提取 · 按 R 图片处理 · 拖动可重选 · Esc 取消"
                               : "🖱️ 鼠标或手指拖拽框选题目区域 · 按 Esc 退出");
                   });
                   root.addView(cropView, new FrameLayout.LayoutParams(
@@ -1603,7 +1501,7 @@ jobs:
                   btnOcr.setOnClickListener(v -> confirmCrop(true));
                   actionBar.addView(btnOcr, b1);
 
-                  Button btnRedact = MainActivity.createActionButton(this, "🎨 图片去标 (R)", "#0F766E", "#FFFFFF");
+                  Button btnRedact = MainActivity.createActionButton(this, "🎨 图片处理 (R)", "#0F766E", "#FFFFFF");
                   btnRedact.setTextSize(14);
                   btnRedact.setPadding(dp(16), 0, dp(16), 0);
                   LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(
@@ -1942,9 +1840,6 @@ jobs:
               private static View activeOverlayView;
               private static WindowManager activeOverlayWm;
 
-              private static View activePillView;
-              private static WindowManager activePillWm;
-
               private volatile boolean isCancelled = false;
               private Button btnOverlayPerm;
               private Button btnA11yPerm;
@@ -1997,9 +1892,9 @@ jobs:
               private void refreshPermissionButtons() {
                   if (btnOverlayPerm != null) {
                       if (Settings.canDrawOverlays(this)) {
-                          btnOverlayPerm.setText("✅ 悬浮窗权限已开启（非模态浮窗 + AI Studio 胶囊）");
+                          btnOverlayPerm.setText("✅ 悬浮窗权限已开启（非模态浮窗 + 常用语悬浮球）");
                       } else {
-                          btnOverlayPerm.setText("🔓 开启悬浮窗权限（非模态浮窗 + AI Studio 胶囊）");
+                          btnOverlayPerm.setText("🔓 开启悬浮窗权限（非模态浮窗 + 常用语悬浮球）");
                       }
                   }
                   if (btnA11yPerm != null) {
@@ -2069,7 +1964,7 @@ jobs:
                   lp1.bottomMargin = dp(this, 12);
                   box.addView(btnOcr, lp1);
 
-                  Button btnRedact = createActionButton(this, "🎨 图片去标（白框/消彩/ABCD印章 · 图推）", "#0F766E", "#FFFFFF");
+                  Button btnRedact = createActionButton(this, "🎨 图片处理（白框/消彩/ABCD印章 · 图推）", "#0F766E", "#FFFFFF");
                   btnRedact.setTextSize(15);
                   LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, dp(this, 50));
@@ -2190,19 +2085,11 @@ jobs:
                   cbPhraseDock.setChecked(sp.getBoolean(KEY_ENABLE_PHRASE_DOCK, true));
                   layout.addView(cbPhraseDock);
 
-                  Button btnManagePrompts = createActionButton(this, "📋 管理解题指令模板（编辑 / 排序 / 新增）", "#1D4ED8", "#FFFFFF");
-                  btnManagePrompts.setTextSize(13.5f);
-                  LinearLayout.LayoutParams pmParams = new LinearLayout.LayoutParams(
-                          ViewGroup.LayoutParams.MATCH_PARENT, dp(this, 42));
-                  pmParams.topMargin = dp(this, 10);
-                  btnManagePrompts.setOnClickListener(v -> showPromptManagerDialog());
-                  layout.addView(btnManagePrompts, pmParams);
-
                   Button btnManagePhrases = createActionButton(this, "💬 管理常用语（添加 / 编辑 / 拖动排序）", "#0F766E", "#FFFFFF");
                   btnManagePhrases.setTextSize(13.5f);
                   LinearLayout.LayoutParams phParams = new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, dp(this, 42));
-                  phParams.topMargin = dp(this, 8);
+                  phParams.topMargin = dp(this, 10);
                   btnManagePhrases.setOnClickListener(v -> startActivity(new Intent(this, PhraseManagerActivity.class)));
                   layout.addView(btnManagePhrases, phParams);
 
@@ -2283,189 +2170,6 @@ jobs:
                           .setNegativeButton("关闭", (d, w) -> finish())
                           .show();
                   showLastCrashIfAny(this);
-              }
-
-              private void showPromptManagerDialog() {
-                  final List<PromptStore.Template> list = new ArrayList<>(PromptStore.load(this));
-
-                  ScrollView sv = new ScrollView(this);
-                  final LinearLayout listContainer = new LinearLayout(this);
-                  listContainer.setOrientation(LinearLayout.VERTICAL);
-                  int pad = dp(this, 14);
-                  listContainer.setPadding(pad, dp(this, 8), pad, dp(this, 8));
-                  sv.addView(listContainer);
-
-                  final Runnable[] renderRef = new Runnable[1];
-                  renderRef[0] = () -> {
-                      listContainer.removeAllViews();
-                      for (int i = 0; i < list.size(); i++) {
-                          final int idx = i;
-                          final PromptStore.Template item = list.get(i);
-
-                          LinearLayout row = new LinearLayout(this);
-                          row.setOrientation(LinearLayout.VERTICAL);
-                          row.setPadding(dp(this, 10), dp(this, 8), dp(this, 10), dp(this, 8));
-                          GradientDrawable bg = new GradientDrawable();
-                          bg.setColor(Color.parseColor(i == 0 ? "#EFF6FF" : "#F8FAFC"));
-                          bg.setCornerRadius(dp(this, 8));
-                          bg.setStroke(dp(this, 1), Color.parseColor(i == 0 ? "#93C5FD" : "#E2E8F0"));
-                          row.setBackground(bg);
-
-                          TextView tvHead = new TextView(this);
-                          tvHead.setText("#" + (i + 1) + "  " + item.title + (i == 0 ? "（默认优先）" : ""));
-                          tvHead.setTextColor(Color.parseColor("#0F172A"));
-                          tvHead.setTextSize(14);
-                          tvHead.setTypeface(null, Typeface.BOLD);
-                          row.addView(tvHead);
-
-                          TextView tvBody = new TextView(this);
-                          tvBody.setText(item.content);
-                          tvBody.setTextColor(Color.parseColor("#475569"));
-                          tvBody.setTextSize(12.5f);
-                          tvBody.setMaxLines(2);
-                          LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
-                                  ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                          bodyLp.topMargin = dp(this, 3);
-                          row.addView(tvBody, bodyLp);
-
-                          LinearLayout ops = new LinearLayout(this);
-                          ops.setOrientation(LinearLayout.HORIZONTAL);
-                          LinearLayout.LayoutParams opsLp = new LinearLayout.LayoutParams(
-                                  ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                          opsLp.topMargin = dp(this, 8);
-
-                          Button btnUp = createSmallChip(this, "↑上移", i > 0 ? "#E2E8F0" : "#F1F5F9", i > 0 ? "#1E293B" : "#94A3B8");
-                          btnUp.setEnabled(i > 0);
-                          btnUp.setOnClickListener(v -> {
-                              PromptStore.Template tmp = list.get(idx - 1);
-                              list.set(idx - 1, list.get(idx));
-                              list.set(idx, tmp);
-                              PromptStore.save(this, list);
-                              renderRef[0].run();
-                          });
-                          ops.addView(btnUp);
-
-                          Button btnDown = createSmallChip(this, "↓下移", i < list.size() - 1 ? "#E2E8F0" : "#F1F5F9", i < list.size() - 1 ? "#1E293B" : "#94A3B8");
-                          btnDown.setEnabled(i < list.size() - 1);
-                          btnDown.setOnClickListener(v -> {
-                              PromptStore.Template tmp = list.get(idx + 1);
-                              list.set(idx + 1, list.get(idx));
-                              list.set(idx, tmp);
-                              PromptStore.save(this, list);
-                              renderRef[0].run();
-                          });
-                          ops.addView(btnDown);
-
-                          Button btnEdit = createSmallChip(this, "✏️编辑", "#DBEAFE", "#1D4ED8");
-                          btnEdit.setOnClickListener(v -> showEditPromptDialog(item, (newTitle, newContent) -> {
-                              item.title = newTitle;
-                              item.content = newContent;
-                              PromptStore.save(this, list);
-                              renderRef[0].run();
-                          }));
-                          ops.addView(btnEdit);
-
-                          Button btnDel = createSmallChip(this, "删", list.size() > 1 ? "#FEE2E2" : "#F1F5F9", list.size() > 1 ? "#B91C1C" : "#94A3B8");
-                          btnDel.setEnabled(list.size() > 1);
-                          btnDel.setOnClickListener(v -> {
-                              list.remove(idx);
-                              PromptStore.save(this, list);
-                              renderRef[0].run();
-                          });
-                          ops.addView(btnDel);
-
-                          row.addView(ops, opsLp);
-
-                          LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                                  ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                          rowLp.bottomMargin = dp(this, 8);
-                          listContainer.addView(row, rowLp);
-                      }
-                  };
-                  renderRef[0].run();
-
-                  AlertDialog dlg = new AlertDialog.Builder(this)
-                          .setTitle("解题指令模板（越靠前优先级越高）")
-                          .setView(sv)
-                          .setPositiveButton("完成", null)
-                          .setNeutralButton("+ 新增模板", null)
-                          .setNegativeButton("恢复默认", null)
-                          .create();
-                  dlg.show();
-
-                  dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v ->
-                          showEditPromptDialog(null, (t, c) -> {
-                              list.add(new PromptStore.Template(t, c));
-                              PromptStore.save(this, list);
-                              renderRef[0].run();
-                          }));
-
-                  dlg.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
-                      list.clear();
-                      list.addAll(PromptStore.getDefaults());
-                      PromptStore.save(this, list);
-                      renderRef[0].run();
-                      Toast.makeText(this, "已恢复默认 3 条指令模板", Toast.LENGTH_SHORT).show();
-                  });
-              }
-
-              private interface OnPromptEdited {
-                  void onSave(String title, String content);
-              }
-
-              private void showEditPromptDialog(PromptStore.Template existing, final OnPromptEdited callback) {
-                  LinearLayout box = new LinearLayout(this);
-                  box.setOrientation(LinearLayout.VERTICAL);
-                  int pad = dp(this, 16);
-                  box.setPadding(pad, pad, pad, pad);
-
-                  TextView tv1 = new TextView(this);
-                  tv1.setText("模板名称（显示在浮窗快捷栏上）:");
-                  box.addView(tv1);
-
-                  final EditText etTitle = new EditText(this);
-                  etTitle.setSingleLine(true);
-                  etTitle.setHint("例如：逻辑填空·语境分析");
-                  if (existing != null) etTitle.setText(existing.title);
-                  box.addView(etTitle);
-
-                  TextView tv2 = new TextView(this);
-                  tv2.setText("\n解题提示词内容:");
-                  box.addView(tv2);
-
-                  final EditText etContent = new EditText(this);
-                  etContent.setMinLines(4);
-                  etContent.setGravity(Gravity.TOP | Gravity.START);
-                  etContent.setHint("输入发给 AI 的推理指令...");
-                  if (existing != null) etContent.setText(existing.content);
-                  box.addView(etContent);
-
-                  new AlertDialog.Builder(this)
-                          .setTitle(existing == null ? "新增解题指令模板" : "编辑解题指令模板")
-                          .setView(box)
-                          .setPositiveButton("保存", (d, w) -> {
-                              String t = etTitle.getText().toString().trim();
-                              String c = etContent.getText().toString().trim();
-                              if (c.isEmpty()) {
-                                  Toast.makeText(this, "提示词内容不能为空", Toast.LENGTH_SHORT).show();
-                                  return;
-                              }
-                              if (t.isEmpty()) t = "自定义模板";
-                              callback.onSave(t, c);
-                          })
-                          .setNegativeButton("取消", null)
-                          .show();
-              }
-
-              private Button createSmallChip(Context ctx, String text, String bgHex, String textHex) {
-                  Button b = createActionButton(ctx, text, bgHex, textHex);
-                  b.setTextSize(12);
-                  b.setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 4));
-                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                          ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 30));
-                  lp.rightMargin = dp(ctx, 6);
-                  b.setLayoutParams(lp);
-                  return b;
               }
 
               private EncodedImage loadAndCompressImage(Uri imageUri, String localPath) throws Exception {
@@ -2807,8 +2511,6 @@ jobs:
                       final FloatingController controller) {
 
                   final Handler mainHandler = new Handler(Looper.getMainLooper());
-                  final List<PromptStore.Template> templates = PromptStore.load(ctx);
-                  final int[] selectedTplIdx = {0};
                   final String[] currentModelRef = {usedModel};
                   final boolean[] isRetrying = {false};
 
@@ -2960,58 +2662,6 @@ jobs:
                   btnToggleRetry.setOnClickListener(v ->
                           retryScroll.setVisibility(retryScroll.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
 
-                  // 2.5 解题指令模板快捷栏
-                  HorizontalScrollView tplScroll = new HorizontalScrollView(ctx);
-                  tplScroll.setHorizontalScrollBarEnabled(false);
-                  tplScroll.setBackgroundColor(Color.parseColor("#F8FAFC"));
-                  LinearLayout tplRow = new LinearLayout(ctx);
-                  tplRow.setOrientation(LinearLayout.HORIZONTAL);
-                  tplRow.setGravity(Gravity.CENTER_VERTICAL);
-                  tplRow.setPadding(dp(ctx, 8), dp(ctx, 5), dp(ctx, 8), dp(ctx, 5));
-
-                  TextView tvTplHint = new TextView(ctx);
-                  tvTplHint.setText("插入指令:");
-                  tvTplHint.setTextColor(Color.parseColor("#64748B"));
-                  tvTplHint.setTextSize(11.5f);
-                  LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
-                          ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                  hintLp.rightMargin = dp(ctx, 6);
-                  tplRow.addView(tvTplHint, hintLp);
-
-                  final List<Button> tplButtons = new ArrayList<>();
-                  for (int i = 0; i < templates.size(); i++) {
-                      final int idx = i;
-                      final PromptStore.Template tpl = templates.get(i);
-                      Button chip = createActionButton(ctx, "＋" + tpl.title,
-                              i == 0 ? "#DBEAFE" : "#E2E8F0",
-                              i == 0 ? "#1D4ED8" : "#334155");
-                      chip.setTextSize(11.5f);
-                      chip.setSingleLine(true);
-                      chip.setPadding(dp(ctx, 9), 0, dp(ctx, 9), 0);
-                      LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                              ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 28));
-                      clp.rightMargin = dp(ctx, 6);
-                      chip.setOnClickListener(v -> {
-                          selectedTplIdx[0] = idx;
-                          String updated = PromptStore.applyTemplate(etResult.getText().toString(), tpl, templates);
-                          etResult.setText(updated);
-                          etResult.setSelection(updated.length());
-                          for (int k = 0; k < tplButtons.size(); k++) {
-                              GradientDrawable bg = new GradientDrawable();
-                              bg.setColor(Color.parseColor(k == idx ? "#DBEAFE" : "#E2E8F0"));
-                              bg.setCornerRadius(dp(ctx, 8));
-                              tplButtons.get(k).setBackground(bg);
-                              tplButtons.get(k).setTextColor(Color.parseColor(k == idx ? "#1D4ED8" : "#334155"));
-                          }
-                          Toast.makeText(ctx, "已插入：" + tpl.title, Toast.LENGTH_SHORT).show();
-                      });
-                      tplButtons.add(chip);
-                      tplRow.addView(chip, clp);
-                  }
-                  tplScroll.addView(tplRow);
-                  card.addView(tplScroll, new LinearLayout.LayoutParams(
-                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
                   card.setOnTouchListener((v, event) -> {
                       if (event.getAction() == MotionEvent.ACTION_OUTSIDE) {
                           InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -3023,7 +2673,7 @@ jobs:
                       return false;
                   });
 
-                  // 3. 底部操作栏（新增 🌐 AI Studio） + 右下角缩放手柄
+                  // 3. 底部操作栏（复制 / 🌐 AI Studio / 分享） + 右下角缩放手柄
                   LinearLayout footer = new LinearLayout(ctx);
                   footer.setOrientation(LinearLayout.HORIZONTAL);
                   footer.setGravity(Gravity.CENTER_VERTICAL);
@@ -3042,55 +2692,40 @@ jobs:
                       copyText(ctx, edited, "✅ 已复制到剪贴板！");
                       controller.dismiss();
                   });
-                  LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, dp(ctx, 40), 0.72f);
-                  b1Lp.rightMargin = dp(ctx, 5);
+                  LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, dp(ctx, 40), 0.85f);
+                  b1Lp.rightMargin = dp(ctx, 6);
                   footer.addView(btnCopyOnly, b1Lp);
-
-                  Button btnCopyPrompt = createActionButton(ctx, "+指令复制", "#2563EB", "#FFFFFF");
-                  btnCopyPrompt.setTextSize(12);
-                  btnCopyPrompt.setSingleLine(true);
-                  btnCopyPrompt.setOnClickListener(v -> {
-                      PromptStore.Template activeTpl = templates.get(selectedTplIdx[0]);
-                      String full = PromptStore.applyTemplate(etResult.getText().toString(), activeTpl, templates);
-                      copyText(ctx, full, "✅ 已复制【题目+" + activeTpl.title + "】！");
-                      controller.dismiss();
-                  });
-                  LinearLayout.LayoutParams b2Lp = new LinearLayout.LayoutParams(0, dp(ctx, 40), 1.0f);
-                  b2Lp.rightMargin = dp(ctx, 5);
-                  footer.addView(btnCopyPrompt, b2Lp);
 
                   Button btnAiStudio = createActionButton(ctx, "🌐AI Studio", "#0F766E", "#FFFFFF");
                   btnAiStudio.setTextSize(12);
                   btnAiStudio.setSingleLine(true);
                   btnAiStudio.setOnClickListener(v -> {
-                      PromptStore.Template activeTpl = templates.get(selectedTplIdx[0]);
-                      String full = PromptStore.applyTemplate(etResult.getText().toString(), activeTpl, templates);
-                      copyText(ctx, full, "✅ 已复制【题目+" + activeTpl.title + "】，去 AI Studio 粘贴即可！");
+                      String edited = etResult.getText().toString().trim();
+                      copyText(ctx, edited, "✅ 已复制题目，去 AI Studio 粘贴即可！");
                       Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(AI_STUDIO_URL));
                       webIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                       ctx.startActivity(webIntent);
                       controller.dismiss();
                   });
-                  LinearLayout.LayoutParams b3Lp = new LinearLayout.LayoutParams(0, dp(ctx, 40), 1.12f);
-                  b3Lp.rightMargin = dp(ctx, 5);
+                  LinearLayout.LayoutParams b3Lp = new LinearLayout.LayoutParams(0, dp(ctx, 40), 1.25f);
+                  b3Lp.rightMargin = dp(ctx, 6);
                   footer.addView(btnAiStudio, b3Lp);
 
                   Button btnShare = createActionButton(ctx, "分享", "#475569", "#FFFFFF");
                   btnShare.setTextSize(12);
                   btnShare.setSingleLine(true);
                   btnShare.setOnClickListener(v -> {
-                      PromptStore.Template activeTpl = templates.get(selectedTplIdx[0]);
-                      String full = PromptStore.applyTemplate(etResult.getText().toString(), activeTpl, templates);
-                      copyText(ctx, full, null);
+                      String edited = etResult.getText().toString().trim();
+                      copyText(ctx, edited, null);
                       Intent share = new Intent(Intent.ACTION_SEND);
                       share.setType("text/plain");
-                      share.putExtra(Intent.EXTRA_TEXT, full);
+                      share.putExtra(Intent.EXTRA_TEXT, edited);
                       Intent chooser = Intent.createChooser(share, "分享题目到 Gemini / DeepSeek");
                       chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                       ctx.startActivity(chooser);
                       controller.dismiss();
                   });
-                  LinearLayout.LayoutParams b4Lp = new LinearLayout.LayoutParams(0, dp(ctx, 40), 0.72f);
+                  LinearLayout.LayoutParams b4Lp = new LinearLayout.LayoutParams(0, dp(ctx, 40), 0.85f);
                   b4Lp.rightMargin = dp(ctx, 3);
                   footer.addView(btnShare, b4Lp);
 
@@ -3174,114 +2809,6 @@ jobs:
                   });
 
                   return card;
-              }
-
-              public static void showQuickPromptPill(final Context context, final String title, final String promptContent) {
-                  if (!Settings.canDrawOverlays(context)) return;
-                  removeQuickPromptPill();
-
-                  final Context appCtx = new ContextThemeWrapper(
-                          context.getApplicationContext(), android.R.style.Theme_DeviceDefault_Light);
-                  final WindowManager wm = (WindowManager) appCtx.getSystemService(Context.WINDOW_SERVICE);
-                  DisplayMetrics dm = appCtx.getResources().getDisplayMetrics();
-
-                  int overlayType = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                          ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                          : WindowManager.LayoutParams.TYPE_PHONE;
-
-                  final WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                          WindowManager.LayoutParams.WRAP_CONTENT,
-                          WindowManager.LayoutParams.WRAP_CONTENT,
-                          overlayType,
-                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                                  | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-                          PixelFormat.TRANSLUCENT);
-                  lp.gravity = Gravity.TOP | Gravity.END;
-                  lp.x = dp(appCtx, 14);
-                  lp.y = Math.round(dm.heightPixels * 0.22f);
-
-                  LinearLayout pill = new LinearLayout(appCtx);
-                  pill.setOrientation(LinearLayout.HORIZONTAL);
-                  pill.setGravity(Gravity.CENTER_VERTICAL);
-                  pill.setElevation(dp(appCtx, 10));
-                  pill.setPadding(dp(appCtx, 12), dp(appCtx, 8), dp(appCtx, 8), dp(appCtx, 8));
-
-                  GradientDrawable bg = new GradientDrawable();
-                  bg.setColor(Color.parseColor("#0F766E"));
-                  bg.setCornerRadius(dp(appCtx, 22));
-                  bg.setStroke(dp(appCtx, 1), Color.parseColor("#5EEAD4"));
-                  pill.setBackground(bg);
-
-                  TextView tvAction = new TextView(appCtx);
-                  tvAction.setText("📋 粘贴完图点此复制指令");
-                  tvAction.setTextColor(Color.WHITE);
-                  tvAction.setTextSize(13);
-                  tvAction.setTypeface(null, Typeface.BOLD);
-                  pill.addView(tvAction);
-
-                  TextView tvClose = new TextView(appCtx);
-                  tvClose.setText("  ✕");
-                  tvClose.setTextColor(Color.parseColor("#CCFBF1"));
-                  tvClose.setTextSize(14);
-                  tvClose.setPadding(dp(appCtx, 4), 0, dp(appCtx, 4), 0);
-                  tvClose.setOnClickListener(v -> removeQuickPromptPill());
-                  pill.addView(tvClose);
-
-                  pill.setOnTouchListener(new View.OnTouchListener() {
-                      private float downX, downY;
-                      private int startX, startY;
-                      private boolean moved;
-
-                      @Override
-                      public boolean onTouch(View v, MotionEvent e) {
-                          switch (e.getAction()) {
-                              case MotionEvent.ACTION_DOWN:
-                                  downX = e.getRawX();
-                                  downY = e.getRawY();
-                                  startX = lp.x;
-                                  startY = lp.y;
-                                  moved = false;
-                                  return true;
-                              case MotionEvent.ACTION_MOVE:
-                                  float dx = e.getRawX() - downX;
-                                  float dy = e.getRawY() - downY;
-                                  if (Math.abs(dx) > 10 || Math.abs(dy) > 10) moved = true;
-                                  lp.x = Math.max(0, startX - Math.round(dx));
-                                  lp.y = Math.max(dp(appCtx, 30), startY + Math.round(dy));
-                                  try {
-                                      wm.updateViewLayout(pill, lp);
-                                  } catch (Exception ignored) {
-                                  }
-                                  return true;
-                              case MotionEvent.ACTION_UP:
-                                  if (!moved) {
-                                      copyText(appCtx, promptContent, "✅ 已复制【" + title + "】，直接粘贴发送！");
-                                      removeQuickPromptPill();
-                                  }
-                                  return true;
-                              default:
-                                  return false;
-                          }
-                      }
-                  });
-
-                  try {
-                      wm.addView(pill, lp);
-                      activePillView = pill;
-                      activePillWm = wm;
-                  } catch (Exception ignored) {
-                  }
-              }
-
-              public static void removeQuickPromptPill() {
-                  if (activePillView != null && activePillWm != null) {
-                      try {
-                          activePillWm.removeView(activePillView);
-                      } catch (Exception ignored) {
-                      }
-                  }
-                  activePillView = null;
-                  activePillWm = null;
               }
 
               public static Button createActionButton(Context ctx, String text, String bgColor, String textColor) {
@@ -3681,16 +3208,11 @@ jobs:
           import android.os.Bundle;
           import android.os.Environment;
           import android.provider.MediaStore;
-          import android.provider.Settings;
-          import android.text.Layout;
-          import android.text.StaticLayout;
-          import android.text.TextPaint;
           import android.view.Gravity;
           import android.view.MotionEvent;
           import android.view.View;
           import android.view.ViewGroup;
           import android.widget.Button;
-          import android.widget.HorizontalScrollView;
           import android.widget.LinearLayout;
           import android.widget.TextView;
           import android.widget.Toast;
@@ -3706,15 +3228,11 @@ jobs:
               private static final int TOOL_STAMP = 2;
 
               private RedactCanvasView canvasView;
-              private Button btnRect, btnBrush, btnStamp, btnDecolor, btnBurnPrompt;
+              private Button btnRect, btnBrush, btnStamp, btnDecolor;
               private LinearLayout stampSubBar;
               private final Button[] stampLetterBtns = new Button[4];
               private final Button[] stampSizeBtns = new Button[3];
               private TextView tvHint;
-
-              private List<PromptStore.Template> templates;
-              private int selectedTplIdx = 0;
-              private boolean burnPromptIntoImage = false;
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
@@ -3738,7 +3256,6 @@ jobs:
                       return;
                   }
 
-                  templates = PromptStore.load(this);
                   buildUi(bmp);
               }
 
@@ -3859,46 +3376,6 @@ jobs:
                   root.addView(canvasView, new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-                  HorizontalScrollView tplScroll = new HorizontalScrollView(this);
-                  tplScroll.setHorizontalScrollBarEnabled(false);
-                  tplScroll.setBackgroundColor(Color.parseColor("#0F172A"));
-                  LinearLayout tplRow = new LinearLayout(this);
-                  tplRow.setOrientation(LinearLayout.HORIZONTAL);
-                  tplRow.setGravity(Gravity.CENTER_VERTICAL);
-                  tplRow.setPadding(dp(10), dp(6), dp(10), dp(6));
-
-                  btnBurnPrompt = makeTopBtn("📝 底部印指令:关", "#334155", "#E2E8F0");
-                  btnBurnPrompt.setPadding(dp(10), 0, dp(10), 0);
-                  LinearLayout.LayoutParams burnLp = new LinearLayout.LayoutParams(
-                          ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
-                  burnLp.rightMargin = dp(8);
-                  tplRow.addView(btnBurnPrompt, burnLp);
-
-                  final List<Button> tplBtns = new ArrayList<>();
-                  for (int i = 0; i < templates.size(); i++) {
-                      final int idx = i;
-                      Button tb = makeTopBtn(templates.get(i).title,
-                              i == 0 ? "#0F766E" : "#334155",
-                              i == 0 ? "#FFFFFF" : "#CBD5E1");
-                      tb.setPadding(dp(10), 0, dp(10), 0);
-                      LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                              ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
-                      tlp.rightMargin = dp(6);
-                      tb.setOnClickListener(v -> {
-                          selectedTplIdx = idx;
-                          for (int k = 0; k < tplBtns.size(); k++) {
-                              setBtnStyle(tplBtns.get(k),
-                                      k == idx ? "#0F766E" : "#334155",
-                                      k == idx ? "#FFFFFF" : "#CBD5E1");
-                          }
-                      });
-                      tplBtns.add(tb);
-                      tplRow.addView(tb, tlp);
-                  }
-                  tplScroll.addView(tplRow);
-                  root.addView(tplScroll, new LinearLayout.LayoutParams(
-                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
                   LinearLayout bottomBar = new LinearLayout(this);
                   bottomBar.setOrientation(LinearLayout.HORIZONTAL);
                   bottomBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -3947,17 +3424,6 @@ jobs:
                       setBtnStyle(btnDecolor, "#334155", "#E2E8F0");
                       btnDecolor.setText("✨消彩");
                       refreshStampSubBar();
-                  });
-
-                  btnBurnPrompt.setOnClickListener(v -> {
-                      burnPromptIntoImage = !burnPromptIntoImage;
-                      setBtnStyle(btnBurnPrompt,
-                              burnPromptIntoImage ? "#D97706" : "#334155",
-                              burnPromptIntoImage ? "#FFFFFF" : "#E2E8F0");
-                      btnBurnPrompt.setText(burnPromptIntoImage ? "📝 底部印指令:开" : "📝 底部印指令:关");
-                      tvHint.setText(burnPromptIntoImage
-                              ? "已开启：导出时自动把选中的推理指令印在图片底部，AI Studio 粘贴一次即可发送"
-                              : "已关闭：去 AI Studio 时将通过悬浮胶囊一键复制推理指令");
                   });
 
                   btnSaveCopy.setOnClickListener(v -> exportImage(false, false));
@@ -4013,52 +3479,9 @@ jobs:
                   parent.addView(child, lp);
               }
 
-              private Bitmap appendPromptFooter(Bitmap src, String promptText) {
-                  int w = src.getWidth();
-                  int padX = Math.max(24, Math.round(w * 0.03f));
-                  int padY = Math.max(20, Math.round(w * 0.022f));
-                  float textSize = Math.max(24f, Math.min(44f, w * 0.024f));
-
-                  TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-                  tp.setColor(Color.parseColor("#111827"));
-                  tp.setTextSize(textSize);
-                  tp.setTypeface(Typeface.DEFAULT_BOLD);
-
-                  int contentW = Math.max(100, w - padX * 2);
-                  StaticLayout layout = StaticLayout.Builder
-                          .obtain(promptText, 0, promptText.length(), tp, contentW)
-                          .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                          .setLineSpacing(6f, 1.15f)
-                          .build();
-
-                  int footerH = layout.getHeight() + padY * 2 + 8;
-                  Bitmap out = Bitmap.createBitmap(w, src.getHeight() + footerH, Bitmap.Config.ARGB_8888);
-                  Canvas c = new Canvas(out);
-                  c.drawColor(Color.WHITE);
-                  c.drawBitmap(src, 0, 0, null);
-
-                  Paint linePaint = new Paint();
-                  linePaint.setColor(Color.parseColor("#CBD5E1"));
-                  linePaint.setStrokeWidth(2f);
-                  c.drawLine(padX, src.getHeight() + 4, w - padX, src.getHeight() + 4, linePaint);
-
-                  c.save();
-                  c.translate(padX, src.getHeight() + padY + 4);
-                  layout.draw(c);
-                  c.restore();
-                  return out;
-              }
-
               private void exportImage(final boolean shareToApps, final boolean openAiStudio) {
                   try {
-                      PromptStore.Template activeTpl = templates.get(selectedTplIdx);
                       Bitmap finalBmp = canvasView.renderFinalBitmap();
-                      if (burnPromptIntoImage) {
-                          Bitmap withFooter = appendPromptFooter(finalBmp, activeTpl.content);
-                          finalBmp.recycle();
-                          finalBmp = withFooter;
-                      }
-
                       Uri savedUri = saveBitmapToGallery(finalBmp);
                       finalBmp.recycle();
 
@@ -4068,15 +3491,13 @@ jobs:
                       }
 
                       if (shareToApps) {
-                          MainActivity.copyText(this, activeTpl.content, null);
                           Intent share = new Intent(Intent.ACTION_SEND);
                           share.setType("image/png");
                           share.putExtra(Intent.EXTRA_STREAM, savedUri);
-                          share.putExtra(Intent.EXTRA_TEXT, activeTpl.content);
                           share.setClipData(ClipData.newUri(getContentResolver(), "FenbiClean", savedUri));
                           share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                          Toast.makeText(this, "✅ 已保存！提示词也已复制，若未自动填入可直接粘贴", Toast.LENGTH_SHORT).show();
-                          startActivity(Intent.createChooser(share, "分享去标图片到 Gemini / DeepSeek"));
+                          Toast.makeText(this, "✅ 已保存图片", Toast.LENGTH_SHORT).show();
+                          startActivity(Intent.createChooser(share, "分享处理后图片到 Gemini / DeepSeek"));
                           finish();
                       } else {
                           ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -4084,14 +3505,7 @@ jobs:
                               cm.setPrimaryClip(ClipData.newUri(getContentResolver(), "FenbiClean", savedUri));
                           }
                           if (openAiStudio) {
-                              if (!burnPromptIntoImage && Settings.canDrawOverlays(this)) {
-                                  MainActivity.showQuickPromptPill(this, activeTpl.title, activeTpl.content);
-                                  Toast.makeText(this, "✅ 图片已复制！粘贴图片后点悬浮胶囊复制指令", Toast.LENGTH_LONG).show();
-                              } else if (burnPromptIntoImage) {
-                                  Toast.makeText(this, "✅ 图片（已附底部指令）已复制，直接粘贴发送！", Toast.LENGTH_LONG).show();
-                              } else {
-                                  Toast.makeText(this, "✅ 图片已复制！（开启悬浮窗权限可显示一键复制指令胶囊）", Toast.LENGTH_LONG).show();
-                              }
+                              Toast.makeText(this, "✅ 图片已复制，去 AI Studio 粘贴即可！", Toast.LENGTH_LONG).show();
                               Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(MainActivity.AI_STUDIO_URL));
                               startActivity(webIntent);
                           } else {
