@@ -764,13 +764,41 @@ public class MainActivity extends Activity {
                 });
             } catch (Exception e) {
                 if (isCancelled) return;
+                final String errMsg = (e.getMessage() != null && !e.getMessage().trim().isEmpty())
+                        ? e.getMessage().trim()
+                        : e.getClass().getSimpleName();
                 runOnUiThread(() -> {
                     if (loadingDialog.isShowing()) loadingDialog.dismiss();
-                    Toast.makeText(MainActivity.this, "❌ " + e.getMessage(), Toast.LENGTH_LONG).show();
-                    finish();
+                    if (isFinishing() || isDestroyed()) return;
+                    showCopyableErrorDialog("文字识别失败", errMsg);
                 });
             }
         }).start();
+    }
+
+    private void showCopyableErrorDialog(String title, final String errorText) {
+        ScrollView sv = new ScrollView(this);
+        TextView tv = new TextView(this);
+        tv.setText(errorText);
+        tv.setTextSize(13.5f);
+        tv.setTextColor(Color.parseColor("#B91C1C"));
+        tv.setTextIsSelectable(true);
+        int pad = dp(this, 18);
+        tv.setPadding(pad, dp(this, 12), pad, dp(this, 12));
+        sv.addView(tv);
+
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("❌ " + title)
+                .setView(sv)
+                .setPositiveButton("📋 复制错误信息", null)
+                .setNegativeButton("关闭", (d, w) -> finish())
+                .setOnCancelListener(d -> finish())
+                .create();
+        dlg.show();
+        Button copyBtn = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (copyBtn != null) {
+            copyBtn.setOnClickListener(v -> copyText(MainActivity.this, errorText, "✅ 已复制错误信息"));
+        }
     }
 
     private void showFloatingVerifyWindow(
@@ -954,6 +982,8 @@ public class MainActivity extends Activity {
 
         final Handler mainHandler = new Handler(Looper.getMainLooper());
         final String[] currentTitleRef = {OcrRouter.formatTitleTag(usedRoute)};
+        final String[] currentRouteKeyRef = {usedRoute.routeKey};
+        final String[] lastStatusCopyRef = {""};
         final boolean[] isRetrying = {false};
         final boolean[] dismissed = {false};
         final AtomicReference<HttpURLConnection> retryConnRef = new AtomicReference<>();
@@ -1022,12 +1052,45 @@ public class MainActivity extends Activity {
         card.addView(retryPanel, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        final LinearLayout retryStatusBar = new LinearLayout(ctx);
+        retryStatusBar.setOrientation(LinearLayout.HORIZONTAL);
+        retryStatusBar.setGravity(Gravity.CENTER_VERTICAL);
+        retryStatusBar.setPadding(dp(ctx, 10), dp(ctx, 7), dp(ctx, 8), dp(ctx, 7));
+        retryStatusBar.setVisibility(View.GONE);
+
         final TextView tvRetryStatus = new TextView(ctx);
         tvRetryStatus.setTextSize(12.5f);
-        tvRetryStatus.setPadding(dp(ctx, 12), dp(ctx, 7), dp(ctx, 12), dp(ctx, 7));
-        tvRetryStatus.setVisibility(View.GONE);
-        tvRetryStatus.setOnClickListener(v -> tvRetryStatus.setVisibility(View.GONE));
-        card.addView(tvRetryStatus, new LinearLayout.LayoutParams(
+        tvRetryStatus.setTextIsSelectable(true);
+        retryStatusBar.addView(tvRetryStatus, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final Button btnCopyStatus = createActionButton(ctx, "复制", "#FFFFFF", "#1E293B");
+        btnCopyStatus.setTextSize(11.5f);
+        btnCopyStatus.setMinWidth(0);
+        btnCopyStatus.setMinimumWidth(0);
+        btnCopyStatus.setPadding(dp(ctx, 8), 0, dp(ctx, 8), 0);
+        btnCopyStatus.setOnClickListener(v -> {
+            String toCopy = lastStatusCopyRef[0];
+            if (toCopy == null || toCopy.isEmpty()) {
+                toCopy = tvRetryStatus.getText().toString();
+            }
+            copyText(ctx, toCopy, "✅ 已复制状态信息");
+        });
+        LinearLayout.LayoutParams csLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 26));
+        csLp.leftMargin = dp(ctx, 6);
+        csLp.rightMargin = dp(ctx, 4);
+        retryStatusBar.addView(btnCopyStatus, csLp);
+
+        TextView btnCloseStatus = new TextView(ctx);
+        btnCloseStatus.setText("✕");
+        btnCloseStatus.setTextColor(Color.parseColor("#64748B"));
+        btnCloseStatus.setTextSize(14);
+        btnCloseStatus.setPadding(dp(ctx, 6), dp(ctx, 2), dp(ctx, 4), dp(ctx, 2));
+        btnCloseStatus.setOnClickListener(v -> retryStatusBar.setVisibility(View.GONE));
+        retryStatusBar.addView(btnCloseStatus);
+
+        card.addView(retryStatusBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // 2. 中间可编辑文本区
@@ -1042,6 +1105,28 @@ public class MainActivity extends Activity {
         etResult.setPadding(dp(ctx, 14), dp(ctx, 10), dp(ctx, 14), dp(ctx, 10));
         card.addView(etResult, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        final List<Button> allModelBtns = new ArrayList<>();
+        final List<OcrRouter.Route> allModelRoutes = new ArrayList<>();
+        final List<Boolean> allModelHasKey = new ArrayList<>();
+        final Runnable refreshBtnHighlights = () -> {
+            for (int i = 0; i < allModelBtns.size(); i++) {
+                Button b = allModelBtns.get(i);
+                OcrRouter.Route rInfo = allModelRoutes.get(i);
+                boolean ready = allModelHasKey.get(i);
+                boolean isCurrent = rInfo.routeKey.equalsIgnoreCase(currentRouteKeyRef[0]);
+                String bgHex = isCurrent ? "#DBEAFE" : (rInfo.paid ? "#FEF3C7" : (ready ? "#FFFFFF" : "#E2E8F0"));
+                String fgHex = isCurrent ? "#1D4ED8" : (rInfo.paid ? "#92400E" : (ready ? "#1E293B" : "#94A3B8"));
+                GradientDrawable btnBg = new GradientDrawable();
+                btnBg.setColor(Color.parseColor(bgHex));
+                btnBg.setCornerRadius(dp(ctx, 8));
+                if (isCurrent) {
+                    btnBg.setStroke(dp(ctx, 1), Color.parseColor("#3B82F6"));
+                }
+                b.setBackground(btnBg);
+                b.setTextColor(Color.parseColor(fgHex));
+            }
+        };
 
         List<LinearLayout> providerRowViews = new ArrayList<>();
         for (final ModelStore.ProviderConfig prov : cfg.providers) {
@@ -1082,9 +1167,7 @@ public class MainActivity extends Activity {
 
             boolean hasKey = cfg.isProviderReady(prov);
             for (final OcrRouter.Route targetRoute : pRoutes) {
-                String bgHex = targetRoute.paid ? "#FEF3C7" : (hasKey ? "#FFFFFF" : "#E2E8F0");
-                String fgHex = targetRoute.paid ? "#92400E" : (hasKey ? "#1E293B" : "#94A3B8");
-                Button mBtn = createActionButton(ctx, targetRoute.shortLabel, bgHex, fgHex);
+                Button mBtn = createActionButton(ctx, targetRoute.shortLabel, "#FFFFFF", "#1E293B");
                 mBtn.setTextSize(11.5f);
                 mBtn.setMinWidth(0);
                 mBtn.setMinimumWidth(0);
@@ -1092,6 +1175,10 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 28));
                 mlp.rightMargin = dp(ctx, 6);
+                allModelBtns.add(mBtn);
+                allModelRoutes.add(targetRoute);
+                allModelHasKey.add(hasKey);
+
                 mBtn.setOnClickListener(v -> {
                     if (!cfg.isProviderReady(prov)) {
                         Toast.makeText(ctx, "请先配置「" + targetRoute.providerName + "」API Key"
@@ -1105,10 +1192,12 @@ public class MainActivity extends Activity {
                     retryPanel.setVisibility(View.GONE);
                     final String tag = OcrRouter.formatTitleTag(targetRoute);
                     tvTitle.setText("⏳ 正在用 [" + tag + "] 重识...");
-                    tvRetryStatus.setBackgroundColor(Color.parseColor("#EFF6FF"));
+                    lastStatusCopyRef[0] = "";
+                    retryStatusBar.setBackgroundColor(Color.parseColor("#EFF6FF"));
                     tvRetryStatus.setTextColor(Color.parseColor("#1D4ED8"));
                     tvRetryStatus.setText("⏳ 正在请求 " + tag + " 重新识别...");
-                    tvRetryStatus.setVisibility(View.VISIBLE);
+                    btnCopyStatus.setVisibility(View.GONE);
+                    retryStatusBar.setVisibility(View.VISIBLE);
                     new Thread(() -> {
                         try {
                             String raw = OcrRouter.callRoute(cachedImage, targetRoute, cfg, retryConnRef, () -> dismissed[0]);
@@ -1117,14 +1206,18 @@ public class MainActivity extends Activity {
                             mainHandler.post(() -> {
                                 if (dismissed[0]) return;
                                 currentTitleRef[0] = tag;
+                                currentRouteKeyRef[0] = targetRoute.routeKey;
+                                refreshBtnHighlights.run();
                                 etResult.setText(cleaned);
                                 tvTitle.setText("⠿ [" + tag + "]");
                                 btnToggleRetry.setEnabled(true);
                                 btnToggleRetry.setText("🔄 换模型");
-                                tvRetryStatus.setBackgroundColor(Color.parseColor("#ECFDF5"));
+                                lastStatusCopyRef[0] = cleaned;
+                                retryStatusBar.setBackgroundColor(Color.parseColor("#ECFDF5"));
                                 tvRetryStatus.setTextColor(Color.parseColor("#047857"));
-                                tvRetryStatus.setText("✅ 已切换为 " + tag + " 重新识别并复制（点击关闭）");
-                                tvRetryStatus.setVisibility(View.VISIBLE);
+                                tvRetryStatus.setText("✅ 已切换为 " + tag + " 重新识别并复制");
+                                btnCopyStatus.setVisibility(View.GONE);
+                                retryStatusBar.setVisibility(View.VISIBLE);
                                 copyText(ctx, cleaned, "✅ 已用 " + targetRoute.shortLabel + " 重新识别！");
                                 isRetrying[0] = false;
                             });
@@ -1138,11 +1231,13 @@ public class MainActivity extends Activity {
                                 tvTitle.setText("⠿ [" + currentTitleRef[0] + "]");
                                 btnToggleRetry.setEnabled(true);
                                 btnToggleRetry.setText("🔄 换模型");
-                                tvRetryStatus.setBackgroundColor(Color.parseColor("#FEF2F2"));
+                                String fullErr = "❌ " + targetRoute.shortLabel + " 重识失败: " + errMsg;
+                                lastStatusCopyRef[0] = fullErr;
+                                retryStatusBar.setBackgroundColor(Color.parseColor("#FEF2F2"));
                                 tvRetryStatus.setTextColor(Color.parseColor("#B91C1C"));
-                                tvRetryStatus.setText("❌ " + targetRoute.shortLabel + " 重识失败: " + errMsg + "（点击关闭）");
-                                tvRetryStatus.setVisibility(View.VISIBLE);
-                                Toast.makeText(ctx, "❌ 重识失败: " + errMsg, Toast.LENGTH_LONG).show();
+                                tvRetryStatus.setText(fullErr);
+                                btnCopyStatus.setVisibility(View.VISIBLE);
+                                retryStatusBar.setVisibility(View.VISIBLE);
                                 isRetrying[0] = false;
                             });
                         }
@@ -1152,6 +1247,7 @@ public class MainActivity extends Activity {
             }
             providerRowViews.add(oneRow);
         }
+        refreshBtnHighlights.run();
 
         for (int i = 0; i < providerRowViews.size(); i++) {
             retryPanel.addView(providerRowViews.get(i), new LinearLayout.LayoutParams(

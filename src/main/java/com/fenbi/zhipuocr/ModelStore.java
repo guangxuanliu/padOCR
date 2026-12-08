@@ -21,6 +21,7 @@ public class ModelStore {
 
     private static final String KEY_PROVIDERS_JSON = "ocr_providers_v1";
     private static final String KEY_MODELS_JSON = "ocr_models_v1";
+    private static final String KEY_MIGRATED_V19 = "migrated_model_preset_v19";
 
     public static class ProviderConfig {
         public String id;
@@ -81,9 +82,9 @@ public class ModelStore {
     public static List<ProviderConfig> getDefaultProviders() {
         List<ProviderConfig> list = new ArrayList<>();
         list.add(new ProviderConfig(PROVIDER_MODELSCOPE, "魔搭", DEFAULT_MODELSCOPE_BASE, ""));
-        list.add(new ProviderConfig(PROVIDER_SILICONFLOW, "硅基", DEFAULT_SILICONFLOW_BASE, ""));
         list.add(new ProviderConfig(PROVIDER_ZHIPU, "智谱", DEFAULT_ZHIPU_BASE, ""));
         list.add(new ProviderConfig(PROVIDER_CUSTOM, "自定义", "", ""));
+        list.add(new ProviderConfig(PROVIDER_SILICONFLOW, "硅基", DEFAULT_SILICONFLOW_BASE, ""));
         return list;
     }
 
@@ -96,38 +97,33 @@ public class ModelStore {
                 "Qwen3.5-35B", "稳定主力·官方默认", false, true, true, false));
         list.add(new ModelItem(PROVIDER_MODELSCOPE, "Qwen/Qwen3.8-Flash-Next",
                 "Qwen3.8-Flash", "进阶·长题干/复杂排版", false, true, true, false));
-        list.add(new ModelItem(PROVIDER_MODELSCOPE, "OpenGVLab/InternVL3_5-241B-A28B",
-                "InternVL3.5", "纯视觉·默认无思考", false, false, true, false));
-        list.add(new ModelItem(PROVIDER_MODELSCOPE, "PaddlePaddle/ERNIE-4.5-VL-28B-A3B-PT",
-                "ERNIE-4.5-VL", "文心·错峰兜底", false, true, true, false));
-        list.add(new ModelItem(PROVIDER_MODELSCOPE, "deepseek-ai/DeepSeek-V4.1-Flash",
-                "DeepSeek-V4.1", "疑难重识·552B多模态", false, false, false, false));
         list.add(new ModelItem(PROVIDER_MODELSCOPE, "Qwen/Qwen3.5-122B-A10B",
                 "Qwen3.5-122B", "疑难重识·超大杯", false, true, false, false));
-        list.add(new ModelItem(PROVIDER_MODELSCOPE, "moonshotai/Kimi-K3.1-Pro",
-                "Kimi-K3.1-Pro", "疑难重识·3T图表文档", false, false, false, false));
 
-        // 2. 硅基流动 (SiliconFlow)
-        list.add(new ModelItem(PROVIDER_SILICONFLOW, "PaddlePaddle/PaddleOCR-VL-1.5",
-                "PaddleOCR-VL", "专用OCR·表格/公式强", true, false, true, false));
-        list.add(new ModelItem(PROVIDER_SILICONFLOW, "deepseek-ai/DeepSeek-OCR",
-                "DeepSeek-OCR", "专用OCR备选", true, false, true, false));
-        list.add(new ModelItem(PROVIDER_SILICONFLOW, "THUDM/GLM-4.1V-9B-Thinking",
-                "GLM-4.1V-9B", "通用视觉免费", false, false, true, false));
-
-        // 3. 智谱开放平台 (BigModel)
+        // 2. 智谱开放平台 (BigModel)
         list.add(new ModelItem(PROVIDER_ZHIPU, "glm-4.6v-flash",
                 "glm-4.6v-flash", "免费兜底·关思考更稳", false, true, true, false));
         list.add(new ModelItem(PROVIDER_ZHIPU, "glm-4.1v-thinking-flash",
                 "glm-4.1v-flash", "免费备选", false, false, true, false));
         list.add(new ModelItem(PROVIDER_ZHIPU, "glm-4v-flash",
                 "glm-4v-flash", "免费极速", false, false, true, false));
-        list.add(new ModelItem(PROVIDER_ZHIPU, "glm-ocr",
-                "glm-ocr(付)", "专用OCR·按量付费", true, false, false, true));
+
+        // 3. 硅基流动 (SiliconFlow) - 排在最后兜底
+        list.add(new ModelItem(PROVIDER_SILICONFLOW, "PaddlePaddle/PaddleOCR-VL-1.5",
+                "PaddleOCR-VL", "专用OCR·表格/公式强", true, false, true, false));
+        list.add(new ModelItem(PROVIDER_SILICONFLOW, "deepseek-ai/DeepSeek-OCR",
+                "DeepSeek-OCR", "专用OCR备选", true, false, true, false));
+        list.add(new ModelItem(PROVIDER_SILICONFLOW, "THUDM/GLM-4.1V-9B-Thinking",
+                "GLM-4.1V-9B", "通用视觉免费", false, false, true, false));
         return list;
     }
 
     public static List<ProviderConfig> loadProviders(Context ctx) {
+        ensureMigratedV19(ctx);
+        return loadProvidersRaw(ctx);
+    }
+
+    private static List<ProviderConfig> loadProvidersRaw(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
         List<ProviderConfig> result = new ArrayList<>();
         String json = sp.getString(KEY_PROVIDERS_JSON, "");
@@ -227,6 +223,11 @@ public class ModelStore {
     }
 
     public static List<ModelItem> loadModels(Context ctx) {
+        ensureMigratedV19(ctx);
+        return loadModelsRaw(ctx);
+    }
+
+    private static List<ModelItem> loadModelsRaw(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
         if (!sp.contains(KEY_MODELS_JSON)) {
             List<ModelItem> defaults = getDefaultModels();
@@ -286,6 +287,53 @@ public class ModelStore {
                 .edit()
                 .putString(KEY_MODELS_JSON, arr.toString())
                 .apply();
+    }
+
+    private static boolean isDeprecatedOrPaidPreset(ModelItem m) {
+        if (m == null) return true;
+        if (PROVIDER_ZHIPU.equalsIgnoreCase(m.providerId) && "glm-ocr".equalsIgnoreCase(m.modelId)) {
+            return true;
+        }
+        if (PROVIDER_MODELSCOPE.equalsIgnoreCase(m.providerId)) {
+            return "OpenGVLab/InternVL3_5-241B-A28B".equalsIgnoreCase(m.modelId)
+                    || "PaddlePaddle/ERNIE-4.5-VL-28B-A3B-PT".equalsIgnoreCase(m.modelId)
+                    || "deepseek-ai/DeepSeek-V4.1-Flash".equalsIgnoreCase(m.modelId)
+                    || "moonshotai/Kimi-K3.1-Pro".equalsIgnoreCase(m.modelId);
+        }
+        return false;
+    }
+
+    private static synchronized void ensureMigratedV19(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        if (sp.getBoolean(KEY_MIGRATED_V19, false)) return;
+        sp.edit().putBoolean(KEY_MIGRATED_V19, true).apply();
+
+        List<ProviderConfig> provs = loadProvidersRaw(ctx);
+        ProviderConfig sf = findProvider(provs, PROVIDER_SILICONFLOW);
+        if (sf != null) {
+            provs.remove(sf);
+            provs.add(sf);
+            saveProviders(ctx, provs);
+        }
+
+        List<ModelItem> curModels = loadModelsRaw(ctx);
+        List<ModelItem> cleaned = new ArrayList<>();
+        for (ModelItem m : curModels) {
+            if (!isDeprecatedOrPaidPreset(m)) {
+                cleaned.add(m);
+            }
+        }
+        sortModelsByProviderOrder(cleaned, provs);
+        saveModels(ctx, cleaned);
+
+        String sel = sp.getString(OcrRouter.KEY_SELECTED_ROUTE, "").trim();
+        if ((PROVIDER_ZHIPU + ":glm-ocr").equalsIgnoreCase(sel)
+                || (PROVIDER_MODELSCOPE + ":OpenGVLab/InternVL3_5-241B-A28B").equalsIgnoreCase(sel)
+                || (PROVIDER_MODELSCOPE + ":PaddlePaddle/ERNIE-4.5-VL-28B-A3B-PT").equalsIgnoreCase(sel)
+                || (PROVIDER_MODELSCOPE + ":deepseek-ai/DeepSeek-V4.1-Flash").equalsIgnoreCase(sel)
+                || (PROVIDER_MODELSCOPE + ":moonshotai/Kimi-K3.1-Pro").equalsIgnoreCase(sel)) {
+            sp.edit().putString(OcrRouter.KEY_SELECTED_ROUTE, OcrRouter.ROUTE_AUTO).apply();
+        }
     }
 
     public static void sortModelsByProviderOrder(List<ModelItem> models, List<ProviderConfig> providers) {

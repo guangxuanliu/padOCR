@@ -129,14 +129,9 @@ public class OcrRouter {
         cfg.providers = ModelStore.loadProviders(ctx);
         cfg.models = ModelStore.loadModels(ctx);
 
-        String legacyModel = sp.getString(LEGACY_KEY_MODEL, "").trim();
         String savedRoute = sp.getString(KEY_SELECTED_ROUTE, "").trim();
-        if (savedRoute.isEmpty()) {
-            if ("glm-ocr".equalsIgnoreCase(legacyModel)) {
-                savedRoute = PROVIDER_ZHIPU + ":glm-ocr";
-            } else {
-                savedRoute = ROUTE_AUTO;
-            }
+        if (savedRoute.isEmpty() || (PROVIDER_ZHIPU + ":glm-ocr").equalsIgnoreCase(savedRoute)) {
+            savedRoute = ROUTE_AUTO;
         } else if ((PROVIDER_MODELSCOPE + ":Qwen/Qwen3-VL-235B-A22B-Instruct").equalsIgnoreCase(savedRoute)) {
             savedRoute = PROVIDER_MODELSCOPE + ":Qwen/Qwen4-35B-A3B";
         } else if ((PROVIDER_MODELSCOPE + ":Qwen/Qwen3-VL-8B-Instruct").equalsIgnoreCase(savedRoute)) {
