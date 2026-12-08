@@ -127,25 +127,56 @@ public class OcrRouter {
     private static final List<Route> PRESET_ROUTES = new ArrayList<>();
 
     static {
-        // 1. 魔搭社区 (ModelScope) - 综合主力（强在复杂排版与指令遵循，每日2000次免费）
+        // 1. 魔搭社区 (ModelScope) - 综合主力（每日2000次免费，单模型500次/天）
         PRESET_ROUTES.add(new Route(
                 PROVIDER_MODELSCOPE, "魔搭",
-                "Qwen/Qwen3-VL-235B-A22B-Instruct",
-                "魔搭 · Qwen3-VL-235B-Instruct（主力高精度）",
-                "魔搭235B",
+                "Qwen/Qwen4-35B-A3B",
+                "魔搭 · Qwen4-35B-A3B（主力首选·极速多模态）",
+                "魔搭Qwen4",
                 DEFAULT_MODELSCOPE_BASE, false, true, false));
         PRESET_ROUTES.add(new Route(
                 PROVIDER_MODELSCOPE, "魔搭",
-                "Qwen/Qwen3-VL-8B-Instruct",
-                "魔搭 · Qwen3-VL-8B-Instruct（极速备选）",
-                "魔搭8B",
+                "Qwen/Qwen3.5-35B-A3B",
+                "魔搭 · Qwen3.5-35B-A3B（稳定主力·官方默认）",
+                "魔搭3.5-35B",
                 DEFAULT_MODELSCOPE_BASE, false, true, false));
         PRESET_ROUTES.add(new Route(
                 PROVIDER_MODELSCOPE, "魔搭",
-                "Qwen/Qwen2.5-VL-72B-Instruct",
-                "魔搭 · Qwen2.5-VL-72B-Instruct（大尺寸备用）",
-                "魔搭72B",
+                "Qwen/Qwen3.8-Flash-Next",
+                "魔搭 · Qwen3.8-Flash-Next（进阶·长题干/复杂排版）",
+                "魔搭3.8Flash",
                 DEFAULT_MODELSCOPE_BASE, false, true, false));
+        PRESET_ROUTES.add(new Route(
+                PROVIDER_MODELSCOPE, "魔搭",
+                "OpenGVLab/InternVL3_5-241B-A28B",
+                "魔搭 · InternVL3.5-241B（纯视觉·默认无思考）",
+                "魔搭InternVL",
+                DEFAULT_MODELSCOPE_BASE, false, true, false));
+        PRESET_ROUTES.add(new Route(
+                PROVIDER_MODELSCOPE, "魔搭",
+                "PaddlePaddle/ERNIE-4.5-VL-28B-A3B-PT",
+                "魔搭 · ERNIE-4.5-VL-28B（百度文心·错峰兜底）",
+                "魔搭文心VL",
+                DEFAULT_MODELSCOPE_BASE, false, true, false));
+        // 魔搭疑难重识大杯（不参与常规自动兜底，可在设置或「换模型」栏手动选用）
+        PRESET_ROUTES.add(new Route(
+                PROVIDER_MODELSCOPE, "魔搭",
+                "deepseek-ai/DeepSeek-V4.1-Flash",
+                "魔搭 · DeepSeek-V4.1-Flash（疑难重识·552B多模态）",
+                "魔搭DS4.1",
+                DEFAULT_MODELSCOPE_BASE, false, false, false));
+        PRESET_ROUTES.add(new Route(
+                PROVIDER_MODELSCOPE, "魔搭",
+                "Qwen/Qwen3.5-122B-A10B",
+                "魔搭 · Qwen3.5-122B-A10B（疑难重识·超大杯）",
+                "魔搭3.5-122B",
+                DEFAULT_MODELSCOPE_BASE, false, false, false));
+        PRESET_ROUTES.add(new Route(
+                PROVIDER_MODELSCOPE, "魔搭",
+                "moonshotai/Kimi-K3.1-Pro",
+                "魔搭 · Kimi-K3.1-Pro（疑难重识·3T图表文档）",
+                "魔搭Kimi3.1",
+                DEFAULT_MODELSCOPE_BASE, false, false, false));
 
         // 2. 硅基流动 (SiliconFlow) - 表格/公式特化（严禁带 Pro/ 前缀）
         PRESET_ROUTES.add(new Route(
@@ -232,6 +263,12 @@ public class OcrRouter {
             } else {
                 savedRoute = ROUTE_AUTO;
             }
+        } else if ((PROVIDER_MODELSCOPE + ":Qwen/Qwen3-VL-235B-A22B-Instruct").equalsIgnoreCase(savedRoute)) {
+            savedRoute = PROVIDER_MODELSCOPE + ":Qwen/Qwen4-35B-A3B";
+        } else if ((PROVIDER_MODELSCOPE + ":Qwen/Qwen3-VL-8B-Instruct").equalsIgnoreCase(savedRoute)) {
+            savedRoute = PROVIDER_MODELSCOPE + ":Qwen/Qwen3.5-35B-A3B";
+        } else if ((PROVIDER_MODELSCOPE + ":Qwen/Qwen2.5-VL-72B-Instruct").equalsIgnoreCase(savedRoute)) {
+            savedRoute = PROVIDER_MODELSCOPE + ":Qwen/Qwen3.8-Flash-Next";
         }
         cfg.selectedRouteKey = savedRoute;
         return cfg;
@@ -428,6 +465,7 @@ public class OcrRouter {
         payload.put("model", route.modelId);
 
         String lowerModel = route.modelId.toLowerCase(Locale.ROOT);
+        boolean addedEnableThinking = false;
         if (PROVIDER_ZHIPU.equals(route.providerId)) {
             payload.put("max_tokens", lowerModel.startsWith("glm-4v") ? 1024 : 4096);
             if (lowerModel.startsWith("glm-4.6v")) {
@@ -441,6 +479,10 @@ public class OcrRouter {
         } else {
             payload.put("max_tokens", 4096);
             payload.put("temperature", 0.01);
+            if (PROVIDER_MODELSCOPE.equals(route.providerId) && shouldDisableThinkingOnModelScope(lowerModel)) {
+                payload.put("enable_thinking", false);
+                addedEnableThinking = true;
+            }
         }
 
         JSONArray messages = new JSONArray();
@@ -464,6 +506,33 @@ public class OcrRouter {
         messages.put(userMsg);
         payload.put("messages", messages);
 
+        try {
+            return executeChatCompletionsRequest(endpoint, route, apiKey, payload, activeConnRef, cancelCheck);
+        } catch (ApiException ae) {
+            if (addedEnableThinking
+                    && ae.getMessage() != null
+                    && ae.getMessage().toLowerCase(Locale.ROOT).contains("enable_thinking")) {
+                payload.remove("enable_thinking");
+                return executeChatCompletionsRequest(endpoint, route, apiKey, payload, activeConnRef, cancelCheck);
+            }
+            throw ae;
+        }
+    }
+
+    private static boolean shouldDisableThinkingOnModelScope(String lowerModel) {
+        return lowerModel.startsWith("qwen/qwen4")
+                || lowerModel.startsWith("qwen/qwen3.5")
+                || lowerModel.startsWith("qwen/qwen3.8")
+                || lowerModel.startsWith("paddlepaddle/ernie-4.5-vl");
+    }
+
+    private static String executeChatCompletionsRequest(
+            String endpoint,
+            Route route,
+            String apiKey,
+            JSONObject payload,
+            AtomicReference<HttpURLConnection> activeConnRef,
+            CancelCheck cancelCheck) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
         activeConnRef.set(conn);
         try {
