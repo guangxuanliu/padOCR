@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="a11y_service_desc">监听外接键盘 Alt+A 区域截屏直达软件，并支持悬浮常用语直接插入当前输入框。</string>
+</resources>

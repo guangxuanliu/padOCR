@@ -1,0 +1,331 @@
+package com.fenbi.zhipuocr;
+
+import android.accessibilityservice.AccessibilityService;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.ColorSpace;
+import android.hardware.HardwareBuffer;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Display;
+import android.view.KeyEvent;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+import android.widget.Toast;
+
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.List;
+
+public class ShortcutAccessibilityService extends AccessibilityService {
+    private static volatile ShortcutAccessibilityService instance;
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private volatile boolean isCapturing = false;
+    private boolean consumedAltA = false;
+
+    public static boolean isRunning() {
+        return instance != null;
+    }
+
+    public static boolean insertTextAtCursor(Context ctx, String text) {
+        if (text == null || text.isEmpty()) return false;
+
+        ShortcutAccessibilityService svc = instance;
+        if (svc == null) {
+            MainActivity.copyText(ctx, text, null);
+            Toast.makeText(ctx, "已复制常用语（开启无障碍服务后可直接插入光标）", Toast.LENGTH_SHORT).show();
+            return false;
+        }
+
+        try {
+            AccessibilityNodeInfo target = svc.findEditableFocusNode();
+            if (target == null) {
+                MainActivity.copyText(ctx, text, null);
+                Toast.makeText(ctx, "已复制到剪贴板（未检测到输入框光标，请直接粘贴）", Toast.LENGTH_SHORT).show();
+                return false;
+            }
+
+            if (supportsActionStatic(target, AccessibilityNodeInfo.ACTION_SET_TEXT)) {
+                if (svc.insertViaSetText(target, text)) {
+                    return true;
+                }
+            }
+
+            ClipData prevClip = getClipboardPrimaryClip(ctx);
+            MainActivity.copyText(ctx, text, null);
+            boolean pasted = target.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+            if (pasted) {
+                svc.mainHandler.postDelayed(() -> restoreClipboardPrimaryClip(ctx, prevClip), 400);
+                return true;
+            }
+
+            Toast.makeText(ctx, "已复制到剪贴板，请直接粘贴", Toast.LENGTH_SHORT).show();
+            return false;
+        } catch (Throwable t) {
+            MainActivity.copyText(ctx, text, null);
+            Toast.makeText(ctx, "已复制到剪贴板，请直接粘贴", Toast.LENGTH_SHORT).show();
+            return false;
+        }
+    }
+
+    private static ClipData getClipboardPrimaryClip(Context ctx) {
+        try {
+            ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip()) {
+                return cm.getPrimaryClip();
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static void restoreClipboardPrimaryClip(Context ctx, ClipData prevClip) {
+        try {
+            ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) return;
+            if (prevClip != null) {
+                cm.setPrimaryClip(prevClip);
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                cm.clearPrimaryClip();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    protected void onServiceConnected() {
+        super.onServiceConnected();
+        instance = this;
+        mainHandler.post(() -> PhraseDockManager.syncWithPreference(getApplicationContext()));
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+    }
+
+    @Override
+    public void onInterrupt() {
+    }
+
+    @Override
+    public boolean onUnbind(Intent intent) {
+        instance = null;
+        return super.onUnbind(intent);
+    }
+
+    @Override
+    public void onDestroy() {
+        instance = null;
+        super.onDestroy();
+    }
+
+    @Override
+    protected boolean onKeyEvent(KeyEvent event) {
+        int keyCode = event.getKeyCode();
+        int action = event.getAction();
+        SharedPreferences sp = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
+
+        // 1. Alt + A 全局区域截屏
+        boolean enableAltA = sp.getBoolean(MainActivity.KEY_ENABLE_ALT_A, true);
+        if (enableAltA && keyCode == KeyEvent.KEYCODE_A) {
+            if (action == KeyEvent.ACTION_DOWN
+                    && event.isAltPressed()
+                    && !event.isCtrlPressed()
+                    && !event.isShiftPressed()) {
+                consumedAltA = true;
+                if (event.getRepeatCount() == 0) {
+                    triggerAreaScreenshot();
+                }
+                return true;
+            }
+            if (action == KeyEvent.ACTION_UP && consumedAltA) {
+                consumedAltA = false;
+                return true;
+            }
+        }
+
+        return super.onKeyEvent(event);
+    }
+
+    private void triggerAreaScreenshot() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            mainHandler.post(() -> Toast.makeText(
+                    this, "Alt+A 静默区域截屏需要 Android 11 及以上系统", Toast.LENGTH_LONG).show());
+            return;
+        }
+        if (isCapturing) return;
+        isCapturing = true;
+
+        final boolean hidDock = PhraseDockManager.setTemporarilyHidden(true);
+        final Runnable fallbackUnlock = () -> {
+            isCapturing = false;
+            if (hidDock) PhraseDockManager.setTemporarilyHidden(false);
+        };
+        // 兜底解锁，防止极端情况下回调未触发导致锁定
+        mainHandler.postDelayed(fallbackUnlock, 3500);
+
+        Runnable captureTask = () -> performTakeScreenshot(hidDock, fallbackUnlock);
+        if (hidDock) {
+            mainHandler.postDelayed(captureTask, 130);
+        } else {
+            captureTask.run();
+        }
+    }
+
+    private void performTakeScreenshot(final boolean restoreDock, final Runnable fallbackUnlock) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
+        takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
+            @Override
+            public void onSuccess(ScreenshotResult screenshot) {
+                mainHandler.removeCallbacks(fallbackUnlock);
+                isCapturing = false;
+                if (restoreDock) PhraseDockManager.setTemporarilyHidden(false);
+                HardwareBuffer buffer = screenshot.getHardwareBuffer();
+                ColorSpace colorSpace = screenshot.getColorSpace();
+                Bitmap swBmp = null;
+                try {
+                    Bitmap hwBmp = Bitmap.wrapHardwareBuffer(buffer, colorSpace);
+                    if (hwBmp != null) {
+                        swBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false);
+                        hwBmp.recycle();
+                    }
+                } catch (Exception e) {
+                    swBmp = null;
+                } finally {
+                    try {
+                        buffer.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                if (swBmp == null) {
+                    Toast.makeText(ShortcutAccessibilityService.this, "❌ 截屏图像解码失败", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+
+                CropActivity.setPendingBitmap(swBmp);
+                Intent intent = new Intent(ShortcutAccessibilityService.this, CropActivity.class);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+                try {
+                    startActivity(intent);
+                } catch (Exception e) {
+                    CropActivity.setPendingBitmap(null);
+                    Toast.makeText(ShortcutAccessibilityService.this, "❌ 启动截屏界面失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                }
+            }
+
+            @Override
+            public void onFailure(int errorCode) {
+                mainHandler.removeCallbacks(fallbackUnlock);
+                isCapturing = false;
+                if (restoreDock) PhraseDockManager.setTemporarilyHidden(false);
+                Toast.makeText(ShortcutAccessibilityService.this,
+                        "❌ 截屏失败(code=" + errorCode + ")，请间隔1秒后重试", Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    private AccessibilityNodeInfo findEditableFocusNode() {
+        AccessibilityNodeInfo direct = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (isCandidateInput(direct)) return direct;
+
+        List<AccessibilityWindowInfo> windows = getWindows();
+        if (windows != null) {
+            for (AccessibilityWindowInfo win : windows) {
+                if (win == null) continue;
+                AccessibilityNodeInfo root = win.getRoot();
+                if (root == null) continue;
+                AccessibilityNodeInfo wf = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                if (isCandidateInput(wf)) return wf;
+            }
+            for (AccessibilityWindowInfo win : windows) {
+                if (win == null) continue;
+                AccessibilityNodeInfo root = win.getRoot();
+                if (root == null) continue;
+                AccessibilityNodeInfo bfs = findFocusedEditableInTree(root);
+                if (bfs != null) return bfs;
+            }
+        }
+
+        AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
+        if (activeRoot != null) {
+            AccessibilityNodeInfo af = activeRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (isCandidateInput(af)) return af;
+            return findFocusedEditableInTree(activeRoot);
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findFocusedEditableInTree(AccessibilityNodeInfo root) {
+        if (root == null) return null;
+        Deque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        while (!queue.isEmpty()) {
+            AccessibilityNodeInfo node = queue.poll();
+            if (node == null) continue;
+            if (node.isFocused() && isCandidateInput(node)) {
+                return node;
+            }
+            int count = node.getChildCount();
+            for (int i = 0; i < count; i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child != null) queue.add(child);
+            }
+        }
+        return null;
+    }
+
+    private static boolean isCandidateInput(AccessibilityNodeInfo node) {
+        if (node == null) return false;
+        return node.isEditable()
+                || supportsActionStatic(node, AccessibilityNodeInfo.ACTION_PASTE)
+                || supportsActionStatic(node, AccessibilityNodeInfo.ACTION_SET_TEXT);
+    }
+
+    private static boolean supportsActionStatic(AccessibilityNodeInfo node, int actionId) {
+        if (node == null) return false;
+        List<AccessibilityNodeInfo.AccessibilityAction> actions = node.getActionList();
+        if (actions == null) return false;
+        for (AccessibilityNodeInfo.AccessibilityAction a : actions) {
+            if (a != null && a.getId() == actionId) return true;
+        }
+        return false;
+    }
+
+    private boolean insertViaSetText(AccessibilityNodeInfo target, String insertText) {
+        String existing = "";
+        boolean isHint = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) && target.isShowingHintText();
+        if (!isHint && target.getText() != null) {
+            existing = target.getText().toString();
+        }
+        int selStart = target.getTextSelectionStart();
+        int selEnd = target.getTextSelectionEnd();
+        int start = (selStart >= 0 && selStart <= existing.length()) ? selStart : existing.length();
+        int end = (selEnd >= 0 && selEnd <= existing.length()) ? selEnd : start;
+        if (end < start) {
+            int tmp = start;
+            start = end;
+            end = tmp;
+        }
+        String newText = existing.substring(0, start) + insertText + existing.substring(end);
+        Bundle args = new Bundle();
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText);
+        boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+        if (ok) {
+            int newCursor = start + insertText.length();
+            Bundle selArgs = new Bundle();
+            selArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, newCursor);
+            selArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, newCursor);
+            target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs);
+        }
+        return ok;
+    }
+}
