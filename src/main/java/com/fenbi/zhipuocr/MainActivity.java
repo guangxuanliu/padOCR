@@ -30,7 +30,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
-import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -63,6 +62,7 @@ public class MainActivity extends Activity {
 
     private static final String KEY_SHOW_VERIFY = "show_verify_dialog";
     private static final String KEY_AUTO_FALLBACK = "auto_fallback_model";
+    private static final int REQ_MANAGE_MODELS = 3001;
 
     private static View activeOverlayView;
     private static WindowManager activeOverlayWm;
@@ -71,6 +71,7 @@ public class MainActivity extends Activity {
     private final AtomicReference<HttpURLConnection> activeConnRef = new AtomicReference<>();
     private Button btnOverlayPerm;
     private Button btnA11yPerm;
+    private Runnable refreshConfigDialogCallback;
     private static volatile boolean crashHandlerInstalled = false;
     private static final String KEY_LAST_CRASH = "last_crash_log";
 
@@ -107,6 +108,14 @@ public class MainActivity extends Activity {
         super.onResume();
         refreshPermissionButtons();
         PhraseDockManager.syncWithPreference(getApplicationContext());
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_MANAGE_MODELS && refreshConfigDialogCallback != null) {
+            refreshConfigDialogCallback.run();
+        }
     }
 
     @Override
@@ -347,8 +356,7 @@ public class MainActivity extends Activity {
 
     private void showConfigDialog(final Uri pendingImageUri, final String pendingLocalPath) {
         final SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
-        final OcrRouter.Config cfg = OcrRouter.loadConfig(this);
-        final List<OcrRouter.Route> presetRoutes = OcrRouter.getPresetRoutes();
+        final OcrRouter.Config initCfg = OcrRouter.loadConfig(this);
 
         ScrollView scrollView = new ScrollView(this);
         LinearLayout layout = new LinearLayout(this);
@@ -363,71 +371,53 @@ public class MainActivity extends Activity {
 
         final List<String> routeKeys = new ArrayList<>();
         final List<String> routeLabels = new ArrayList<>();
-        routeKeys.add(OcrRouter.ROUTE_AUTO);
-        routeLabels.add("自动按优先级调度（魔搭主力 → 硅基特化 → 智谱兜底）");
-        for (OcrRouter.Route r : presetRoutes) {
-            routeKeys.add(r.routeKey);
-            routeLabels.add(r.displayLabel);
-        }
-        final String customChoiceKey = OcrRouter.PROVIDER_CUSTOM + ":manual";
-        routeKeys.add(customChoiceKey);
-        routeLabels.add("自定义 OpenAI 兼容渠道（下方填写）");
-
         final Spinner spModel = new Spinner(this);
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(
+        final ArrayAdapter<String> adapter = new ArrayAdapter<>(
                 this, android.R.layout.simple_spinner_item, routeLabels);
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         spModel.setAdapter(adapter);
         layout.addView(spModel);
 
-        int selectedIdx = 0;
-        if (cfg.selectedRouteKey.startsWith(OcrRouter.PROVIDER_CUSTOM + ":")) {
-            selectedIdx = routeKeys.size() - 1;
-        } else {
-            for (int i = 0; i < routeKeys.size(); i++) {
-                if (routeKeys.get(i).equalsIgnoreCase(cfg.selectedRouteKey)) {
-                    selectedIdx = i;
-                    break;
-                }
-            }
-        }
-        spModel.setSelection(selectedIdx);
+        Button btnManageModels = createActionButton(this, "🤖 模型与渠道管理（排序 / 增删 / API 导入导出）", "#2563EB", "#FFFFFF");
+        btnManageModels.setTextSize(13.5f);
+        LinearLayout.LayoutParams mmParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(this, 42));
+        mmParams.topMargin = dp(this, 8);
+        layout.addView(btnManageModels, mmParams);
 
         TextView tvKeysHeader = new TextView(this);
-        tvKeysHeader.setText("\n2. 免费视觉平台 API Key（按需填写，留空则自动跳过该平台）:");
+        tvKeysHeader.setText("\n2. 免费视觉平台 API Key（快速填写，留空则自动跳过该平台）:");
         tvKeysHeader.setTypeface(null, Typeface.BOLD);
         layout.addView(tvKeysHeader);
 
         TextView tvMs = new TextView(this);
-        tvMs.setText("\n• 魔搭社区 (ModelScope) 访问令牌 [优先级1 · 综合主力]:");
+        tvMs.setText("\n• 魔搭社区 (ModelScope) 访问令牌:");
         layout.addView(tvMs);
         final EditText etMsKey = new EditText(this);
         etMsKey.setSingleLine(true);
         etMsKey.setHint("ms-...（需在 modelscope.cn 绑定阿里云并完成个人实名）");
-        etMsKey.setText(cfg.modelscopeKey);
         layout.addView(etMsKey);
 
         TextView tvSf = new TextView(this);
-        tvSf.setText("\n• 硅基流动 (SiliconFlow) API Key [优先级2 · 表格/公式特化]:");
+        tvSf.setText("\n• 硅基流动 (SiliconFlow) API Key:");
         layout.addView(tvSf);
         final EditText etSfKey = new EditText(this);
         etSfKey.setSingleLine(true);
         etSfKey.setHint("sk-...（cloud.siliconflow.cn 实名后解锁全部免费模型）");
-        etSfKey.setText(cfg.siliconflowKey);
         layout.addView(etSfKey);
 
         TextView tvZp = new TextView(this);
-        tvZp.setText("\n• 智谱开放平台 (BigModel) API Key [优先级3 · 不限次兜底]:");
+        tvZp.setText("\n• 智谱开放平台 (BigModel) API Key:");
         layout.addView(tvZp);
         final EditText etZpKey = new EditText(this);
         etZpKey.setSingleLine(true);
         etZpKey.setHint("粘贴 open.bigmodel.cn 获取的 API Key");
-        etZpKey.setText(cfg.zhipuKey);
         layout.addView(etZpKey);
 
         // 自定义 OpenAI 兼容渠道（可折叠）
-        final boolean hasCustomInit = !cfg.customUrl.isEmpty() || !cfg.customKey.isEmpty()
-                || selectedIdx == routeKeys.size() - 1;
+        ModelStore.ProviderConfig initCustom = initCfg.getProvider(ModelStore.PROVIDER_CUSTOM);
+        final boolean hasCustomInit = (initCustom != null && (!initCustom.baseUrl.isEmpty() || !initCustom.apiKey.isEmpty()))
+                || initCfg.selectedRouteKey.startsWith(OcrRouter.PROVIDER_CUSTOM + ":");
         final TextView tvCustomToggle = new TextView(this);
         tvCustomToggle.setText((hasCustomInit ? "\n▼ " : "\n▶ ") + "3. 自定义 OpenAI 兼容渠道（可选，如 Gemini 代理）");
         tvCustomToggle.setTextColor(Color.parseColor("#1D4ED8"));
@@ -442,19 +432,16 @@ public class MainActivity extends Activity {
         final EditText etCustomUrl = new EditText(this);
         etCustomUrl.setSingleLine(true);
         etCustomUrl.setHint("Base URL 或完整地址，如 https://api.example.com/v1");
-        etCustomUrl.setText(cfg.customUrl);
         customBox.addView(etCustomUrl);
 
         final EditText etCustomModel = new EditText(this);
         etCustomModel.setSingleLine(true);
-        etCustomModel.setHint("模型 ID，如 gemini-2.5-flash / Qwen2.5-VL-72B");
-        etCustomModel.setText(cfg.customModel);
+        etCustomModel.setHint("模型 ID（可在「模型与渠道管理」中添加更多）");
         customBox.addView(etCustomModel);
 
         final EditText etCustomKey = new EditText(this);
         etCustomKey.setSingleLine(true);
         etCustomKey.setHint("自定义渠道 API Key");
-        etCustomKey.setText(cfg.customKey);
         customBox.addView(etCustomKey);
 
         layout.addView(customBox);
@@ -465,18 +452,75 @@ public class MainActivity extends Activity {
             tvCustomToggle.setText((show ? "\n▼ " : "\n▶ ") + "3. 自定义 OpenAI 兼容渠道（可选，如 Gemini 代理）");
         });
 
-        spModel.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                if (pos == routeKeys.size() - 1 && customBox.getVisibility() != View.VISIBLE) {
-                    customBox.setVisibility(View.VISIBLE);
-                    tvCustomToggle.setText("\n▼ 3. 自定义 OpenAI 兼容渠道（可选，如 Gemini 代理）");
+        final Runnable applyKeysToStore = () -> {
+            List<ModelStore.ProviderConfig> list = ModelStore.loadProviders(MainActivity.this);
+            ModelStore.ProviderConfig msP = ModelStore.findProvider(list, ModelStore.PROVIDER_MODELSCOPE);
+            ModelStore.ProviderConfig sfP = ModelStore.findProvider(list, ModelStore.PROVIDER_SILICONFLOW);
+            ModelStore.ProviderConfig zpP = ModelStore.findProvider(list, ModelStore.PROVIDER_ZHIPU);
+            ModelStore.ProviderConfig cuP = ModelStore.findProvider(list, ModelStore.PROVIDER_CUSTOM);
+            if (msP != null) msP.apiKey = etMsKey.getText().toString().trim();
+            if (sfP != null) sfP.apiKey = etSfKey.getText().toString().trim();
+            if (zpP != null) zpP.apiKey = etZpKey.getText().toString().trim();
+            if (cuP != null) {
+                cuP.baseUrl = etCustomUrl.getText().toString().trim();
+                cuP.apiKey = etCustomKey.getText().toString().trim();
+            }
+            ModelStore.saveProviders(MainActivity.this, list);
+
+            String cm = etCustomModel.getText().toString().trim();
+            if (!cm.isEmpty()) {
+                sp.edit().putString(OcrRouter.KEY_CUSTOM_MODEL, cm).apply();
+                List<ModelStore.ModelItem> curModels = ModelStore.loadModels(MainActivity.this);
+                String rKey = ModelStore.PROVIDER_CUSTOM + ":" + cm;
+                if (ModelStore.findModelByRouteKey(curModels, rKey) == null) {
+                    curModels.add(new ModelStore.ModelItem(
+                            ModelStore.PROVIDER_CUSTOM, cm, cm, "自定义模型",
+                            false, false, true, false));
+                    ModelStore.saveModels(MainActivity.this, curModels);
                 }
             }
+        };
 
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {
+        final Runnable bindConfigUi = () -> {
+            OcrRouter.Config freshCfg = OcrRouter.loadConfig(MainActivity.this);
+            routeKeys.clear();
+            routeLabels.clear();
+            routeKeys.add(OcrRouter.ROUTE_AUTO);
+            routeLabels.add("自动按优先级调度（按「模型与渠道管理」顺序）");
+            for (OcrRouter.Route r : OcrRouter.getAllConfiguredRoutes(freshCfg)) {
+                routeKeys.add(r.routeKey);
+                routeLabels.add(r.displayLabel);
             }
+            adapter.notifyDataSetChanged();
+
+            int selIdx = 0;
+            for (int i = 0; i < routeKeys.size(); i++) {
+                if (routeKeys.get(i).equalsIgnoreCase(freshCfg.selectedRouteKey)) {
+                    selIdx = i;
+                    break;
+                }
+            }
+            spModel.setSelection(selIdx);
+
+            etMsKey.setText(freshCfg.getApiKeyForProvider(ModelStore.PROVIDER_MODELSCOPE));
+            etSfKey.setText(freshCfg.getApiKeyForProvider(ModelStore.PROVIDER_SILICONFLOW));
+            etZpKey.setText(freshCfg.getApiKeyForProvider(ModelStore.PROVIDER_ZHIPU));
+            ModelStore.ProviderConfig cuP = freshCfg.getProvider(ModelStore.PROVIDER_CUSTOM);
+            etCustomUrl.setText(cuP != null ? cuP.baseUrl : "");
+            etCustomKey.setText(cuP != null ? cuP.apiKey : "");
+            List<OcrRouter.Route> customRoutes = OcrRouter.getRoutesForProvider(freshCfg, ModelStore.PROVIDER_CUSTOM);
+            etCustomModel.setText(!customRoutes.isEmpty() ? customRoutes.get(0).modelId : sp.getString(OcrRouter.KEY_CUSTOM_MODEL, ""));
+        };
+
+        bindConfigUi.run();
+        refreshConfigDialogCallback = bindConfigUi;
+
+        btnManageModels.setOnClickListener(v -> {
+            applyKeysToStore.run();
+            int pos = spModel.getSelectedItemPosition();
+            String selKey = (pos >= 0 && pos < routeKeys.size()) ? routeKeys.get(pos) : OcrRouter.ROUTE_AUTO;
+            sp.edit().putString(OcrRouter.KEY_SELECTED_ROUTE, selKey).apply();
+            startActivityForResult(new Intent(this, ModelManagerActivity.class), REQ_MANAGE_MODELS);
         });
 
         final CheckBox cbAutoFallback = new CheckBox(this);
@@ -552,24 +596,12 @@ public class MainActivity extends Activity {
                 .setView(scrollView)
                 .setCancelable(false)
                 .setPositiveButton("保存配置", (d, w) -> {
+                    refreshConfigDialogCallback = null;
+                    applyKeysToStore.run();
                     int pos = spModel.getSelectedItemPosition();
                     String selKey = (pos >= 0 && pos < routeKeys.size()) ? routeKeys.get(pos) : OcrRouter.ROUTE_AUTO;
-                    String msKey = etMsKey.getText().toString().trim();
-                    String sfKey = etSfKey.getText().toString().trim();
-                    String zpKey = etZpKey.getText().toString().trim();
-                    String cUrl = etCustomUrl.getText().toString().trim();
-                    String cModel = etCustomModel.getText().toString().trim();
-                    String cKey = etCustomKey.getText().toString().trim();
-
                     sp.edit()
                             .putString(OcrRouter.KEY_SELECTED_ROUTE, selKey)
-                            .putString(OcrRouter.KEY_MODELSCOPE_KEY, msKey)
-                            .putString(OcrRouter.KEY_SILICONFLOW_KEY, sfKey)
-                            .putString(OcrRouter.KEY_ZHIPU_KEY, zpKey)
-                            .putString(OcrRouter.LEGACY_KEY_API_KEY, zpKey)
-                            .putString(OcrRouter.KEY_CUSTOM_URL, cUrl)
-                            .putString(OcrRouter.KEY_CUSTOM_MODEL, cModel)
-                            .putString(OcrRouter.KEY_CUSTOM_KEY, cKey)
                             .putBoolean(KEY_SHOW_VERIFY, cbVerify.isChecked())
                             .putBoolean(KEY_AUTO_FALLBACK, cbAutoFallback.isChecked())
                             .putBoolean(KEY_ENABLE_ALT_A, cbAltA.isChecked())
@@ -589,7 +621,10 @@ public class MainActivity extends Activity {
                         finish();
                     }
                 })
-                .setNegativeButton("关闭", (d, w) -> finish())
+                .setNegativeButton("关闭", (d, w) -> {
+                    refreshConfigDialogCallback = null;
+                    finish();
+                })
                 .show();
         showLastCrashIfAny(this);
     }
@@ -979,16 +1014,12 @@ public class MainActivity extends Activity {
         card.addView(header, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 1.5 可折叠的「换模型重识」栏（按 魔搭 -> 硅基 -> 智谱 优先级排列）
-        final HorizontalScrollView retryScroll = new HorizontalScrollView(ctx);
-        retryScroll.setHorizontalScrollBarEnabled(false);
-        retryScroll.setBackgroundColor(Color.parseColor("#F1F5F9"));
-        retryScroll.setVisibility(View.GONE);
-        LinearLayout retryRow = new LinearLayout(ctx);
-        retryRow.setOrientation(LinearLayout.HORIZONTAL);
-        retryRow.setPadding(dp(ctx, 8), dp(ctx, 6), dp(ctx, 8), dp(ctx, 6));
-        retryScroll.addView(retryRow);
-        card.addView(retryScroll, new LinearLayout.LayoutParams(
+        // 1.5 可折叠的「换模型重识」栏（按渠道分行：魔搭 / 硅基 / 智谱 分开显示）
+        final LinearLayout retryPanel = new LinearLayout(ctx);
+        retryPanel.setOrientation(LinearLayout.VERTICAL);
+        retryPanel.setBackgroundColor(Color.parseColor("#F1F5F9"));
+        retryPanel.setVisibility(View.GONE);
+        card.addView(retryPanel, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         final TextView tvRetryStatus = new TextView(ctx);
@@ -1012,83 +1043,129 @@ public class MainActivity extends Activity {
         card.addView(etResult, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        List<OcrRouter.Route> quickRoutes = new ArrayList<>(OcrRouter.getPresetRoutes());
-        if (cfg.isCustomReady()) {
-            quickRoutes.add(OcrRouter.buildCustomRoute(cfg));
+        List<LinearLayout> providerRowViews = new ArrayList<>();
+        for (final ModelStore.ProviderConfig prov : cfg.providers) {
+            List<OcrRouter.Route> pRoutes = OcrRouter.getRoutesForProvider(cfg, prov.id);
+            if (pRoutes.isEmpty()) continue;
+
+            LinearLayout oneRow = new LinearLayout(ctx);
+            oneRow.setOrientation(LinearLayout.HORIZONTAL);
+            oneRow.setGravity(Gravity.CENTER_VERTICAL);
+            oneRow.setPadding(dp(ctx, 8), dp(ctx, 4), dp(ctx, 8), dp(ctx, 4));
+
+            TextView tvProvBadge = new TextView(ctx);
+            tvProvBadge.setText(prov.name);
+            tvProvBadge.setTextColor(Color.WHITE);
+            tvProvBadge.setTextSize(11f);
+            tvProvBadge.setTypeface(null, Typeface.BOLD);
+            tvProvBadge.setGravity(Gravity.CENTER);
+            tvProvBadge.setPadding(dp(ctx, 6), dp(ctx, 4), dp(ctx, 6), dp(ctx, 4));
+            GradientDrawable pBadgeBg = new GradientDrawable();
+            String badgeColor = ModelStore.PROVIDER_MODELSCOPE.equals(prov.id) ? "#2563EB"
+                    : (ModelStore.PROVIDER_SILICONFLOW.equals(prov.id) ? "#0D9488"
+                    : (ModelStore.PROVIDER_ZHIPU.equals(prov.id) ? "#4F46E5" : "#475569"));
+            pBadgeBg.setColor(Color.parseColor(badgeColor));
+            pBadgeBg.setCornerRadius(dp(ctx, 6));
+            tvProvBadge.setBackground(pBadgeBg);
+            LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                    dp(ctx, 44), ViewGroup.LayoutParams.WRAP_CONTENT);
+            badgeLp.rightMargin = dp(ctx, 6);
+            oneRow.addView(tvProvBadge, badgeLp);
+
+            HorizontalScrollView rowScroll = new HorizontalScrollView(ctx);
+            rowScroll.setHorizontalScrollBarEnabled(false);
+            LinearLayout btnRow = new LinearLayout(ctx);
+            btnRow.setOrientation(LinearLayout.HORIZONTAL);
+            rowScroll.addView(btnRow);
+            oneRow.addView(rowScroll, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            boolean hasKey = cfg.isProviderReady(prov);
+            for (final OcrRouter.Route targetRoute : pRoutes) {
+                String bgHex = targetRoute.paid ? "#FEF3C7" : (hasKey ? "#FFFFFF" : "#E2E8F0");
+                String fgHex = targetRoute.paid ? "#92400E" : (hasKey ? "#1E293B" : "#94A3B8");
+                Button mBtn = createActionButton(ctx, targetRoute.shortLabel, bgHex, fgHex);
+                mBtn.setTextSize(11.5f);
+                mBtn.setMinWidth(0);
+                mBtn.setMinimumWidth(0);
+                mBtn.setPadding(dp(ctx, 9), 0, dp(ctx, 9), 0);
+                LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 28));
+                mlp.rightMargin = dp(ctx, 6);
+                mBtn.setOnClickListener(v -> {
+                    if (!cfg.isProviderReady(prov)) {
+                        Toast.makeText(ctx, "请先配置「" + targetRoute.providerName + "」API Key"
+                                + (ModelStore.PROVIDER_CUSTOM.equals(prov.id) ? " 与接口地址" : ""), Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (isRetrying[0]) return;
+                    isRetrying[0] = true;
+                    btnToggleRetry.setEnabled(false);
+                    btnToggleRetry.setText("⏳ 重识中");
+                    retryPanel.setVisibility(View.GONE);
+                    final String tag = OcrRouter.formatTitleTag(targetRoute);
+                    tvTitle.setText("⏳ 正在用 [" + tag + "] 重识...");
+                    tvRetryStatus.setBackgroundColor(Color.parseColor("#EFF6FF"));
+                    tvRetryStatus.setTextColor(Color.parseColor("#1D4ED8"));
+                    tvRetryStatus.setText("⏳ 正在请求 " + tag + " 重新识别...");
+                    tvRetryStatus.setVisibility(View.VISIBLE);
+                    new Thread(() -> {
+                        try {
+                            String raw = OcrRouter.callRoute(cachedImage, targetRoute, cfg, retryConnRef, () -> dismissed[0]);
+                            String cleaned = OcrRouter.cleanOcrResult(raw);
+                            if (cleaned.isEmpty()) throw new Exception("未提取到文字");
+                            mainHandler.post(() -> {
+                                if (dismissed[0]) return;
+                                currentTitleRef[0] = tag;
+                                etResult.setText(cleaned);
+                                tvTitle.setText("⠿ [" + tag + "]");
+                                btnToggleRetry.setEnabled(true);
+                                btnToggleRetry.setText("🔄 换模型");
+                                tvRetryStatus.setBackgroundColor(Color.parseColor("#ECFDF5"));
+                                tvRetryStatus.setTextColor(Color.parseColor("#047857"));
+                                tvRetryStatus.setText("✅ 已切换为 " + tag + " 重新识别并复制（点击关闭）");
+                                tvRetryStatus.setVisibility(View.VISIBLE);
+                                copyText(ctx, cleaned, "✅ 已用 " + targetRoute.shortLabel + " 重新识别！");
+                                isRetrying[0] = false;
+                            });
+                        } catch (Throwable e) {
+                            if (dismissed[0]) return;
+                            final String errMsg = (e.getMessage() != null && !e.getMessage().trim().isEmpty())
+                                    ? e.getMessage().trim()
+                                    : e.getClass().getSimpleName();
+                            mainHandler.post(() -> {
+                                if (dismissed[0]) return;
+                                tvTitle.setText("⠿ [" + currentTitleRef[0] + "]");
+                                btnToggleRetry.setEnabled(true);
+                                btnToggleRetry.setText("🔄 换模型");
+                                tvRetryStatus.setBackgroundColor(Color.parseColor("#FEF2F2"));
+                                tvRetryStatus.setTextColor(Color.parseColor("#B91C1C"));
+                                tvRetryStatus.setText("❌ " + targetRoute.shortLabel + " 重识失败: " + errMsg + "（点击关闭）");
+                                tvRetryStatus.setVisibility(View.VISIBLE);
+                                Toast.makeText(ctx, "❌ 重识失败: " + errMsg, Toast.LENGTH_LONG).show();
+                                isRetrying[0] = false;
+                            });
+                        }
+                    }).start();
+                });
+                btnRow.addView(mBtn, mlp);
+            }
+            providerRowViews.add(oneRow);
         }
 
-        for (final OcrRouter.Route targetRoute : quickRoutes) {
-            boolean hasKey = !cfg.getApiKeyForProvider(targetRoute.providerId).isEmpty();
-            String bgHex = targetRoute.paid ? "#FEF3C7" : (hasKey ? "#FFFFFF" : "#E2E8F0");
-            String fgHex = targetRoute.paid ? "#92400E" : (hasKey ? "#1E293B" : "#94A3B8");
-            Button mBtn = createActionButton(ctx, targetRoute.shortLabel, bgHex, fgHex);
-            mBtn.setTextSize(12);
-            mBtn.setMinWidth(0);
-            mBtn.setMinimumWidth(0);
-            mBtn.setPadding(dp(ctx, 10), 0, dp(ctx, 10), 0);
-            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 30));
-            mlp.rightMargin = dp(ctx, 6);
-            mBtn.setOnClickListener(v -> {
-                if (cfg.getApiKeyForProvider(targetRoute.providerId).isEmpty()) {
-                    Toast.makeText(ctx, "请先在主界面配置「" + targetRoute.providerName + "」API Key", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                if (isRetrying[0]) return;
-                isRetrying[0] = true;
-                btnToggleRetry.setEnabled(false);
-                btnToggleRetry.setText("⏳ 重识中");
-                retryScroll.setVisibility(View.GONE);
-                final String tag = OcrRouter.formatTitleTag(targetRoute);
-                tvTitle.setText("⏳ 正在用 [" + tag + "] 重识...");
-                tvRetryStatus.setBackgroundColor(Color.parseColor("#EFF6FF"));
-                tvRetryStatus.setTextColor(Color.parseColor("#1D4ED8"));
-                tvRetryStatus.setText("⏳ 正在请求 " + tag + " 重新识别...");
-                tvRetryStatus.setVisibility(View.VISIBLE);
-                new Thread(() -> {
-                    try {
-                        String raw = OcrRouter.callRoute(cachedImage, targetRoute, cfg, retryConnRef, () -> dismissed[0]);
-                        String cleaned = OcrRouter.cleanOcrResult(raw);
-                        if (cleaned.isEmpty()) throw new Exception("未提取到文字");
-                        mainHandler.post(() -> {
-                            if (dismissed[0]) return;
-                            currentTitleRef[0] = tag;
-                            etResult.setText(cleaned);
-                            tvTitle.setText("⠿ [" + tag + "]");
-                            btnToggleRetry.setEnabled(true);
-                            btnToggleRetry.setText("🔄 换模型");
-                            tvRetryStatus.setBackgroundColor(Color.parseColor("#ECFDF5"));
-                            tvRetryStatus.setTextColor(Color.parseColor("#047857"));
-                            tvRetryStatus.setText("✅ 已切换为 " + tag + " 重新识别并复制（点击关闭）");
-                            tvRetryStatus.setVisibility(View.VISIBLE);
-                            copyText(ctx, cleaned, "✅ 已用 " + targetRoute.shortLabel + " 重新识别！");
-                            isRetrying[0] = false;
-                        });
-                    } catch (Throwable e) {
-                        if (dismissed[0]) return;
-                        final String errMsg = (e.getMessage() != null && !e.getMessage().trim().isEmpty())
-                                ? e.getMessage().trim()
-                                : e.getClass().getSimpleName();
-                        mainHandler.post(() -> {
-                            if (dismissed[0]) return;
-                            tvTitle.setText("⠿ [" + currentTitleRef[0] + "]");
-                            btnToggleRetry.setEnabled(true);
-                            btnToggleRetry.setText("🔄 换模型");
-                            tvRetryStatus.setBackgroundColor(Color.parseColor("#FEF2F2"));
-                            tvRetryStatus.setTextColor(Color.parseColor("#B91C1C"));
-                            tvRetryStatus.setText("❌ " + targetRoute.shortLabel + " 重识失败: " + errMsg + "（点击关闭）");
-                            tvRetryStatus.setVisibility(View.VISIBLE);
-                            Toast.makeText(ctx, "❌ 重识失败: " + errMsg, Toast.LENGTH_LONG).show();
-                            isRetrying[0] = false;
-                        });
-                    }
-                }).start();
-            });
-            retryRow.addView(mBtn, mlp);
+        for (int i = 0; i < providerRowViews.size(); i++) {
+            retryPanel.addView(providerRowViews.get(i), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            if (i < providerRowViews.size() - 1) {
+                View divider = new View(ctx);
+                divider.setBackgroundColor(Color.parseColor("#E2E8F0"));
+                retryPanel.addView(divider, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, 1));
+            }
         }
 
         btnToggleRetry.setOnClickListener(v ->
-                retryScroll.setVisibility(retryScroll.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
+                retryPanel.setVisibility(retryPanel.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
 
         card.setOnTouchListener((v, event) -> {
             if (event.getAction() == MotionEvent.ACTION_OUTSIDE) {

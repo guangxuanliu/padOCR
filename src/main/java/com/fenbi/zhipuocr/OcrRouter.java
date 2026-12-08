@@ -21,16 +21,13 @@ import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class OcrRouter {
-    public static final String PROVIDER_MODELSCOPE = "modelscope";
-    public static final String PROVIDER_SILICONFLOW = "siliconflow";
-    public static final String PROVIDER_ZHIPU = "zhipu";
-    public static final String PROVIDER_CUSTOM = "custom";
+    public static final String PROVIDER_MODELSCOPE = ModelStore.PROVIDER_MODELSCOPE;
+    public static final String PROVIDER_SILICONFLOW = ModelStore.PROVIDER_SILICONFLOW;
+    public static final String PROVIDER_ZHIPU = ModelStore.PROVIDER_ZHIPU;
+    public static final String PROVIDER_CUSTOM = ModelStore.PROVIDER_CUSTOM;
 
     public static final String ROUTE_AUTO = "auto";
 
-    public static final String DEFAULT_MODELSCOPE_BASE = "https://api-inference.modelscope.cn/v1";
-    public static final String DEFAULT_SILICONFLOW_BASE = "https://api.siliconflow.cn/v1";
-    public static final String DEFAULT_ZHIPU_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
     public static final String DEFAULT_GLM_OCR_URL = "https://open.bigmodel.cn/api/paas/v4/layout_parsing";
 
     public static final String KEY_SELECTED_ROUTE = "selected_ocr_route";
@@ -59,53 +56,55 @@ public class OcrRouter {
         public final String modelId;
         public final String displayLabel;
         public final String shortLabel;
-        public final String defaultBaseUrl;
+        public final String baseUrl;
         public final boolean dedicatedOcr;
+        public final boolean disableThinking;
         public final boolean autoFallbackEligible;
         public final boolean paid;
 
-        Route(String providerId, String providerName, String modelId, String displayLabel,
-              String shortLabel, String defaultBaseUrl, boolean dedicatedOcr,
-              boolean autoFallbackEligible, boolean paid) {
-            this.routeKey = providerId + ":" + modelId;
-            this.providerId = providerId;
-            this.providerName = providerName;
-            this.modelId = modelId;
-            this.displayLabel = displayLabel;
-            this.shortLabel = shortLabel;
-            this.defaultBaseUrl = defaultBaseUrl;
-            this.dedicatedOcr = dedicatedOcr;
-            this.autoFallbackEligible = autoFallbackEligible;
-            this.paid = paid;
+        Route(ModelStore.ProviderConfig provider, ModelStore.ModelItem item) {
+            this.routeKey = item.routeKey();
+            this.providerId = provider.id;
+            this.providerName = provider.name;
+            this.modelId = item.modelId;
+            this.displayLabel = provider.name + " · " + item.modelId
+                    + ((item.note != null && !item.note.trim().isEmpty()) ? "（" + item.note.trim() + "）" : "");
+            this.shortLabel = item.shortLabel;
+            this.baseUrl = provider.baseUrl;
+            this.dedicatedOcr = item.dedicatedOcr;
+            this.disableThinking = item.disableThinking;
+            this.autoFallbackEligible = item.autoFallback;
+            this.paid = item.paid;
         }
     }
 
     public static class Config {
         public String selectedRouteKey;
-        public String modelscopeKey;
-        public String siliconflowKey;
-        public String zhipuKey;
-        public String customUrl;
-        public String customModel;
-        public String customKey;
+        public List<ModelStore.ProviderConfig> providers = new ArrayList<>();
+        public List<ModelStore.ModelItem> models = new ArrayList<>();
+
+        public ModelStore.ProviderConfig getProvider(String providerId) {
+            return ModelStore.findProvider(providers, providerId);
+        }
 
         public String getApiKeyForProvider(String providerId) {
-            if (PROVIDER_MODELSCOPE.equals(providerId)) return modelscopeKey;
-            if (PROVIDER_SILICONFLOW.equals(providerId)) return siliconflowKey;
-            if (PROVIDER_ZHIPU.equals(providerId)) return zhipuKey;
-            if (PROVIDER_CUSTOM.equals(providerId)) return customKey;
-            return "";
+            ModelStore.ProviderConfig p = getProvider(providerId);
+            return (p != null && p.apiKey != null) ? p.apiKey.trim() : "";
+        }
+
+        public boolean isProviderReady(ModelStore.ProviderConfig p) {
+            if (p == null || p.apiKey == null || p.apiKey.trim().isEmpty()) return false;
+            if (PROVIDER_CUSTOM.equals(p.id)) {
+                return p.baseUrl != null && !p.baseUrl.trim().isEmpty();
+            }
+            return true;
         }
 
         public boolean hasAnyConfiguredProvider() {
-            return !modelscopeKey.isEmpty()
-                    || !siliconflowKey.isEmpty()
-                    || !zhipuKey.isEmpty()
-                    || isCustomReady();
-        }
-
-        public boolean isCustomReady() {
-            return !customUrl.isEmpty() && !customKey.isEmpty() && !customModel.isEmpty();
+            for (ModelStore.ProviderConfig p : providers) {
+                if (isProviderReady(p)) return true;
+            }
+            return false;
         }
     }
 
@@ -124,138 +123,13 @@ public class OcrRouter {
         boolean isCancelled();
     }
 
-    private static final List<Route> PRESET_ROUTES = new ArrayList<>();
-
-    static {
-        // 1. 魔搭社区 (ModelScope) - 综合主力（每日2000次免费，单模型500次/天）
-        PRESET_ROUTES.add(new Route(
-                PROVIDER_MODELSCOPE, "魔搭",
-                "Qwen/Qwen4-35B-A3B",
-                "魔搭 · Qwen4-35B-A3B（主力首选·极速多模态）",
-                "魔搭Qwen4",
-                DEFAULT_MODELSCOPE_BASE, false, true, false));
-        PRESET_ROUTES.add(new Route(
-                PROVIDER_MODELSCOPE, "魔搭",
-                "Qwen/Qwen3.5-35B-A3B",
-                "魔搭 · Qwen3.5-35B-A3B（稳定主力·官方默认）",
-                "魔搭3.5-35B",
-                DEFAULT_MODELSCOPE_BASE, false, true, false));
-        PRESET_ROUTES.add(new Route(
-                PROVIDER_MODELSCOPE, "魔搭",
-                "Qwen/Qwen3.8-Flash-Next",
-                "魔搭 · Qwen3.8-Flash-Next（进阶·长题干/复杂排版）",
-                "魔搭3.8Flash",
-                DEFAULT_MODELSCOPE_BASE, false, true, false));
-        PRESET_ROUTES.add(new Route(
-                PROVIDER_MODELSCOPE, "魔搭",
-                "OpenGVLab/InternVL3_5-241B-A28B",
-                "魔搭 · InternVL3.5-241B（纯视觉·默认无思考）",
-                "魔搭InternVL",
-                DEFAULT_MODELSCOPE_BASE, false, true, false));
-        PRESET_ROUTES.add(new Route(
-                PROVIDER_MODELSCOPE, "魔搭",
-                "PaddlePaddle/ERNIE-4.5-VL-28B-A3B-PT",
-                "魔搭 · ERNIE-4.5-VL-28B（百度文心·错峰兜底）",
-                "魔搭文心VL",
-                DEFAULT_MODELSCOPE_BASE, false, true, false));
-        // 魔搭疑难重识大杯（不参与常规自动兜底，可在设置或「换模型」栏手动选用）
-        PRESET_ROUTES.add(new Route(
-                PROVIDER_MODELSCOPE, "魔搭",
-                "deepseek-ai/DeepSeek-V4.1-Flash",
-                "魔搭 · DeepSeek-V4.1-Flash（疑难重识·552B多模态）",
-                "魔搭DS4.1",
-                DEFAULT_MODELSCOPE_BASE, false, false, false));
-        PRESET_ROUTES.add(new Route(
-                PROVIDER_MODELSCOPE, "魔搭",
-                "Qwen/Qwen3.5-122B-A10B",
-                "魔搭 · Qwen3.5-122B-A10B（疑难重识·超大杯）",
-                "魔搭3.5-122B",
-                DEFAULT_MODELSCOPE_BASE, false, false, false));
-        PRESET_ROUTES.add(new Route(
-                PROVIDER_MODELSCOPE, "魔搭",
-                "moonshotai/Kimi-K3.1-Pro",
-                "魔搭 · Kimi-K3.1-Pro（疑难重识·3T图表文档）",
-                "魔搭Kimi3.1",
-                DEFAULT_MODELSCOPE_BASE, false, false, false));
-
-        // 2. 硅基流动 (SiliconFlow) - 表格/公式特化（严禁带 Pro/ 前缀）
-        PRESET_ROUTES.add(new Route(
-                PROVIDER_SILICONFLOW, "硅基",
-                "PaddlePaddle/PaddleOCR-VL-1.5",
-                "硅基 · PaddleOCR-VL-1.5（专用OCR·表格/公式天花板）",
-                "硅基Paddle",
-                DEFAULT_SILICONFLOW_BASE, true, true, false));
-        PRESET_ROUTES.add(new Route(
-                PROVIDER_SILICONFLOW, "硅基",
-                "deepseek-ai/DeepSeek-OCR",
-                "硅基 · DeepSeek-OCR（专用OCR备选）",
-                "硅基DS-OCR",
-                DEFAULT_SILICONFLOW_BASE, true, true, false));
-        PRESET_ROUTES.add(new Route(
-                PROVIDER_SILICONFLOW, "硅基",
-                "THUDM/GLM-4.1V-9B-Thinking",
-                "硅基 · GLM-4.1V-9B-Thinking（通用视觉免费）",
-                "硅基4.1V",
-                DEFAULT_SILICONFLOW_BASE, false, true, false));
-
-        // 3. 智谱开放平台 (BigModel) - 不限次数永久免费兜底
-        PRESET_ROUTES.add(new Route(
-                PROVIDER_ZHIPU, "智谱",
-                "glm-4.6v-flash",
-                "智谱 · glm-4.6v-flash（免费兜底·关思考更稳）",
-                "智谱4.6v",
-                DEFAULT_ZHIPU_URL, false, true, false));
-        PRESET_ROUTES.add(new Route(
-                PROVIDER_ZHIPU, "智谱",
-                "glm-4.1v-thinking-flash",
-                "智谱 · glm-4.1v-thinking-flash（免费备选）",
-                "智谱4.1v",
-                DEFAULT_ZHIPU_URL, false, true, false));
-        PRESET_ROUTES.add(new Route(
-                PROVIDER_ZHIPU, "智谱",
-                "glm-4v-flash",
-                "智谱 · glm-4v-flash（免费极速）",
-                "智谱4v",
-                DEFAULT_ZHIPU_URL, false, true, false));
-        PRESET_ROUTES.add(new Route(
-                PROVIDER_ZHIPU, "智谱",
-                "glm-ocr",
-                "智谱 · glm-ocr（专用OCR·付费按量不自动兜底）",
-                "智谱OCR(付)",
-                DEFAULT_ZHIPU_URL, true, false, true));
-    }
-
-    public static List<Route> getPresetRoutes() {
-        return PRESET_ROUTES;
-    }
-
     public static Config loadConfig(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
         Config cfg = new Config();
-        cfg.modelscopeKey = sp.getString(KEY_MODELSCOPE_KEY, "").trim();
-        cfg.siliconflowKey = sp.getString(KEY_SILICONFLOW_KEY, "").trim();
+        cfg.providers = ModelStore.loadProviders(ctx);
+        cfg.models = ModelStore.loadModels(ctx);
 
-        String legacyKey = sp.getString(LEGACY_KEY_API_KEY, "").trim();
-        cfg.zhipuKey = sp.getString(KEY_ZHIPU_KEY, "").trim();
-        if (cfg.zhipuKey.isEmpty() && !legacyKey.isEmpty()) {
-            cfg.zhipuKey = legacyKey;
-        }
-
-        cfg.customUrl = sp.getString(KEY_CUSTOM_URL, "").trim();
-        cfg.customModel = sp.getString(KEY_CUSTOM_MODEL, "").trim();
-        cfg.customKey = sp.getString(KEY_CUSTOM_KEY, "").trim();
-
-        // 兼容旧版：如果之前手动填入过非智谱第三方 OpenAI URL，自动迁移到自定义渠道
-        String legacyUrl = sp.getString(LEGACY_KEY_URL, "").trim();
         String legacyModel = sp.getString(LEGACY_KEY_MODEL, "").trim();
-        if (cfg.customUrl.isEmpty()
-                && !legacyUrl.isEmpty()
-                && !legacyUrl.contains("bigmodel.cn")) {
-            cfg.customUrl = legacyUrl;
-            cfg.customModel = legacyModel;
-            cfg.customKey = legacyKey;
-        }
-
         String savedRoute = sp.getString(KEY_SELECTED_ROUTE, "").trim();
         if (savedRoute.isEmpty()) {
             if ("glm-ocr".equalsIgnoreCase(legacyModel)) {
@@ -274,26 +148,37 @@ public class OcrRouter {
         return cfg;
     }
 
-    public static Route findRouteByKey(String routeKey, Config cfg) {
-        if (routeKey == null) return null;
-        for (Route r : PRESET_ROUTES) {
-            if (r.routeKey.equalsIgnoreCase(routeKey)) {
-                return r;
+    public static List<Route> getAllConfiguredRoutes(Config cfg) {
+        List<Route> list = new ArrayList<>();
+        if (cfg == null) return list;
+        for (ModelStore.ModelItem item : cfg.models) {
+            ModelStore.ProviderConfig p = cfg.getProvider(item.providerId);
+            if (p != null) {
+                list.add(new Route(p, item));
             }
         }
-        if (routeKey.startsWith(PROVIDER_CUSTOM + ":") && cfg != null && cfg.isCustomReady()) {
-            return buildCustomRoute(cfg);
-        }
-        return null;
+        return list;
     }
 
-    public static Route buildCustomRoute(Config cfg) {
-        String model = (cfg.customModel == null || cfg.customModel.isEmpty()) ? "custom-model" : cfg.customModel;
-        return new Route(
-                PROVIDER_CUSTOM, "自定义", model,
-                "自定义 OpenAI 兼容渠道 (" + model + ")",
-                "自定义",
-                cfg.customUrl, false, true, false);
+    public static List<Route> getRoutesForProvider(Config cfg, String providerId) {
+        List<Route> list = new ArrayList<>();
+        if (cfg == null || providerId == null) return list;
+        ModelStore.ProviderConfig p = cfg.getProvider(providerId);
+        if (p == null) return list;
+        for (ModelStore.ModelItem item : cfg.models) {
+            if (providerId.equalsIgnoreCase(item.providerId)) {
+                list.add(new Route(p, item));
+            }
+        }
+        return list;
+    }
+
+    public static Route findRouteByKey(String routeKey, Config cfg) {
+        if (routeKey == null || cfg == null) return null;
+        ModelStore.ModelItem item = ModelStore.findModelByRouteKey(cfg.models, routeKey);
+        if (item == null) return null;
+        ModelStore.ProviderConfig p = cfg.getProvider(item.providerId);
+        return p != null ? new Route(p, item) : null;
     }
 
     public static List<Route> buildCandidateRoutes(Config cfg, boolean autoFallback) {
@@ -302,7 +187,8 @@ public class OcrRouter {
 
         if (!ROUTE_AUTO.equals(sel)) {
             Route primary = findRouteByKey(sel, cfg);
-            if (primary == null || cfg.getApiKeyForProvider(primary.providerId).isEmpty()) {
+            ModelStore.ProviderConfig p = (primary != null) ? cfg.getProvider(primary.providerId) : null;
+            if (primary == null || !cfg.isProviderReady(p)) {
                 if (!autoFallback) {
                     return candidates;
                 }
@@ -314,18 +200,13 @@ public class OcrRouter {
             }
         }
 
-        for (Route r : PRESET_ROUTES) {
-            if (!r.autoFallbackEligible) continue;
-            if (cfg.getApiKeyForProvider(r.providerId).isEmpty()) continue;
+        for (ModelStore.ModelItem item : cfg.models) {
+            if (!item.autoFallback) continue;
+            ModelStore.ProviderConfig p = cfg.getProvider(item.providerId);
+            if (!cfg.isProviderReady(p)) continue;
+            Route r = new Route(p, item);
             if (!containsRoute(candidates, r)) {
                 candidates.add(r);
-            }
-        }
-
-        if (cfg.isCustomReady()) {
-            Route custom = buildCustomRoute(cfg);
-            if (!containsRoute(candidates, custom)) {
-                candidates.add(custom);
             }
         }
         return candidates;
@@ -358,15 +239,26 @@ public class OcrRouter {
         }
 
         if (PROVIDER_ZHIPU.equals(route.providerId) && "glm-ocr".equalsIgnoreCase(route.modelId)) {
-            return callGlmOcrApi(image, DEFAULT_GLM_OCR_URL, apiKey, activeConnRef, cancelCheck);
+            return callGlmOcrApi(image, resolveGlmOcrUrl(route.baseUrl), apiKey, activeConnRef, cancelCheck);
         }
 
-        String endpoint = normalizeChatCompletionsUrl(route.defaultBaseUrl);
+        String endpoint = normalizeChatCompletionsUrl(route.baseUrl);
         return callChatCompletionsApi(image, endpoint, route, apiKey, activeConnRef, cancelCheck);
     }
 
+    private static String resolveGlmOcrUrl(String baseUrl) {
+        if (baseUrl == null || baseUrl.trim().isEmpty()) return DEFAULT_GLM_OCR_URL;
+        String u = baseUrl.trim();
+        if (u.contains("layout_parsing")) return u;
+        if (u.endsWith("/chat/completions")) {
+            return u.substring(0, u.length() - "/chat/completions".length()) + "/layout_parsing";
+        }
+        while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
+        return u + "/layout_parsing";
+    }
+
     private static String normalizeChatCompletionsUrl(String rawUrl) {
-        if (rawUrl == null || rawUrl.trim().isEmpty()) return DEFAULT_ZHIPU_URL;
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return ModelStore.DEFAULT_ZHIPU_BASE;
         String u = rawUrl.trim();
         while (u.endsWith("/")) {
             u = u.substring(0, u.length() - 1);
@@ -468,7 +360,7 @@ public class OcrRouter {
         boolean addedEnableThinking = false;
         if (PROVIDER_ZHIPU.equals(route.providerId)) {
             payload.put("max_tokens", lowerModel.startsWith("glm-4v") ? 1024 : 4096);
-            if (lowerModel.startsWith("glm-4.6v")) {
+            if (route.disableThinking || lowerModel.startsWith("glm-4.6v")) {
                 payload.put("temperature", 0.01);
                 JSONObject thinkingObj = new JSONObject();
                 thinkingObj.put("type", "disabled");
@@ -479,7 +371,7 @@ public class OcrRouter {
         } else {
             payload.put("max_tokens", 4096);
             payload.put("temperature", 0.01);
-            if (PROVIDER_MODELSCOPE.equals(route.providerId) && shouldDisableThinkingOnModelScope(lowerModel)) {
+            if (route.disableThinking && PROVIDER_MODELSCOPE.equals(route.providerId)) {
                 payload.put("enable_thinking", false);
                 addedEnableThinking = true;
             }
@@ -517,13 +409,6 @@ public class OcrRouter {
             }
             throw ae;
         }
-    }
-
-    private static boolean shouldDisableThinkingOnModelScope(String lowerModel) {
-        return lowerModel.startsWith("qwen/qwen4")
-                || lowerModel.startsWith("qwen/qwen3.5")
-                || lowerModel.startsWith("qwen/qwen3.8")
-                || lowerModel.startsWith("paddlepaddle/ernie-4.5-vl");
     }
 
     private static String executeChatCompletionsRequest(

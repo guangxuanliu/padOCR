@@ -33,6 +33,11 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
             android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
+        <activity
+            android:name=".ModelManagerActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
         <service
             android:name=".ShortcutAccessibilityService"
             android:label="智谱行测提字快捷键"
