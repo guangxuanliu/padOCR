@@ -23,11 +23,15 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -41,12 +45,38 @@ import java.util.List;
 public class RedactActivity extends Activity {
     private static final int TOOL_RECT = 0;
     private static final int TOOL_BRUSH = 1;
-    private static final int TOOL_STAMP = 2;
-    private static final int TOOL_LOCAL_DECOLOR = 3;
+    private static final int TOOL_TEXT = 2;
+    private static final int TOOL_STAMP = 3;
+
+    // 涂鸦颜色（默认白色）
+    private static final int[] BRUSH_COLORS = {
+            Color.WHITE,
+            Color.parseColor("#111827"),
+            Color.parseColor("#EF4444"),
+            Color.parseColor("#2563EB"),
+            Color.parseColor("#16A34A"),
+            Color.parseColor("#FACC15")
+    };
+    private static final String[] BRUSH_SIZE_LABELS = {"细", "中", "粗", "特粗"};
+
+    // 文字颜色（默认红色，醒目易读）
+    private static final int[] TEXT_COLORS = {
+            Color.parseColor("#EF4444"),
+            Color.parseColor("#111827"),
+            Color.parseColor("#2563EB"),
+            Color.parseColor("#16A34A"),
+            Color.parseColor("#F59E0B"),
+            Color.WHITE
+    };
+    private static final String[] TEXT_SIZE_LABELS = {"小", "中", "大", "特大"};
 
     private RedactCanvasView canvasView;
-    private Button btnRect, btnBrush, btnStamp, btnLocalDecolor, btnDecolor;
-    private LinearLayout stampSubBar;
+    private Button btnRect, btnBrush, btnText, btnStamp;
+    private View brushSubBar, textSubBar, stampSubBar;
+    private final Button[] brushSizeBtns = new Button[BRUSH_SIZE_LABELS.length];
+    private final View[] brushColorBtns = new View[BRUSH_COLORS.length];
+    private final Button[] textSizeBtns = new Button[TEXT_SIZE_LABELS.length];
+    private final View[] textColorBtns = new View[TEXT_COLORS.length];
     private final Button[] stampLetterBtns = new Button[4];
     private final Button[] stampSizeBtns = new Button[3];
     private TextView tvHint;
@@ -106,12 +136,21 @@ public class RedactActivity extends Activity {
                 }
             }
             if (raw == null) return null;
-            int maxSide = 2400;
             int w = raw.getWidth();
             int h = raw.getHeight();
-            if (w > maxSide || h > maxSide) {
-                float ratio = Math.min((float) maxSide / w, (float) maxSide / h);
-                Bitmap scaled = Bitmap.createScaledBitmap(raw, Math.round(w * ratio), Math.round(h * ratio), true);
+            int maxW = 2400;
+            int maxH = 16000;
+            long maxPixels = 24_000_000L;
+            float ratio = 1f;
+            if (w > maxW) ratio = Math.min(ratio, (float) maxW / w);
+            if (h > maxH) ratio = Math.min(ratio, (float) maxH / h);
+            long pixels = (long) w * h;
+            if (pixels > maxPixels) {
+                ratio = Math.min(ratio, (float) Math.sqrt((double) maxPixels / pixels));
+            }
+            if (ratio < 0.999f) {
+                Bitmap scaled = Bitmap.createScaledBitmap(
+                        raw, Math.max(1, Math.round(w * ratio)), Math.max(1, Math.round(h * ratio)), true);
                 if (scaled != raw) raw.recycle();
                 return scaled;
             }
@@ -133,76 +172,42 @@ public class RedactActivity extends Activity {
         topBar.setPadding(dp(6), dp(8), dp(6), dp(8));
 
         btnRect = makeTopBtn("⬜遮框", "#3B82F6", "#FFFFFF");
-        btnBrush = makeTopBtn("🖌️涂笔", "#334155", "#E2E8F0");
+        btnBrush = makeTopBtn("🖌️涂鸦", "#334155", "#E2E8F0");
+        btnText = makeTopBtn("📝文字", "#334155", "#E2E8F0");
         btnStamp = makeTopBtn("🔤印章", "#334155", "#E2E8F0");
-        btnLocalDecolor = makeTopBtn("🌈局消", "#334155", "#E2E8F0");
-        btnDecolor = makeTopBtn("✨全消", "#334155", "#E2E8F0");
         Button btnUndo = makeTopBtn("↩撤销", "#334155", "#E2E8F0");
         Button btnReset = makeTopBtn("重置", "#334155", "#E2E8F0");
 
         addWeighted(topBar, btnRect, 1f, 4);
         addWeighted(topBar, btnBrush, 1f, 4);
+        addWeighted(topBar, btnText, 1f, 4);
         addWeighted(topBar, btnStamp, 1f, 4);
-        addWeighted(topBar, btnLocalDecolor, 1f, 4);
-        addWeighted(topBar, btnDecolor, 1f, 4);
         addWeighted(topBar, btnUndo, 0.9f, 4);
         addWeighted(topBar, btnReset, 0.72f, 0);
 
         root.addView(topBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        stampSubBar = new LinearLayout(this);
-        stampSubBar.setOrientation(LinearLayout.HORIZONTAL);
-        stampSubBar.setGravity(Gravity.CENTER_VERTICAL);
-        stampSubBar.setBackgroundColor(Color.parseColor("#172554"));
-        stampSubBar.setPadding(dp(10), dp(6), dp(10), dp(6));
+        // 1. 涂鸦子工具栏（粗细 + 颜色）
+        brushSubBar = buildBrushSubBar();
+        brushSubBar.setVisibility(View.GONE);
+        root.addView(brushSubBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 2. 文字子工具栏（大小 + 颜色）
+        textSubBar = buildTextSubBar();
+        textSubBar.setVisibility(View.GONE);
+        root.addView(textSubBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 3. 印章子工具栏（字母 + 大小）
+        stampSubBar = buildStampSubBar();
         stampSubBar.setVisibility(View.GONE);
-
-        TextView tvStampLabel = new TextView(this);
-        tvStampLabel.setText("盖章(自动递进): ");
-        tvStampLabel.setTextColor(Color.parseColor("#BFDBFE"));
-        tvStampLabel.setTextSize(12);
-        stampSubBar.addView(tvStampLabel);
-
-        final String[] letters = {"A", "B", "C", "D"};
-        for (int i = 0; i < 4; i++) {
-            final int idx = i;
-            Button lb = makeTopBtn(letters[i], i == 0 ? "#2563EB" : "#334155", "#FFFFFF");
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(30));
-            lp.rightMargin = dp(5);
-            lb.setOnClickListener(v -> {
-                canvasView.setStampIndex(idx);
-                refreshStampSubBar();
-            });
-            stampLetterBtns[i] = lb;
-            stampSubBar.addView(lb, lp);
-        }
-
-        TextView tvSizeLabel = new TextView(this);
-        tvSizeLabel.setText("  大小:");
-        tvSizeLabel.setTextColor(Color.parseColor("#BFDBFE"));
-        tvSizeLabel.setTextSize(12);
-        stampSubBar.addView(tvSizeLabel);
-
-        final String[] sizes = {"小", "中", "大"};
-        for (int i = 0; i < 3; i++) {
-            final int sIdx = i;
-            Button sb = makeTopBtn(sizes[i], i == 1 ? "#0EA5E9" : "#334155", "#FFFFFF");
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(30));
-            lp.leftMargin = dp(4);
-            sb.setOnClickListener(v -> {
-                canvasView.setStampSizeLevel(sIdx);
-                refreshStampSubBar();
-            });
-            stampSizeBtns[i] = sb;
-            stampSubBar.addView(sb, lp);
-        }
-
         root.addView(stampSubBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         tvHint = new TextView(this);
-        tvHint.setText("拖拽画框遮挡红绿圆圈（自动适配深浅底色），再点「🔤印章」补上中性 A/B/C/D");
+        tvHint.setText("拖拽画框遮挡红绿圆圈（自动适配深浅底色），或切换涂鸦、文字、印章");
         tvHint.setTextColor(Color.parseColor("#CBD5E1"));
         tvHint.setTextSize(12);
         tvHint.setGravity(Gravity.CENTER);
@@ -210,7 +215,28 @@ public class RedactActivity extends Activity {
         root.addView(tvHint, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        canvasView = new RedactCanvasView(this, bmp, () -> runOnUiThread(this::refreshStampSubBar));
+        canvasView = new RedactCanvasView(this, bmp,
+                () -> runOnUiThread(this::refreshStampSubBar),
+                new TextInteractionListener() {
+                    @Override
+                    public void onRequestNewText(float bmpX, float bmpY) {
+                        showTextInputDialog(null, bmpX, bmpY);
+                    }
+
+                    @Override
+                    public void onRequestEditText(MaskAction existing) {
+                        showTextInputDialog(existing, existing.textX, existing.textY);
+                    }
+
+                    @Override
+                    public void onSelectedTextChanged(MaskAction selected) {
+                        if (selected != null) {
+                            refreshTextSubBarFor(selected.textSizeLevel, selected.fillColor);
+                        } else {
+                            refreshTextSubBar();
+                        }
+                    }
+                });
         root.addView(canvasView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -245,33 +271,20 @@ public class RedactActivity extends Activity {
 
         setContentView(root);
 
+        refreshBrushSubBar();
+        refreshTextSubBar();
+        refreshStampSubBar();
+
         btnRect.setOnClickListener(v -> selectTool(TOOL_RECT));
         btnBrush.setOnClickListener(v -> selectTool(TOOL_BRUSH));
+        btnText.setOnClickListener(v -> selectTool(TOOL_TEXT));
         btnStamp.setOnClickListener(v -> selectTool(TOOL_STAMP));
-        btnLocalDecolor.setOnClickListener(v -> selectTool(TOOL_LOCAL_DECOLOR));
-
-        btnDecolor.setOnClickListener(v -> {
-            if (canvasView.isDecolorBuilding()) return;
-            boolean next = !canvasView.isDecolorEnabled();
-            if (next) {
-                btnDecolor.setEnabled(false);
-                btnDecolor.setText("⏳消彩");
-            }
-            canvasView.setDecolorEnabledAsync(next, enabled -> runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                btnDecolor.setEnabled(true);
-                setBtnStyle(btnDecolor, enabled ? "#059669" : "#334155", "#FFFFFF");
-                btnDecolor.setText(enabled ? "✨已全消" : "✨全消");
-            }));
-        });
 
         btnUndo.setOnClickListener(v -> canvasView.undo());
         btnReset.setOnClickListener(v -> {
             canvasView.resetAll();
-            btnDecolor.setEnabled(true);
-            setBtnStyle(btnDecolor, "#334155", "#E2E8F0");
-            btnDecolor.setText("✨全消");
             refreshStampSubBar();
+            refreshTextSubBar();
         });
 
         btnSaveCopy.setOnClickListener(v -> exportImage(false, false));
@@ -279,26 +292,256 @@ public class RedactActivity extends Activity {
         btnShare.setOnClickListener(v -> exportImage(true, false));
     }
 
+    private View buildBrushSubBar() {
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        hsv.setBackgroundColor(Color.parseColor("#172554"));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(10), dp(6), dp(10), dp(6));
+
+        TextView tvW = new TextView(this);
+        tvW.setText("粗细: ");
+        tvW.setTextColor(Color.parseColor("#BFDBFE"));
+        tvW.setTextSize(12);
+        row.addView(tvW);
+
+        for (int i = 0; i < BRUSH_SIZE_LABELS.length; i++) {
+            final int level = i;
+            Button b = makeTopBtn(BRUSH_SIZE_LABELS[i], "#334155", "#FFFFFF");
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(38), dp(28));
+            lp.rightMargin = dp(4);
+            b.setOnClickListener(v -> {
+                canvasView.setBrushSizeLevel(level);
+                refreshBrushSubBar();
+            });
+            brushSizeBtns[i] = b;
+            row.addView(b, lp);
+        }
+
+        TextView tvC = new TextView(this);
+        tvC.setText("  颜色: ");
+        tvC.setTextColor(Color.parseColor("#BFDBFE"));
+        tvC.setTextSize(12);
+        row.addView(tvC);
+
+        for (int i = 0; i < BRUSH_COLORS.length; i++) {
+            final int color = BRUSH_COLORS[i];
+            View swatch = new View(this);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(26), dp(26));
+            lp.rightMargin = dp(7);
+            swatch.setOnClickListener(v -> {
+                canvasView.setBrushColor(color);
+                refreshBrushSubBar();
+            });
+            brushColorBtns[i] = swatch;
+            row.addView(swatch, lp);
+        }
+
+        hsv.addView(row);
+        return hsv;
+    }
+
+    private View buildTextSubBar() {
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        hsv.setBackgroundColor(Color.parseColor("#172554"));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(10), dp(6), dp(10), dp(6));
+
+        TextView tvS = new TextView(this);
+        tvS.setText("字号: ");
+        tvS.setTextColor(Color.parseColor("#BFDBFE"));
+        tvS.setTextSize(12);
+        row.addView(tvS);
+
+        for (int i = 0; i < TEXT_SIZE_LABELS.length; i++) {
+            final int level = i;
+            Button b = makeTopBtn(TEXT_SIZE_LABELS[i], "#334155", "#FFFFFF");
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(38), dp(28));
+            lp.rightMargin = dp(4);
+            b.setOnClickListener(v -> {
+                canvasView.setTextSizeLevel(level);
+                refreshTextSubBar();
+            });
+            textSizeBtns[i] = b;
+            row.addView(b, lp);
+        }
+
+        TextView tvC = new TextView(this);
+        tvC.setText("  颜色: ");
+        tvC.setTextColor(Color.parseColor("#BFDBFE"));
+        tvC.setTextSize(12);
+        row.addView(tvC);
+
+        for (int i = 0; i < TEXT_COLORS.length; i++) {
+            final int color = TEXT_COLORS[i];
+            View swatch = new View(this);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(26), dp(26));
+            lp.rightMargin = dp(7);
+            swatch.setOnClickListener(v -> {
+                canvasView.setTextColor(color);
+                refreshTextSubBar();
+            });
+            textColorBtns[i] = swatch;
+            row.addView(swatch, lp);
+        }
+
+        hsv.addView(row);
+        return hsv;
+    }
+
+    private View buildStampSubBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(Color.parseColor("#172554"));
+        bar.setPadding(dp(10), dp(6), dp(10), dp(6));
+
+        TextView tvStampLabel = new TextView(this);
+        tvStampLabel.setText("盖章(自动递进): ");
+        tvStampLabel.setTextColor(Color.parseColor("#BFDBFE"));
+        tvStampLabel.setTextSize(12);
+        bar.addView(tvStampLabel);
+
+        final String[] letters = {"A", "B", "C", "D"};
+        for (int i = 0; i < 4; i++) {
+            final int idx = i;
+            Button lb = makeTopBtn(letters[i], i == 0 ? "#2563EB" : "#334155", "#FFFFFF");
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(30));
+            lp.rightMargin = dp(5);
+            lb.setOnClickListener(v -> {
+                canvasView.setStampIndex(idx);
+                refreshStampSubBar();
+            });
+            stampLetterBtns[i] = lb;
+            bar.addView(lb, lp);
+        }
+
+        TextView tvSizeLabel = new TextView(this);
+        tvSizeLabel.setText("  大小:");
+        tvSizeLabel.setTextColor(Color.parseColor("#BFDBFE"));
+        tvSizeLabel.setTextSize(12);
+        bar.addView(tvSizeLabel);
+
+        final String[] sizes = {"小", "中", "大"};
+        for (int i = 0; i < 3; i++) {
+            final int sIdx = i;
+            Button sb = makeTopBtn(sizes[i], i == 1 ? "#0EA5E9" : "#334155", "#FFFFFF");
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(30));
+            lp.leftMargin = dp(4);
+            sb.setOnClickListener(v -> {
+                canvasView.setStampSizeLevel(sIdx);
+                refreshStampSubBar();
+            });
+            stampSizeBtns[i] = sb;
+            bar.addView(sb, lp);
+        }
+        return bar;
+    }
+
+    private void showTextInputDialog(final MaskAction editingAction, final float bmpX, final float bmpY) {
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        input.setMinLines(2);
+        input.setMaxLines(6);
+        input.setGravity(Gravity.TOP | Gravity.START);
+        input.setHint("输入要添加到图片上的文字...");
+        input.setPadding(dp(14), dp(12), dp(14), dp(12));
+        if (editingAction != null && editingAction.textContent != null) {
+            input.setText(editingAction.textContent);
+            input.setSelection(editingAction.textContent.length());
+        }
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(editingAction == null ? "添加文字" : "编辑文字")
+                .setView(input)
+                .setPositiveButton("确定", (d, which) -> {
+                    String content = input.getText().toString().trim();
+                    if (editingAction == null) {
+                        if (!content.isEmpty()) {
+                            canvasView.addTextAction(bmpX, bmpY, content);
+                        }
+                    } else {
+                        if (content.isEmpty()) {
+                            canvasView.removeAction(editingAction);
+                        } else {
+                            canvasView.updateTextAction(editingAction, content);
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null);
+
+        if (editingAction != null) {
+            builder.setNeutralButton("删除", (d, which) -> canvasView.removeAction(editingAction));
+        }
+
+        AlertDialog dialog = builder.create();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        }
+        dialog.show();
+        input.requestFocus();
+    }
+
     private void selectTool(int tool) {
         canvasView.setTool(tool);
         setBtnStyle(btnRect, tool == TOOL_RECT ? "#3B82F6" : "#334155", tool == TOOL_RECT ? "#FFFFFF" : "#E2E8F0");
         setBtnStyle(btnBrush, tool == TOOL_BRUSH ? "#3B82F6" : "#334155", tool == TOOL_BRUSH ? "#FFFFFF" : "#E2E8F0");
+        setBtnStyle(btnText, tool == TOOL_TEXT ? "#3B82F6" : "#334155", tool == TOOL_TEXT ? "#FFFFFF" : "#E2E8F0");
         setBtnStyle(btnStamp, tool == TOOL_STAMP ? "#3B82F6" : "#334155", tool == TOOL_STAMP ? "#FFFFFF" : "#E2E8F0");
-        setBtnStyle(btnLocalDecolor, tool == TOOL_LOCAL_DECOLOR ? "#0D9488" : "#334155", tool == TOOL_LOCAL_DECOLOR ? "#FFFFFF" : "#E2E8F0");
+
+        brushSubBar.setVisibility(tool == TOOL_BRUSH ? View.VISIBLE : View.GONE);
+        textSubBar.setVisibility(tool == TOOL_TEXT ? View.VISIBLE : View.GONE);
         stampSubBar.setVisibility(tool == TOOL_STAMP ? View.VISIBLE : View.GONE);
+
         if (tool == TOOL_RECT) {
             tvHint.setText("当前：自适应遮框（拖拽画框盖住选项圈或答案区，自动匹配周边底色）");
         } else if (tool == TOOL_BRUSH) {
-            tvHint.setText("当前：自适应涂笔（手指自由涂抹盖住标记，自动匹配周边底色）");
-        } else if (tool == TOOL_LOCAL_DECOLOR) {
-            tvHint.setText("当前：局部消彩框（只抹除框内红绿彩色标记，不误伤题干彩色图表）");
+            refreshBrushSubBar();
+            tvHint.setText("当前：涂鸦画笔（默认白色最粗，可在上方切换粗细和颜色）");
+        } else if (tool == TOOL_TEXT) {
+            refreshTextSubBar();
+            tvHint.setText("当前：文本框（点击图片输入文字，拖动可移动位置，再次点击可编辑或调整字号/颜色）");
         } else {
             refreshStampSubBar();
             tvHint.setText("当前：中性印章（点一下直接盖上无颜色暗示的 A/B/C/D 圆章，自动递进）");
         }
     }
 
+    private void refreshBrushSubBar() {
+        if (canvasView == null) return;
+        int curSize = canvasView.getBrushSizeLevel();
+        for (int i = 0; i < brushSizeBtns.length; i++) {
+            setBtnStyle(brushSizeBtns[i], i == curSize ? "#0EA5E9" : "#334155", "#FFFFFF");
+        }
+        int curColor = canvasView.getBrushColor();
+        for (int i = 0; i < brushColorBtns.length; i++) {
+            setSwatchStyle(brushColorBtns[i], BRUSH_COLORS[i], BRUSH_COLORS[i] == curColor);
+        }
+    }
+
+    private void refreshTextSubBar() {
+        if (canvasView == null) return;
+        refreshTextSubBarFor(canvasView.getTextSizeLevel(), canvasView.getTextColor());
+    }
+
+    private void refreshTextSubBarFor(int sizeLevel, int color) {
+        for (int i = 0; i < textSizeBtns.length; i++) {
+            setBtnStyle(textSizeBtns[i], i == sizeLevel ? "#0EA5E9" : "#334155", "#FFFFFF");
+        }
+        for (int i = 0; i < textColorBtns.length; i++) {
+            setSwatchStyle(textColorBtns[i], TEXT_COLORS[i], TEXT_COLORS[i] == color);
+        }
+    }
+
     private void refreshStampSubBar() {
+        if (canvasView == null) return;
         int curIdx = canvasView.getStampIndex();
         for (int i = 0; i < 4; i++) {
             setBtnStyle(stampLetterBtns[i], i == curIdx ? "#2563EB" : "#334155", "#FFFFFF");
@@ -307,6 +550,18 @@ public class RedactActivity extends Activity {
         for (int i = 0; i < 3; i++) {
             setBtnStyle(stampSizeBtns[i], i == curSize ? "#0EA5E9" : "#334155", "#FFFFFF");
         }
+    }
+
+    private void setSwatchStyle(View swatch, int fillColor, boolean selected) {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.OVAL);
+        d.setColor(fillColor);
+        if (selected) {
+            d.setStroke(dp(3), Color.parseColor("#38BDF8"));
+        } else {
+            d.setStroke(dp(1), Color.parseColor("#64748B"));
+        }
+        swatch.setBackground(d);
     }
 
     private Button makeTopBtn(String text, String bgHex, String textHex) {
@@ -440,15 +695,17 @@ public class RedactActivity extends Activity {
         return MainActivity.dp(this, v);
     }
 
-    private interface DecolorCallback {
-        void onResult(boolean enabled);
+    private interface TextInteractionListener {
+        void onRequestNewText(float bmpX, float bmpY);
+        void onRequestEditText(MaskAction existing);
+        void onSelectedTextChanged(MaskAction selected);
     }
 
     private static class MaskAction {
         static final int TYPE_RECT = 0;
         static final int TYPE_BRUSH = 1;
         static final int TYPE_STAMP = 2;
-        static final int TYPE_LOCAL_DECOLOR = 3;
+        static final int TYPE_TEXT = 3;
 
         final int type;
         final RectF rect;
@@ -456,8 +713,12 @@ public class RedactActivity extends Activity {
         final float strokeWidth;
         final float cx, cy, radius;
         final String label;
-        final int fillColor;
-        final Bitmap patch;
+
+        int fillColor;
+        float textX, textY;
+        float textSizePx;
+        int textSizeLevel;
+        String textContent;
 
         MaskAction(RectF rect, int fillColor) {
             this.type = TYPE_RECT;
@@ -466,7 +727,6 @@ public class RedactActivity extends Activity {
             this.strokeWidth = 0f;
             this.cx = 0; this.cy = 0; this.radius = 0; this.label = null;
             this.fillColor = fillColor;
-            this.patch = null;
         }
 
         MaskAction(Path path, float strokeWidth, int fillColor) {
@@ -476,7 +736,6 @@ public class RedactActivity extends Activity {
             this.strokeWidth = strokeWidth;
             this.cx = 0; this.cy = 0; this.radius = 0; this.label = null;
             this.fillColor = fillColor;
-            this.patch = null;
         }
 
         MaskAction(float cx, float cy, float radius, String label, int fillColor) {
@@ -486,23 +745,25 @@ public class RedactActivity extends Activity {
             this.strokeWidth = 0f;
             this.cx = cx; this.cy = cy; this.radius = radius; this.label = label;
             this.fillColor = fillColor;
-            this.patch = null;
         }
 
-        MaskAction(RectF rect, Bitmap patch) {
-            this.type = TYPE_LOCAL_DECOLOR;
-            this.rect = rect;
+        static MaskAction createText(float x, float y, String text, float textSizePx, int sizeLevel, int color) {
+            MaskAction a = new MaskAction(TYPE_TEXT);
+            a.textX = x;
+            a.textY = y;
+            a.textContent = text;
+            a.textSizePx = textSizePx;
+            a.textSizeLevel = sizeLevel;
+            a.fillColor = color;
+            return a;
+        }
+
+        private MaskAction(int type) {
+            this.type = type;
+            this.rect = null;
             this.path = null;
             this.strokeWidth = 0f;
             this.cx = 0; this.cy = 0; this.radius = 0; this.label = null;
-            this.fillColor = Color.WHITE;
-            this.patch = patch;
-        }
-
-        void recyclePatch() {
-            if (patch != null && !patch.isRecycled()) {
-                patch.recycle();
-            }
         }
     }
 
@@ -514,14 +775,26 @@ public class RedactActivity extends Activity {
         private int activeReaders = 0;
 
         private Bitmap originalBmp;
-        private Bitmap decoloredBmp;
-        private boolean decolorEnabled = false;
-        private volatile boolean decolorBuilding = false;
-
         private final Runnable onStampAdvanced;
+        private final TextInteractionListener textListener;
+
         private int currentTool = TOOL_RECT;
         private int stampIndex = 0;
         private int stampSizeLevel = 1;
+
+        // 涂鸦默认：白色 + 最粗（index 3）
+        private int brushColor = Color.WHITE;
+        private int brushSizeLevel = 3;
+
+        // 文字默认：红色 + 中号（index 1）
+        private int textColor = TEXT_COLORS[0];
+        private int textSizeLevel = 1;
+        private MaskAction selectedTextAction = null;
+        private MaskAction draggingTextAction = null;
+        private boolean textTouchMoved = false;
+        private boolean textWasAlreadySelected = false;
+        private float textDragOffsetX = 0f;
+        private float textDragOffsetY = 0f;
 
         private final List<MaskAction> masks = new ArrayList<>();
         private final RectF imageRect = new RectF();
@@ -533,18 +806,21 @@ public class RedactActivity extends Activity {
         private final Paint previewBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint stampBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint stampTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint userTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint textSelBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         private float downBmpX, downBmpY;
+        private float downViewX, downViewY;
         private RectF activeRect;
         private Path activePath;
         private int activeBrushColor = Color.WHITE;
-        private final float brushWidthBmp;
+        private float activeBrushWidth = 36f;
 
-        RedactCanvasView(Context context, Bitmap bitmap, Runnable onStampAdvanced) {
+        RedactCanvasView(Context context, Bitmap bitmap, Runnable onStampAdvanced, TextInteractionListener textListener) {
             super(context);
             this.originalBmp = bitmap;
             this.onStampAdvanced = onStampAdvanced;
-            this.brushWidthBmp = Math.max(24f, Math.max(bitmap.getWidth(), bitmap.getHeight()) * 0.032f);
+            this.textListener = textListener;
 
             fillPaint.setColor(Color.WHITE);
             fillPaint.setStyle(Paint.Style.FILL);
@@ -566,82 +842,86 @@ public class RedactActivity extends Activity {
 
             stampTextPaint.setTextAlign(Paint.Align.CENTER);
             stampTextPaint.setTypeface(Typeface.DEFAULT_BOLD);
+
+            userTextPaint.setTextAlign(Paint.Align.LEFT);
+            userTextPaint.setTypeface(Typeface.DEFAULT_BOLD);
+
+            textSelBorderPaint.setColor(Color.parseColor("#38BDF8"));
+            textSelBorderPaint.setStyle(Paint.Style.STROKE);
+            textSelBorderPaint.setPathEffect(new DashPathEffect(new float[]{10f, 6f}, 0f));
         }
 
-        void setTool(int tool) { this.currentTool = tool; }
+        void setTool(int tool) {
+            this.currentTool = tool;
+            if (tool != TOOL_TEXT && selectedTextAction != null) {
+                selectedTextAction = null;
+                invalidate();
+            }
+        }
+
+        int getBrushSizeLevel() { return brushSizeLevel; }
+        void setBrushSizeLevel(int level) { this.brushSizeLevel = Math.max(0, Math.min(3, level)); }
+
+        int getBrushColor() { return brushColor; }
+        void setBrushColor(int color) { this.brushColor = color; }
+
+        int getTextSizeLevel() { return textSizeLevel; }
+        void setTextSizeLevel(int level) {
+            this.textSizeLevel = Math.max(0, Math.min(3, level));
+            if (selectedTextAction != null) {
+                selectedTextAction.textSizeLevel = this.textSizeLevel;
+                selectedTextAction.textSizePx = computeTextSizePx(this.textSizeLevel);
+                invalidate();
+            }
+        }
+
+        int getTextColor() { return textColor; }
+        void setTextColor(int color) {
+            this.textColor = color;
+            if (selectedTextAction != null) {
+                selectedTextAction.fillColor = color;
+                invalidate();
+            }
+        }
 
         int getStampIndex() { return stampIndex; }
-
         void setStampIndex(int idx) { this.stampIndex = idx % 4; }
 
         int getStampSizeLevel() { return stampSizeLevel; }
-
         void setStampSizeLevel(int level) { this.stampSizeLevel = level; }
 
-        boolean isDecolorEnabled() { return decolorEnabled; }
-
-        boolean isDecolorBuilding() { return decolorBuilding; }
-
-        void setDecolorEnabledAsync(final boolean enabled, final DecolorCallback callback) {
-            if (!enabled) {
-                this.decolorEnabled = false;
-                invalidate();
-                if (callback != null) callback.onResult(false);
-                return;
+        void addTextAction(float bmpX, float bmpY, String content) {
+            if (originalBmp == null || originalBmp.isRecycled()) return;
+            float sizePx = computeTextSizePx(textSizeLevel);
+            MaskAction action = MaskAction.createText(bmpX, bmpY, content, sizePx, textSizeLevel, textColor);
+            // 确保初始文本框不超出右边界过多
+            RectF bounds = computeTextBounds(action);
+            if (bounds.right > originalBmp.getWidth() - 8f) {
+                action.textX = Math.max(8f, originalBmp.getWidth() - bounds.width() - 8f);
             }
-            if (decoloredBmp != null && !decoloredBmp.isRecycled()) {
-                this.decolorEnabled = true;
-                invalidate();
-                if (callback != null) callback.onResult(true);
-                return;
+            if (bounds.bottom > originalBmp.getHeight() - 8f) {
+                action.textY = Math.max(8f, originalBmp.getHeight() - bounds.height() - 8f);
             }
-            if (decolorBuilding) return;
-            decolorBuilding = true;
+            masks.add(action);
+            selectedTextAction = action;
+            if (textListener != null) textListener.onSelectedTextChanged(selectedTextAction);
+            invalidate();
+        }
 
-            new Thread(() -> {
-                Bitmap built = null;
-                synchronized (bmpLock) {
-                    if (released || originalBmp == null || originalBmp.isRecycled()) {
-                        decolorBuilding = false;
-                        if (callback != null) callback.onResult(false);
-                        return;
-                    }
-                    activeReaders++;
-                }
-                try {
-                    built = buildDecoloredBitmap(originalBmp);
-                } catch (Throwable ignored) {
-                    built = null;
-                } finally {
-                    synchronized (bmpLock) {
-                        activeReaders--;
-                        if (released) {
-                            if (built != null && !built.isRecycled()) built.recycle();
-                            built = null;
-                            if (activeReaders == 0) recycleBitmapsLocked();
-                        }
-                    }
-                    decolorBuilding = false;
-                }
+        void updateTextAction(MaskAction action, String newContent) {
+            if (action == null) return;
+            action.textContent = newContent;
+            invalidate();
+        }
 
-                final Bitmap finalBuilt = built;
-                post(() -> {
-                    synchronized (bmpLock) {
-                        if (released || finalBuilt == null) {
-                            if (finalBuilt != null && !finalBuilt.isRecycled()) finalBuilt.recycle();
-                            if (callback != null) callback.onResult(false);
-                            return;
-                        }
-                        if (decoloredBmp != null && !decoloredBmp.isRecycled()) {
-                            decoloredBmp.recycle();
-                        }
-                        decoloredBmp = finalBuilt;
-                        decolorEnabled = true;
-                    }
-                    invalidate();
-                    if (callback != null) callback.onResult(true);
-                });
-            }).start();
+        void removeAction(MaskAction action) {
+            if (action == null) return;
+            masks.remove(action);
+            if (selectedTextAction == action) {
+                selectedTextAction = null;
+                if (textListener != null) textListener.onSelectedTextChanged(null);
+            }
+            invalidate();
         }
 
         void undo() {
@@ -651,18 +931,18 @@ public class RedactActivity extends Activity {
                     stampIndex = (stampIndex + 3) % 4;
                     if (onStampAdvanced != null) onStampAdvanced.run();
                 }
-                removed.recyclePatch();
+                if (removed == selectedTextAction) {
+                    selectedTextAction = null;
+                    if (textListener != null) textListener.onSelectedTextChanged(null);
+                }
                 invalidate();
             }
         }
 
         void resetAll() {
-            for (MaskAction m : masks) {
-                m.recyclePatch();
-            }
             masks.clear();
-            decolorEnabled = false;
             stampIndex = 0;
+            selectedTextAction = null;
             invalidate();
         }
 
@@ -676,24 +956,67 @@ public class RedactActivity extends Activity {
         }
 
         private void recycleBitmapsLocked() {
-            for (MaskAction m : masks) {
-                m.recyclePatch();
-            }
             masks.clear();
-            if (decoloredBmp != null && !decoloredBmp.isRecycled()) {
-                decoloredBmp.recycle();
-            }
-            decoloredBmp = null;
             if (originalBmp != null && !originalBmp.isRecycled()) {
                 originalBmp.recycle();
             }
             originalBmp = null;
         }
 
+        private float computeBrushWidthBmp() {
+            if (originalBmp == null || originalBmp.isRecycled()) return 32f;
+            float baseDim = Math.min(originalBmp.getWidth(), originalBmp.getHeight());
+            float[] factors = {0.008f, 0.016f, 0.028f, 0.046f};
+            float[] mins = {6f, 12f, 22f, 36f};
+            int idx = Math.max(0, Math.min(factors.length - 1, brushSizeLevel));
+            return Math.max(mins[idx], baseDim * factors[idx]);
+        }
+
+        private float computeTextSizePx(int level) {
+            if (originalBmp == null || originalBmp.isRecycled()) return 36f;
+            float baseDim = Math.min(originalBmp.getWidth(), originalBmp.getHeight());
+            float[] factors = {0.028f, 0.042f, 0.060f, 0.084f};
+            float[] mins = {22f, 32f, 46f, 64f};
+            int idx = Math.max(0, Math.min(factors.length - 1, level));
+            return Math.max(mins[idx], baseDim * factors[idx]);
+        }
+
         private float computeStampRadius() {
             float minDim = Math.min(originalBmp.getWidth(), originalBmp.getHeight());
             float factor = (stampSizeLevel == 0) ? 0.028f : (stampSizeLevel == 2 ? 0.056f : 0.041f);
             return Math.max(18f, minDim * factor);
+        }
+
+        private RectF computeTextBounds(MaskAction m) {
+            userTextPaint.setTextSize(m.textSizePx);
+            String[] lines = (m.textContent == null ? "" : m.textContent).split("\n", -1);
+            Paint.FontMetrics fm = userTextPaint.getFontMetrics();
+            float lineH = (fm.descent - fm.ascent) * 1.18f;
+            float maxW = 0f;
+            for (String line : lines) {
+                maxW = Math.max(maxW, userTextPaint.measureText(line));
+            }
+            float pad = Math.max(8f, m.textSizePx * 0.22f);
+            float totalH = Math.max(lineH, lines.length * lineH);
+            return new RectF(
+                    m.textX - pad,
+                    m.textY - pad,
+                    m.textX + Math.max(m.textSizePx, maxW) + pad,
+                    m.textY + totalH + pad * 0.5f);
+        }
+
+        private MaskAction hitTestText(float bmpX, float bmpY) {
+            float extra = 14f / Math.max(0.2f, scale);
+            for (int i = masks.size() - 1; i >= 0; i--) {
+                MaskAction m = masks.get(i);
+                if (m.type != MaskAction.TYPE_TEXT) continue;
+                RectF r = computeTextBounds(m);
+                r.inset(-extra, -extra);
+                if (r.contains(bmpX, bmpY)) {
+                    return m;
+                }
+            }
+            return null;
         }
 
         private static int pickMedianLuminanceColor(int[] samples, int count, int fallback) {
@@ -711,37 +1034,8 @@ public class RedactActivity extends Activity {
             return (int) (packed[count / 2] & 0xFFFFFFFFL);
         }
 
-        private static int samplePageBackgroundColor(Bitmap src) {
-            int w = src.getWidth();
-            int h = src.getHeight();
-            int[] samples = new int[49];
-            int count = 0;
-            for (int gy = 0; gy < 7; gy++) {
-                int py = Math.min(h - 1, Math.max(0, (int) ((gy + 0.5f) * h / 7f)));
-                for (int gx = 0; gx < 7; gx++) {
-                    int px = Math.min(w - 1, Math.max(0, (int) ((gx + 0.5f) * w / 7f)));
-                    int p = src.getPixel(px, py);
-                    int r = (p >> 16) & 0xFF;
-                    int g = (p >> 8) & 0xFF;
-                    int b = p & 0xFF;
-                    int max = Math.max(r, Math.max(g, b));
-                    int min = Math.min(r, Math.min(g, b));
-                    if (max - min <= 38) {
-                        samples[count++] = Color.rgb(r, g, b);
-                    }
-                }
-            }
-            return pickMedianLuminanceColor(samples, count, Color.WHITE);
-        }
-
-        private Bitmap getSamplingSource() {
-            return (decolorEnabled && decoloredBmp != null && !decoloredBmp.isRecycled())
-                    ? decoloredBmp
-                    : originalBmp;
-        }
-
         private int sampleAdaptiveRectBg(RectF rect) {
-            Bitmap src = getSamplingSource();
+            Bitmap src = originalBmp;
             if (src == null || src.isRecycled()) return Color.WHITE;
             int w = src.getWidth();
             int h = src.getHeight();
@@ -770,7 +1064,7 @@ public class RedactActivity extends Activity {
         }
 
         private int sampleAdaptiveRingBg(float cx, float cy, float ringRadius) {
-            Bitmap src = getSamplingSource();
+            Bitmap src = originalBmp;
             if (src == null || src.isRecycled()) return Color.WHITE;
             int w = src.getWidth();
             int h = src.getHeight();
@@ -785,95 +1079,7 @@ public class RedactActivity extends Activity {
             return pickMedianLuminanceColor(samples, count, Color.WHITE);
         }
 
-        private Bitmap buildDecoloredBitmap(Bitmap src) {
-            int w = src.getWidth();
-            int h = src.getHeight();
-            int replaceColor = samplePageBackgroundColor(src);
-            int[] pixels = new int[w * h];
-            src.getPixels(pixels, 0, w, 0, 0, w, h);
-            for (int i = 0; i < pixels.length; i++) {
-                int p = pixels[i];
-                int r = (p >> 16) & 0xFF;
-                int g = (p >> 8) & 0xFF;
-                int b = p & 0xFF;
-                int max = Math.max(r, Math.max(g, b));
-                int min = Math.min(r, Math.min(g, b));
-                if (max - min > 38) {
-                    pixels[i] = replaceColor;
-                }
-            }
-            Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-            out.setPixels(pixels, 0, w, 0, 0, w, h);
-            return out;
-        }
-
-        private void applyLocalDecolorAsync(final RectF rawRect) {
-            if (originalBmp == null || originalBmp.isRecycled()) return;
-            final int bw = originalBmp.getWidth();
-            final int bh = originalBmp.getHeight();
-            final int left = Math.max(0, Math.min(bw - 1, Math.round(rawRect.left)));
-            final int top = Math.max(0, Math.min(bh - 1, Math.round(rawRect.top)));
-            final int right = Math.max(left + 1, Math.min(bw, Math.round(rawRect.right)));
-            final int bottom = Math.max(top + 1, Math.min(bh, Math.round(rawRect.bottom)));
-            final int rw = right - left;
-            final int rh = bottom - top;
-            final RectF clampedRect = new RectF(left, top, right, bottom);
-
-            new Thread(() -> {
-                Bitmap patch = null;
-                synchronized (bmpLock) {
-                    if (released || originalBmp == null || originalBmp.isRecycled()) return;
-                    activeReaders++;
-                }
-                try {
-                    Bitmap src = getSamplingSource();
-                    if (src == null || src.isRecycled()) return;
-                    int bgColor = sampleAdaptiveRectBg(clampedRect);
-                    int[] pixels = new int[rw * rh];
-                    src.getPixels(pixels, 0, rw, left, top, rw, rh);
-                    for (int i = 0; i < pixels.length; i++) {
-                        int p = pixels[i];
-                        int r = (p >> 16) & 0xFF;
-                        int g = (p >> 8) & 0xFF;
-                        int b = p & 0xFF;
-                        int max = Math.max(r, Math.max(g, b));
-                        int min = Math.min(r, Math.min(g, b));
-                        if (max - min > 38) {
-                            pixels[i] = bgColor;
-                        }
-                    }
-                    patch = Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888);
-                    patch.setPixels(pixels, 0, rw, 0, 0, rw, rh);
-                } catch (Throwable ignored) {
-                    if (patch != null && !patch.isRecycled()) patch.recycle();
-                    patch = null;
-                } finally {
-                    synchronized (bmpLock) {
-                        activeReaders--;
-                        if (released) {
-                            if (patch != null && !patch.isRecycled()) patch.recycle();
-                            patch = null;
-                            if (activeReaders == 0) recycleBitmapsLocked();
-                        }
-                    }
-                }
-
-                final Bitmap finalPatch = patch;
-                if (finalPatch == null) return;
-                post(() -> {
-                    synchronized (bmpLock) {
-                        if (released) {
-                            if (!finalPatch.isRecycled()) finalPatch.recycle();
-                            return;
-                        }
-                        masks.add(new MaskAction(clampedRect, finalPatch));
-                    }
-                    invalidate();
-                });
-            }).start();
-        }
-
-        private void drawMaskAction(Canvas c, MaskAction m) {
+        private void drawMaskAction(Canvas c, MaskAction m, boolean drawSelectionBox) {
             if (m.type == MaskAction.TYPE_RECT) {
                 fillPaint.setColor(m.fillColor);
                 c.drawRect(m.rect, fillPaint);
@@ -881,9 +1087,21 @@ public class RedactActivity extends Activity {
                 brushPaint.setColor(m.fillColor);
                 brushPaint.setStrokeWidth(m.strokeWidth);
                 c.drawPath(m.path, brushPaint);
-            } else if (m.type == MaskAction.TYPE_LOCAL_DECOLOR) {
-                if (m.patch != null && !m.patch.isRecycled()) {
-                    c.drawBitmap(m.patch, null, m.rect, null);
+            } else if (m.type == MaskAction.TYPE_TEXT) {
+                userTextPaint.setColor(m.fillColor);
+                userTextPaint.setTextSize(m.textSizePx);
+                String[] lines = (m.textContent == null ? "" : m.textContent).split("\n", -1);
+                Paint.FontMetrics fm = userTextPaint.getFontMetrics();
+                float lineH = (fm.descent - fm.ascent) * 1.18f;
+                float baseline = m.textY - fm.ascent;
+                for (String line : lines) {
+                    c.drawText(line, m.textX, baseline, userTextPaint);
+                    baseline += lineH;
+                }
+                if (drawSelectionBox && m == selectedTextAction) {
+                    RectF bounds = computeTextBounds(m);
+                    textSelBorderPaint.setStrokeWidth(Math.max(2f, 2.5f / Math.max(0.2f, scale)));
+                    c.drawRoundRect(bounds, 6f, 6f, textSelBorderPaint);
                 }
             } else if (m.type == MaskAction.TYPE_STAMP) {
                 fillPaint.setColor(m.fillColor);
@@ -911,14 +1129,12 @@ public class RedactActivity extends Activity {
                 snapshotMasks = new ArrayList<>(masks);
             }
             try {
-                Bitmap base = (decolorEnabled && decoloredBmp != null && !decoloredBmp.isRecycled())
-                        ? decoloredBmp
-                        : originalBmp;
+                Bitmap base = originalBmp;
                 if (base == null || base.isRecycled()) return null;
                 Bitmap out = base.copy(Bitmap.Config.ARGB_8888, true);
                 Canvas c = new Canvas(out);
                 for (MaskAction m : snapshotMasks) {
-                    drawMaskAction(c, m);
+                    drawMaskAction(c, m, false);
                 }
                 return out;
             } finally {
@@ -969,34 +1185,26 @@ public class RedactActivity extends Activity {
             super.onDraw(canvas);
             if (released || originalBmp == null || originalBmp.isRecycled()) return;
             if (imageRect.isEmpty()) computeImageRect(getWidth(), getHeight());
-            Bitmap base = (decolorEnabled && decoloredBmp != null && !decoloredBmp.isRecycled())
-                    ? decoloredBmp
-                    : originalBmp;
-            canvas.drawBitmap(base, null, imageRect, null);
+            canvas.drawBitmap(originalBmp, null, imageRect, null);
 
             canvas.save();
             canvas.translate(imageRect.left, imageRect.top);
             canvas.scale(scale, scale);
 
             for (MaskAction m : masks) {
-                drawMaskAction(canvas, m);
+                drawMaskAction(canvas, m, true);
             }
 
             if (activeRect != null) {
-                if (currentTool == TOOL_LOCAL_DECOLOR) {
-                    previewFillPaint.setColor(Color.parseColor("#3310B981"));
-                    previewBorderPaint.setColor(Color.parseColor("#059669"));
-                } else {
-                    previewFillPaint.setColor(Color.parseColor("#B3FFFFFF"));
-                    previewBorderPaint.setColor(Color.parseColor("#2563EB"));
-                }
+                previewFillPaint.setColor(Color.parseColor("#B3FFFFFF"));
+                previewBorderPaint.setColor(Color.parseColor("#2563EB"));
                 canvas.drawRect(activeRect, previewFillPaint);
                 previewBorderPaint.setStrokeWidth(Math.max(2f, 3f / scale));
                 canvas.drawRect(activeRect, previewBorderPaint);
             }
             if (activePath != null) {
                 brushPaint.setColor(activeBrushColor);
-                brushPaint.setStrokeWidth(brushWidthBmp);
+                brushPaint.setStrokeWidth(activeBrushWidth);
                 canvas.drawPath(activePath, brushPaint);
             }
 
@@ -1021,21 +1229,79 @@ public class RedactActivity extends Activity {
                 return true;
             }
 
+            if (currentTool == TOOL_TEXT) {
+                switch (event.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downViewX = event.getX();
+                        downViewY = event.getY();
+                        textTouchMoved = false;
+                        MaskAction hit = hitTestText(bx, by);
+                        if (hit != null) {
+                            textWasAlreadySelected = (hit == selectedTextAction);
+                            selectedTextAction = hit;
+                            textSizeLevel = hit.textSizeLevel;
+                            textColor = hit.fillColor;
+                            draggingTextAction = hit;
+                            textDragOffsetX = bx - hit.textX;
+                            textDragOffsetY = by - hit.textY;
+                            if (textListener != null) textListener.onSelectedTextChanged(selectedTextAction);
+                        } else {
+                            draggingTextAction = null;
+                            textWasAlreadySelected = false;
+                        }
+                        invalidate();
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        if (draggingTextAction != null) {
+                            float dxv = event.getX() - downViewX;
+                            float dyv = event.getY() - downViewY;
+                            if (Math.hypot(dxv, dyv) > MainActivity.dp(getContext(), 6)) {
+                                textTouchMoved = true;
+                            }
+                            if (textTouchMoved) {
+                                draggingTextAction.textX = Math.max(0f, Math.min(originalBmp.getWidth() - 20f, bx - textDragOffsetX));
+                                draggingTextAction.textY = Math.max(0f, Math.min(originalBmp.getHeight() - 20f, by - textDragOffsetY));
+                                invalidate();
+                            }
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        if (draggingTextAction != null) {
+                            if (!textTouchMoved && textWasAlreadySelected && textListener != null) {
+                                textListener.onRequestEditText(draggingTextAction);
+                            }
+                            draggingTextAction = null;
+                        } else {
+                            if (textListener != null) {
+                                textListener.onRequestNewText(bx, by);
+                            }
+                        }
+                        return true;
+                    case MotionEvent.ACTION_CANCEL:
+                        draggingTextAction = null;
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+
             switch (event.getAction()) {
                 case MotionEvent.ACTION_DOWN:
                     downBmpX = bx;
                     downBmpY = by;
-                    if (currentTool == TOOL_RECT || currentTool == TOOL_LOCAL_DECOLOR) {
+                    if (currentTool == TOOL_RECT) {
                         activeRect = new RectF(bx, by, bx, by);
-                    } else {
-                        activeBrushColor = sampleAdaptiveRingBg(bx, by, brushWidthBmp * 0.85f);
+                    } else if (currentTool == TOOL_BRUSH) {
+                        activeBrushColor = brushColor;
+                        activeBrushWidth = computeBrushWidthBmp();
                         activePath = new Path();
                         activePath.moveTo(bx, by);
+                        activePath.lineTo(bx + 0.1f, by + 0.1f);
                     }
                     invalidate();
                     return true;
                 case MotionEvent.ACTION_MOVE:
-                    if ((currentTool == TOOL_RECT || currentTool == TOOL_LOCAL_DECOLOR) && activeRect != null) {
+                    if (currentTool == TOOL_RECT && activeRect != null) {
                         activeRect.set(
                                 Math.min(downBmpX, bx),
                                 Math.min(downBmpY, by),
@@ -1055,13 +1321,8 @@ public class RedactActivity extends Activity {
                             masks.add(new MaskAction(rectCopy, bgColor));
                         }
                         activeRect = null;
-                    } else if (currentTool == TOOL_LOCAL_DECOLOR && activeRect != null) {
-                        if (activeRect.width() * scale >= 6f && activeRect.height() * scale >= 6f) {
-                            applyLocalDecolorAsync(new RectF(activeRect));
-                        }
-                        activeRect = null;
                     } else if (currentTool == TOOL_BRUSH && activePath != null) {
-                        masks.add(new MaskAction(activePath, brushWidthBmp, activeBrushColor));
+                        masks.add(new MaskAction(activePath, activeBrushWidth, activeBrushColor));
                         activePath = null;
                     }
                     invalidate();

@@ -31,8 +31,58 @@ public class ShortcutAccessibilityService extends AccessibilityService {
     private volatile boolean isCapturing = false;
     private boolean consumedAltA = false;
 
+    public interface LongShotCallback {
+        void onCaptured(Bitmap bmp);
+        void onFailed(int errorCode);
+    }
+
     public static boolean isRunning() {
         return instance != null;
+    }
+
+    public static ShortcutAccessibilityService getInstance() {
+        return instance;
+    }
+
+    public static void captureScreenForLongShot(final LongShotCallback callback) {
+        ShortcutAccessibilityService svc = instance;
+        if (svc == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            if (callback != null) callback.onFailed(-1);
+            return;
+        }
+        svc.takeScreenshot(Display.DEFAULT_DISPLAY, svc.getMainExecutor(), new TakeScreenshotCallback() {
+            @Override
+            public void onSuccess(ScreenshotResult screenshot) {
+                HardwareBuffer buffer = screenshot.getHardwareBuffer();
+                ColorSpace colorSpace = screenshot.getColorSpace();
+                Bitmap swBmp = null;
+                try {
+                    Bitmap hwBmp = Bitmap.wrapHardwareBuffer(buffer, colorSpace);
+                    if (hwBmp != null) {
+                        swBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false);
+                        hwBmp.recycle();
+                    }
+                } catch (Exception e) {
+                    swBmp = null;
+                } finally {
+                    try {
+                        buffer.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (callback != null) {
+                    if (swBmp != null) callback.onCaptured(swBmp);
+                    else callback.onFailed(-2);
+                } else if (swBmp != null) {
+                    swBmp.recycle();
+                }
+            }
+
+            @Override
+            public void onFailure(int errorCode) {
+                if (callback != null) callback.onFailed(errorCode);
+            }
+        });
     }
 
     public static boolean insertTextAtCursor(Context ctx, String text) {
@@ -119,6 +169,9 @@ public class ShortcutAccessibilityService extends AccessibilityService {
             case AccessibilityEvent.TYPE_VIEW_CLICKED:
             case AccessibilityEvent.TYPE_VIEW_LONG_CLICKED:
             case AccessibilityEvent.TYPE_VIEW_SCROLLED:
+                HealthReminder.onInteraction();
+                LongScreenshotManager.onScrollEvent();
+                break;
             case AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED:
             case AccessibilityEvent.TYPE_VIEW_FOCUSED:
                 HealthReminder.onInteraction();
@@ -134,6 +187,7 @@ public class ShortcutAccessibilityService extends AccessibilityService {
 
     @Override
     public boolean onUnbind(Intent intent) {
+        LongScreenshotManager.cancelActive();
         instance = null;
         HealthReminder.stop();
         return super.onUnbind(intent);
@@ -141,6 +195,7 @@ public class ShortcutAccessibilityService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        LongScreenshotManager.cancelActive();
         instance = null;
         HealthReminder.stop();
         super.onDestroy();
@@ -151,6 +206,38 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         int keyCode = event.getKeyCode();
         int action = event.getAction();
         if (action == KeyEvent.ACTION_DOWN) HealthReminder.onInteraction();
+
+        // 长截图模式下的快捷键：Esc 取消、Enter 提取文字、R 图片处理、Space 手动补截
+        if (LongScreenshotManager.isActive()) {
+            if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    LongScreenshotManager.cancelFromShortcut();
+                }
+                return true;
+            }
+            if ((keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+                    && !event.isAltPressed() && !event.isCtrlPressed() && !event.isShiftPressed()) {
+                if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    LongScreenshotManager.finishFromShortcut(true);
+                }
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_R
+                    && !event.isAltPressed() && !event.isCtrlPressed() && !event.isShiftPressed()) {
+                if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    LongScreenshotManager.finishFromShortcut(false);
+                }
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_SPACE
+                    && !event.isAltPressed() && !event.isCtrlPressed() && !event.isShiftPressed()) {
+                if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    LongScreenshotManager.manualCaptureFromShortcut();
+                }
+                return true;
+            }
+        }
+
         SharedPreferences sp = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
 
         // 1. Alt + A 全局区域截屏
@@ -176,6 +263,9 @@ public class ShortcutAccessibilityService extends AccessibilityService {
     }
 
     private void triggerAreaScreenshot() {
+        if (LongScreenshotManager.isActive()) {
+            LongScreenshotManager.cancelActive();
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             mainHandler.post(() -> Toast.makeText(
                     this, "Alt+A 静默区域截屏需要 Android 11 及以上系统", Toast.LENGTH_LONG).show());

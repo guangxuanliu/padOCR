@@ -7,6 +7,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -78,7 +79,7 @@ public class CropActivity extends Activity {
         cropView = new CropOverlayView(this, fullScreenBmp, hasValidSelection -> {
             actionBar.setVisibility(hasValidSelection ? View.VISIBLE : View.GONE);
             tvTopTip.setText(hasValidSelection
-                    ? "选区就绪：拖动边框微调或框内平移 · Enter 文字提取 · R 图片处理 · Esc 取消"
+                    ? "选区就绪：拖动微调 · Enter 提取 · R 处理 · 滚轮/L 长截图 · Esc 取消"
                     : "🖱️ 鼠标或手指拖拽框选题目区域 · 按 Esc 退出");
         });
         root.addView(cropView, new FrameLayout.LayoutParams(
@@ -131,6 +132,15 @@ public class CropActivity extends Activity {
         btnRedact.setOnClickListener(v -> confirmCrop(false));
         actionBar.addView(btnRedact, b2);
 
+        Button btnLongShot = MainActivity.createActionButton(this, "📜 长截图 (L)", "#7C3AED", "#FFFFFF");
+        btnLongShot.setTextSize(14);
+        btnLongShot.setPadding(dp(16), 0, dp(16), 0);
+        LinearLayout.LayoutParams bLong = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(42));
+        bLong.rightMargin = dp(10);
+        btnLongShot.setOnClickListener(v -> startLongScreenshot());
+        actionBar.addView(btnLongShot, bLong);
+
         Button btnCancel = MainActivity.createActionButton(this, "取消 (Esc)", "#475569", "#F8FAFC");
         btnCancel.setTextSize(13.5f);
         btnCancel.setPadding(dp(14), 0, dp(14), 0);
@@ -165,7 +175,47 @@ public class CropActivity extends Activity {
                 return true;
             }
         }
+        if (keyCode == KeyEvent.KEYCODE_L) {
+            if (cropView != null && cropView.hasValidSelection()) {
+                startLongScreenshot();
+                return true;
+            }
+        }
         return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent event) {
+        if (event != null
+                && event.getAction() == MotionEvent.ACTION_SCROLL
+                && cropView != null
+                && cropView.hasValidSelection()) {
+            float vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
+            if (vScroll < 0f) {
+                startLongScreenshot();
+                return true;
+            }
+        }
+        return super.onGenericMotionEvent(event);
+    }
+
+    private void startLongScreenshot() {
+        if (cropView == null || !cropView.hasValidSelection() || fullScreenBmp == null || fullScreenBmp.isRecycled()) {
+            Toast.makeText(this, "请先框选区域", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Rect pixelRect = cropView.getSelectionPixelRect();
+        Bitmap initialCrop = cropView.cropSelectedBitmap();
+        if (pixelRect == null || initialCrop == null) {
+            Toast.makeText(this, "选区过小，请重新框选", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean started = LongScreenshotManager.start(
+                this, initialCrop, pixelRect, fullScreenBmp.getWidth(), fullScreenBmp.getHeight());
+        if (started) {
+            finish();
+            overridePendingTransition(0, 0);
+        }
     }
 
     private void confirmCrop(boolean directOcr) {
@@ -442,7 +492,7 @@ public class CropActivity extends Activity {
             }
         }
 
-        Bitmap cropSelectedBitmap() {
+        Rect getSelectionPixelRect() {
             if (!hasValidSelection() || bmpRect.width() <= 0 || bmpRect.height() <= 0) return null;
             float scaleX = (float) bmp.getWidth() / bmpRect.width();
             float scaleY = (float) bmp.getHeight() / bmpRect.height();
@@ -452,10 +502,14 @@ public class CropActivity extends Activity {
             int right = Math.min(bmp.getWidth(), Math.round((selRect.right - bmpRect.left) * scaleX));
             int bottom = Math.min(bmp.getHeight(), Math.round((selRect.bottom - bmpRect.top) * scaleY));
 
-            int cw = right - left;
-            int ch = bottom - top;
-            if (cw < 10 || ch < 10) return null;
-            return Bitmap.createBitmap(bmp, left, top, cw, ch);
+            if (right - left < 10 || bottom - top < 10) return null;
+            return new Rect(left, top, right, bottom);
+        }
+
+        Bitmap cropSelectedBitmap() {
+            Rect r = getSelectionPixelRect();
+            if (r == null) return null;
+            return Bitmap.createBitmap(bmp, r.left, r.top, r.width(), r.height());
         }
     }
 }

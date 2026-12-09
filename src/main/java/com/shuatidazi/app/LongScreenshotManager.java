@@ -1,0 +1,865 @@
+package com.shuatidazi.app;
+
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.DashPathEffect;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.Settings;
+import android.view.ContextThemeWrapper;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class LongScreenshotManager {
+    private static final long MIN_CAPTURE_INTERVAL_MS = 1080L;
+    private static final long PERIODIC_POLL_MS = 1200L;
+    private static final long SCROLL_SETTLE_MS = 280L;
+    private static final int MAX_TOTAL_HEIGHT = 16000;
+    private static final int SAMPLE_COLS = 64;
+
+    private static final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private static volatile LongScreenshotManager activeInstance;
+
+    private final Context appCtx;
+    private final WindowManager wm;
+    private final Rect cropRectPx;
+    private final int displayW;
+    private final int displayH;
+    private final boolean hidDock;
+
+    private final ExecutorService stitchExecutor = Executors.newSingleThreadExecutor();
+    private final Object stitchLock = new Object();
+    private final List<Bitmap> strips = new ArrayList<>();
+    private Bitmap prevFrame;
+    private int[] prevSamples;
+    private int totalHeight = 0;
+    private int frameWidth = 0;
+    private int frameHeight = 0;
+    private int stitchedCount = 1;
+
+    private volatile boolean active = true;
+    private volatile boolean finishing = false;
+    private volatile boolean captureInFlight = false;
+    private long lastCaptureTimeMs = 0L;
+
+    private BorderOverlayView borderView;
+    private LinearLayout controlBar;
+    private WindowManager.LayoutParams controlLp;
+    private TextView tvStatus;
+
+    private final Runnable scheduledCaptureRunnable = () -> triggerCapture(false);
+    private final Runnable periodicPollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!active || finishing) return;
+            triggerCapture(false);
+            mainHandler.postDelayed(this, PERIODIC_POLL_MS);
+        }
+    };
+
+    public static boolean isActive() {
+        LongScreenshotManager inst = activeInstance;
+        return inst != null && inst.active;
+    }
+
+    public static void onScrollEvent() {
+        LongScreenshotManager inst = activeInstance;
+        if (inst != null && inst.active && !inst.finishing) {
+            inst.scheduleCaptureAfterScroll();
+        }
+    }
+
+    public static void finishFromShortcut(boolean directOcr) {
+        LongScreenshotManager inst = activeInstance;
+        if (inst != null && inst.active && !inst.finishing) {
+            mainHandler.post(() -> inst.finishAndExport(directOcr));
+        }
+    }
+
+    public static void cancelFromShortcut() {
+        LongScreenshotManager inst = activeInstance;
+        if (inst != null && inst.active) {
+            mainHandler.post(() -> inst.cancel(true));
+        }
+    }
+
+    public static void manualCaptureFromShortcut() {
+        LongScreenshotManager inst = activeInstance;
+        if (inst != null && inst.active && !inst.finishing) {
+            mainHandler.post(() -> inst.triggerCapture(true));
+        }
+    }
+
+    public static boolean start(Context ctx, Bitmap initialCrop, Rect cropRectPx, int displayW, int displayH) {
+        if (ctx == null || initialCrop == null || initialCrop.isRecycled() || cropRectPx == null) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            Toast.makeText(ctx, "长截图需要 Android 11 及以上系统", Toast.LENGTH_LONG).show();
+            initialCrop.recycle();
+            return false;
+        }
+        ShortcutAccessibilityService svc = ShortcutAccessibilityService.getInstance();
+        if (svc == null) {
+            Toast.makeText(ctx, "请先开启无障碍服务以使用长截图", Toast.LENGTH_LONG).show();
+            initialCrop.recycle();
+            return false;
+        }
+
+        cancelActive();
+
+        LongScreenshotManager mgr = new LongScreenshotManager(svc, initialCrop, new Rect(cropRectPx), displayW, displayH);
+        if (!mgr.attachOverlays()) {
+            mgr.cleanupResources();
+            return false;
+        }
+        activeInstance = mgr;
+        mgr.startPolling();
+        return true;
+    }
+
+    public static void cancelActive() {
+        LongScreenshotManager inst = activeInstance;
+        if (inst != null) {
+            inst.cancel(false);
+        }
+    }
+
+    private LongScreenshotManager(ShortcutAccessibilityService svc, Bitmap initialCrop, Rect cropRectPx, int displayW, int displayH) {
+        this.appCtx = new ContextThemeWrapper(svc.getApplicationContext(), android.R.style.Theme_DeviceDefault_Light);
+        this.wm = (WindowManager) svc.getSystemService(Context.WINDOW_SERVICE);
+        this.cropRectPx = cropRectPx;
+        this.displayW = displayW;
+        this.displayH = displayH;
+        this.hidDock = PhraseDockManager.setTemporarilyHidden(true);
+
+        synchronized (stitchLock) {
+            this.frameWidth = initialCrop.getWidth();
+            this.frameHeight = initialCrop.getHeight();
+            this.totalHeight = this.frameHeight;
+            this.strips.add(initialCrop);
+            this.prevFrame = initialCrop.copy(Bitmap.Config.ARGB_8888, false);
+            this.prevSamples = extractRowSamples(this.prevFrame);
+            this.stitchedCount = 1;
+        }
+    }
+
+    private int resolveOverlayWindowType() {
+        if (ShortcutAccessibilityService.getInstance() != null) {
+            return WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(appCtx)) {
+            return WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+        }
+        return WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY;
+    }
+
+    private boolean attachOverlays() {
+        if (wm == null) return false;
+        try {
+            int winType = resolveOverlayWindowType();
+
+            borderView = new BorderOverlayView(appCtx, cropRectPx);
+            WindowManager.LayoutParams borderLp = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    winType,
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT);
+            borderLp.gravity = Gravity.TOP | Gravity.START;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                borderLp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            }
+            wm.addView(borderView, borderLp);
+
+            buildControlBar();
+            controlLp = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    winType,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT);
+            controlLp.gravity = Gravity.TOP | Gravity.START;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                controlLp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            }
+
+            controlBar.measure(
+                    View.MeasureSpec.makeMeasureSpec(displayW, View.MeasureSpec.AT_MOST),
+                    View.MeasureSpec.makeMeasureSpec(displayH, View.MeasureSpec.AT_MOST));
+            int barW = controlBar.getMeasuredWidth();
+            int barH = controlBar.getMeasuredHeight();
+            int margin = dp(12);
+            int targetX = Math.max(margin, Math.min(displayW - barW - margin, cropRectPx.centerX() - barW / 2));
+            int targetY;
+            if (cropRectPx.bottom + margin + barH <= displayH - dp(16)) {
+                targetY = cropRectPx.bottom + margin;
+            } else if (cropRectPx.top - margin - barH >= dp(24)) {
+                targetY = cropRectPx.top - margin - barH;
+            } else {
+                targetY = Math.max(dp(24), displayH - barH - dp(24));
+            }
+            controlLp.x = targetX;
+            controlLp.y = targetY;
+            wm.addView(controlBar, controlLp);
+            return true;
+        } catch (Throwable t) {
+            Toast.makeText(appCtx, "❌ 启动长截图悬浮窗失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
+            detachOverlays();
+            return false;
+        }
+    }
+
+    private void buildControlBar() {
+        controlBar = new LinearLayout(appCtx);
+        controlBar.setOrientation(LinearLayout.VERTICAL);
+        controlBar.setPadding(dp(12), dp(8), dp(12), dp(8));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor("#EA0F172A"));
+        bg.setCornerRadius(dp(14));
+        bg.setStroke(dp(1), Color.parseColor("#3B82F6"));
+        controlBar.setBackground(bg);
+
+        tvStatus = new TextView(appCtx);
+        tvStatus.setTextColor(Color.parseColor("#E2E8F0"));
+        tvStatus.setTextSize(12.5f);
+        tvStatus.setTypeface(null, Typeface.BOLD);
+        tvStatus.setPadding(dp(2), 0, dp(2), dp(6));
+        tvStatus.setText("📜 长截图中 · 1段 (" + frameWidth + "×" + totalHeight + ") · 请向下滚动页面");
+        controlBar.addView(tvStatus, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout btnRow = new LinearLayout(appCtx);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        Button btnCapture = makeBarBtn("📸 补截", "#334155", "#F8FAFC");
+        btnCapture.setOnClickListener(v -> triggerCapture(true));
+        addBarBtn(btnRow, btnCapture, 6);
+
+        Button btnOcr = makeBarBtn("📝 提取(Enter)", "#2563EB", "#FFFFFF");
+        btnOcr.setOnClickListener(v -> finishAndExport(true));
+        addBarBtn(btnRow, btnOcr, 6);
+
+        Button btnEdit = makeBarBtn("🎨 处理(R)", "#0F766E", "#FFFFFF");
+        btnEdit.setOnClickListener(v -> finishAndExport(false));
+        addBarBtn(btnRow, btnEdit, 6);
+
+        Button btnCancel = makeBarBtn("✕ 取消(Esc)", "#475569", "#F8FAFC");
+        btnCancel.setOnClickListener(v -> cancel(true));
+        addBarBtn(btnRow, btnCancel, 0);
+
+        controlBar.addView(btnRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 支持拖动工具条以免遮挡页面内容
+        tvStatus.setOnTouchListener(new View.OnTouchListener() {
+            private float downRawX, downRawY;
+            private int startX, startY;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                if (controlLp == null || wm == null || controlBar == null) return false;
+                switch (event.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downRawX = event.getRawX();
+                        downRawY = event.getRawY();
+                        startX = controlLp.x;
+                        startY = controlLp.y;
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        int nx = Math.round(startX + (event.getRawX() - downRawX));
+                        int ny = Math.round(startY + (event.getRawY() - downRawY));
+                        controlLp.x = Math.max(0, Math.min(Math.max(0, displayW - controlBar.getWidth()), nx));
+                        controlLp.y = Math.max(0, Math.min(Math.max(0, displayH - controlBar.getHeight()), ny));
+                        try {
+                            wm.updateViewLayout(controlBar, controlLp);
+                        } catch (Exception ignored) {
+                        }
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        });
+    }
+
+    private Button makeBarBtn(String text, String bgHex, String textHex) {
+        Button b = MainActivity.createActionButton(appCtx, text, bgHex, textHex);
+        b.setTextSize(12.5f);
+        b.setSingleLine(true);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setPadding(dp(10), 0, dp(10), 0);
+        return b;
+    }
+
+    private void addBarBtn(LinearLayout row, Button btn, int rightMarginDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+        if (rightMarginDp > 0) lp.rightMargin = dp(rightMarginDp);
+        row.addView(btn, lp);
+    }
+
+    private void startPolling() {
+        mainHandler.postDelayed(periodicPollRunnable, PERIODIC_POLL_MS);
+    }
+
+    private void scheduleCaptureAfterScroll() {
+        mainHandler.removeCallbacks(scheduledCaptureRunnable);
+        long now = SystemClock.uptimeMillis();
+        long elapsed = now - lastCaptureTimeMs;
+        long waitForCooldown = Math.max(0L, MIN_CAPTURE_INTERVAL_MS - elapsed);
+        long delay = Math.max(SCROLL_SETTLE_MS, waitForCooldown);
+        mainHandler.postDelayed(scheduledCaptureRunnable, delay);
+    }
+
+    private boolean doesControlBarOverlapCrop() {
+        if (controlBar == null || controlLp == null) return false;
+        int w = controlBar.getWidth();
+        int h = controlBar.getHeight();
+        if (w <= 0 || h <= 0) return true;
+        Rect barRect = new Rect(controlLp.x, controlLp.y, controlLp.x + w, controlLp.y + h);
+        return Rect.intersects(barRect, cropRectPx);
+    }
+
+    private void triggerCapture(boolean manual) {
+        if (!active || finishing || captureInFlight) return;
+        synchronized (stitchLock) {
+            if (totalHeight >= MAX_TOTAL_HEIGHT) {
+                updateStatus("⚠️ 已达最大长度(" + MAX_TOTAL_HEIGHT + "px)，请点击完成", "#FBBF24");
+                return;
+            }
+        }
+        long now = SystemClock.uptimeMillis();
+        long elapsed = now - lastCaptureTimeMs;
+        if (elapsed < MIN_CAPTURE_INTERVAL_MS) {
+            if (manual) {
+                long remain = MIN_CAPTURE_INTERVAL_MS - elapsed;
+                mainHandler.removeCallbacks(scheduledCaptureRunnable);
+                mainHandler.postDelayed(() -> triggerCapture(true), remain + 20L);
+            }
+            return;
+        }
+
+        captureInFlight = true;
+        final boolean needHideBar = doesControlBarOverlapCrop();
+        if (needHideBar && controlBar != null) {
+            controlBar.setVisibility(View.INVISIBLE);
+        }
+
+        Runnable doShot = () -> {
+            if (!active || finishing) {
+                restoreBarVisibility(needHideBar);
+                captureInFlight = false;
+                return;
+            }
+            ShortcutAccessibilityService.captureScreenForLongShot(new ShortcutAccessibilityService.LongShotCallback() {
+                @Override
+                public void onCaptured(Bitmap fullBmp) {
+                    restoreBarVisibility(needHideBar);
+                    lastCaptureTimeMs = SystemClock.uptimeMillis();
+                    if (!active || finishing || fullBmp == null || fullBmp.isRecycled()) {
+                        if (fullBmp != null && !fullBmp.isRecycled()) fullBmp.recycle();
+                        captureInFlight = false;
+                        return;
+                    }
+                    Bitmap cropped = cropFromFull(fullBmp);
+                    fullBmp.recycle();
+                    if (cropped == null) {
+                        captureInFlight = false;
+                        return;
+                    }
+                    stitchExecutor.execute(() -> processNewFrame(cropped, manual));
+                }
+
+                @Override
+                public void onFailed(int errorCode) {
+                    restoreBarVisibility(needHideBar);
+                    // 遇到系统频率限制时短暂后退
+                    lastCaptureTimeMs = SystemClock.uptimeMillis() - MIN_CAPTURE_INTERVAL_MS + 450L;
+                    captureInFlight = false;
+                    if (manual && active && !finishing) {
+                        updateStatus("⏳ 截屏冷却中，稍后自动重试...", "#93C5FD");
+                    }
+                }
+            });
+        };
+
+        if (needHideBar) {
+            mainHandler.postDelayed(doShot, 70L);
+        } else {
+            doShot.run();
+        }
+    }
+
+    private void restoreBarVisibility(boolean wasHidden) {
+        if (wasHidden && controlBar != null && active) {
+            controlBar.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private Bitmap cropFromFull(Bitmap fullBmp) {
+        int bw = fullBmp.getWidth();
+        int bh = fullBmp.getHeight();
+        int l = Math.max(0, Math.min(bw - 1, cropRectPx.left));
+        int t = Math.max(0, Math.min(bh - 1, cropRectPx.top));
+        int r = Math.max(l + 1, Math.min(bw, cropRectPx.right));
+        int b = Math.max(t + 1, Math.min(bh, cropRectPx.bottom));
+        int cw = r - l;
+        int ch = b - t;
+        if (cw < 10 || ch < 10) return null;
+        return Bitmap.createBitmap(fullBmp, l, t, cw, ch);
+    }
+
+    private void processNewFrame(Bitmap nextFrame, boolean manual) {
+        try {
+            if (!active || finishing) {
+                nextFrame.recycle();
+                return;
+            }
+            synchronized (stitchLock) {
+                if (prevFrame == null || prevFrame.isRecycled()
+                        || nextFrame.getWidth() != frameWidth
+                        || nextFrame.getHeight() != frameHeight) {
+                    nextFrame.recycle();
+                    return;
+                }
+
+                int[] nextSamples = extractRowSamples(nextFrame);
+                float sameMad = computeFrameMad(prevSamples, nextSamples, frameHeight);
+                if (sameMad < 1.8f) {
+                    nextFrame.recycle();
+                    if (manual) {
+                        updateStatus("📜 画面未变化 · " + stitchedCount + "段 (" + frameWidth + "×" + totalHeight + ")", "#CBD5E1");
+                    }
+                    return;
+                }
+
+                StitchMatch match = findVerticalScrollOffset(prevSamples, nextSamples, frameHeight);
+                if (match == null) {
+                    nextFrame.recycle();
+                    updateStatus("⚠️ 未找到重叠区（请慢一点向下滚动，或稍回滚一点）", "#FBBF24");
+                    return;
+                }
+
+                int dy = match.dy;
+                if (totalHeight + dy > MAX_TOTAL_HEIGHT) {
+                    dy = MAX_TOTAL_HEIGHT - totalHeight;
+                }
+                if (dy <= 0) {
+                    nextFrame.recycle();
+                    updateStatus("⚠️ 已达最大长度(" + MAX_TOTAL_HEIGHT + "px)，请点击完成", "#FBBF24");
+                    return;
+                }
+
+                Bitmap newStrip = Bitmap.createBitmap(nextFrame, 0, frameHeight - dy, frameWidth, dy);
+                strips.add(newStrip);
+                totalHeight += dy;
+                stitchedCount++;
+
+                prevFrame.recycle();
+                prevFrame = nextFrame;
+                prevSamples = nextSamples;
+
+                final int count = stitchedCount;
+                final int hNow = totalHeight;
+                final int wNow = frameWidth;
+                updateStatus("✅ 已拼接 " + count + "段 (" + wNow + "×" + hNow + ") · 可继续向下滚动", "#86EFAC");
+            }
+        } catch (Throwable t) {
+            if (!nextFrame.isRecycled()) nextFrame.recycle();
+        } finally {
+            captureInFlight = false;
+        }
+    }
+
+    private void updateStatus(String text, String colorHex) {
+        mainHandler.post(() -> {
+            if (tvStatus != null && active) {
+                tvStatus.setText(text);
+                tvStatus.setTextColor(Color.parseColor(colorHex));
+            }
+        });
+    }
+
+    private void finishAndExport(boolean directOcr) {
+        if (!active || finishing) return;
+        finishing = true;
+        active = false;
+        if (activeInstance == this) activeInstance = null;
+
+        mainHandler.removeCallbacks(scheduledCaptureRunnable);
+        mainHandler.removeCallbacks(periodicPollRunnable);
+        detachOverlays();
+        if (hidDock) PhraseDockManager.setTemporarilyHidden(false);
+
+        Toast.makeText(appCtx, "⏳ 正在合成长截图...", Toast.LENGTH_SHORT).show();
+
+        stitchExecutor.execute(() -> {
+            Bitmap finalBmp = null;
+            File outFile = null;
+            Exception error = null;
+            try {
+                synchronized (stitchLock) {
+                    if (strips.isEmpty() || frameWidth <= 0 || totalHeight <= 0) {
+                        throw new Exception("无有效截图内容");
+                    }
+                    finalBmp = Bitmap.createBitmap(frameWidth, totalHeight, Bitmap.Config.ARGB_8888);
+                    Canvas canvas = new Canvas(finalBmp);
+                    int y = 0;
+                    for (Bitmap strip : strips) {
+                        if (strip != null && !strip.isRecycled()) {
+                            canvas.drawBitmap(strip, 0, y, null);
+                            y += strip.getHeight();
+                        }
+                    }
+                }
+
+                outFile = new File(appCtx.getCacheDir(), "area_crop_" + System.currentTimeMillis() + ".png");
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    finalBmp.compress(Bitmap.CompressFormat.PNG, 100, fos);
+                }
+            } catch (Exception e) {
+                error = e;
+            } finally {
+                if (finalBmp != null && !finalBmp.isRecycled()) {
+                    finalBmp.recycle();
+                }
+                cleanupBitmapsOnly();
+                stitchExecutor.shutdown();
+            }
+
+            final File resultFile = outFile;
+            final Exception finalErr = error;
+            mainHandler.post(() -> {
+                if (finalErr != null || resultFile == null) {
+                    Toast.makeText(appCtx, "❌ 长截图合成失败: " + (finalErr != null ? finalErr.getMessage() : "未知错误"), Toast.LENGTH_LONG).show();
+                    return;
+                }
+                Intent intent;
+                if (directOcr) {
+                    intent = new Intent(appCtx, MainActivity.class);
+                    intent.putExtra(MainActivity.EXTRA_LOCAL_IMAGE_PATH, resultFile.getAbsolutePath());
+                    intent.putExtra(MainActivity.EXTRA_DIRECT_OCR, true);
+                } else {
+                    intent = new Intent(appCtx, RedactActivity.class);
+                    intent.putExtra(MainActivity.EXTRA_LOCAL_IMAGE_PATH, resultFile.getAbsolutePath());
+                }
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                try {
+                    appCtx.startActivity(intent);
+                } catch (Exception e) {
+                    Toast.makeText(appCtx, "❌ 打开结果界面失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                }
+            });
+        });
+    }
+
+    private void cancel(boolean showToast) {
+        if (!active && !finishing) {
+            cleanupResources();
+            return;
+        }
+        active = false;
+        finishing = true;
+        if (activeInstance == this) activeInstance = null;
+
+        mainHandler.removeCallbacks(scheduledCaptureRunnable);
+        mainHandler.removeCallbacks(periodicPollRunnable);
+        detachOverlays();
+        if (hidDock) PhraseDockManager.setTemporarilyHidden(false);
+        stitchExecutor.execute(() -> {
+            cleanupBitmapsOnly();
+            stitchExecutor.shutdown();
+        });
+        if (showToast) {
+            Toast.makeText(appCtx, "已取消长截图", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void detachOverlays() {
+        if (wm != null) {
+            if (borderView != null) {
+                try {
+                    wm.removeViewImmediate(borderView);
+                } catch (Exception ignored) {
+                }
+                borderView = null;
+            }
+            if (controlBar != null) {
+                try {
+                    wm.removeViewImmediate(controlBar);
+                } catch (Exception ignored) {
+                }
+                controlBar = null;
+            }
+        }
+    }
+
+    private void cleanupBitmapsOnly() {
+        synchronized (stitchLock) {
+            for (Bitmap b : strips) {
+                if (b != null && !b.isRecycled()) b.recycle();
+            }
+            strips.clear();
+            if (prevFrame != null && !prevFrame.isRecycled()) {
+                prevFrame.recycle();
+            }
+            prevFrame = null;
+            prevSamples = null;
+        }
+    }
+
+    private void cleanupResources() {
+        active = false;
+        detachOverlays();
+        if (hidDock) PhraseDockManager.setTemporarilyHidden(false);
+        cleanupBitmapsOnly();
+        stitchExecutor.shutdown();
+    }
+
+    private int dp(int v) {
+        return MainActivity.dp(appCtx, v);
+    }
+
+    // ---- 图像垂直拼接算法 ----
+
+    private static int[] extractRowSamples(Bitmap bmp) {
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int[] pixels = new int[w * h];
+        bmp.getPixels(pixels, 0, w, 0, 0, w, h);
+
+        // 跳过左右边缘（尤其是右侧滚动条），取中间 80% 宽度均匀采样 SAMPLE_COLS 列
+        int xStart = Math.round(w * 0.08f);
+        int xEnd = Math.max(xStart + 1, Math.round(w * 0.88f));
+        int span = xEnd - xStart;
+        int[] xs = new int[SAMPLE_COLS];
+        for (int c = 0; c < SAMPLE_COLS; c++) {
+            xs[c] = Math.min(w - 1, xStart + (int) ((c + 0.5f) * span / SAMPLE_COLS));
+        }
+
+        int[] samples = new int[h * SAMPLE_COLS];
+        for (int y = 0; y < h; y++) {
+            int rowOff = y * w;
+            int outOff = y * SAMPLE_COLS;
+            for (int c = 0; c < SAMPLE_COLS; c++) {
+                samples[outOff + c] = pixels[rowOff + xs[c]];
+            }
+        }
+        return samples;
+    }
+
+    private static float computeFrameMad(int[] a, int[] b, int h) {
+        int rowStep = Math.max(1, h / 32);
+        long diffSum = 0;
+        long count = 0;
+        for (int y = 0; y < h; y += rowStep) {
+            int off = y * SAMPLE_COLS;
+            for (int c = 0; c < SAMPLE_COLS; c++) {
+                int p1 = a[off + c];
+                int p2 = b[off + c];
+                diffSum += Math.abs(((p1 >> 16) & 0xFF) - ((p2 >> 16) & 0xFF));
+                diffSum += Math.abs(((p1 >> 8) & 0xFF) - ((p2 >> 8) & 0xFF));
+                diffSum += Math.abs((p1 & 0xFF) - (p2 & 0xFF));
+                count += 3;
+            }
+        }
+        return count == 0 ? 255f : (float) diffSum / count;
+    }
+
+    private static class StitchMatch {
+        final int dy;
+        final float mad;
+
+        StitchMatch(int dy, float mad) {
+            this.dy = dy;
+            this.mad = mad;
+        }
+    }
+
+    private static StitchMatch findVerticalScrollOffset(int[] prev, int[] next, int h) {
+        int minDy = Math.max(8, h / 45);
+        int minOverlap = Math.max(48, h / 7);
+        int maxDy = h - minOverlap;
+        if (maxDy <= minDy) return null;
+
+        // 1. 粗搜索（步长 4px），保留最优 4 个候选偏移
+        int topK = 4;
+        int[] bestDys = new int[topK];
+        float[] bestScores = new float[topK];
+        for (int i = 0; i < topK; i++) {
+            bestDys[i] = -1;
+            bestScores[i] = Float.MAX_VALUE;
+        }
+
+        for (int dy = minDy; dy <= maxDy; dy += 4) {
+            float score = evaluateOffset(prev, next, h, dy, 32);
+            if (score < bestScores[topK - 1]) {
+                int pos = topK - 1;
+                while (pos > 0 && score < bestScores[pos - 1]) {
+                    bestScores[pos] = bestScores[pos - 1];
+                    bestDys[pos] = bestDys[pos - 1];
+                    pos--;
+                }
+                bestScores[pos] = score;
+                bestDys[pos] = dy;
+            }
+        }
+
+        // 2. 精细搜索（围绕最优候选 ±5px，步长 1px）
+        int bestDy = -1;
+        float bestMad = Float.MAX_VALUE;
+        for (int i = 0; i < topK; i++) {
+            int center = bestDys[i];
+            if (center < 0) continue;
+            int lo = Math.max(minDy, center - 5);
+            int hi = Math.min(maxDy, center + 5);
+            for (int dy = lo; dy <= hi; dy++) {
+                float mad = evaluateOffset(prev, next, h, dy, 96);
+                if (mad < bestMad) {
+                    bestMad = mad;
+                    bestDy = dy;
+                }
+            }
+        }
+
+        if (bestDy < 0 || bestMad > 14.0f) {
+            return null;
+        }
+        return new StitchMatch(bestDy, bestMad);
+    }
+
+    private static float evaluateOffset(int[] prev, int[] next, int h, int dy, int maxRows) {
+        int overlap = h - dy;
+        int margin = Math.min(10, overlap / 10);
+        int yStart = margin;
+        int yEnd = overlap - margin;
+        if (yEnd <= yStart) {
+            yStart = 0;
+            yEnd = overlap;
+        }
+        int span = yEnd - yStart;
+        int step = Math.max(1, span / maxRows);
+
+        long diffSum = 0;
+        long textureSum = 0;
+        long count = 0;
+        int prevRowLum = -1;
+
+        for (int y = yStart; y < yEnd; y += step) {
+            int offPrev = (y + dy) * SAMPLE_COLS;
+            int offNext = y * SAMPLE_COLS;
+            int rowLum = 0;
+            for (int c = 0; c < SAMPLE_COLS; c++) {
+                int p1 = prev[offPrev + c];
+                int p2 = next[offNext + c];
+                int r1 = (p1 >> 16) & 0xFF;
+                int g1 = (p1 >> 8) & 0xFF;
+                int b1 = p1 & 0xFF;
+                int r2 = (p2 >> 16) & 0xFF;
+                int g2 = (p2 >> 8) & 0xFF;
+                int b2 = p2 & 0xFF;
+                diffSum += Math.abs(r1 - r2) + Math.abs(g1 - g2) + Math.abs(b1 - b2);
+                rowLum += (r2 + g2 + b2);
+                count += 3;
+            }
+            if (prevRowLum >= 0) {
+                textureSum += Math.abs(rowLum - prevRowLum);
+            }
+            prevRowLum = rowLum;
+        }
+
+        if (count == 0) return 255f;
+        float mad = (float) diffSum / count;
+        // 若重叠区几乎纯色无纹理（如大块空白），施加惩罚避免误匹配
+        float avgRowTexture = (float) textureSum / Math.max(1, (span / step) * SAMPLE_COLS * 3);
+        if (avgRowTexture < 1.5f) {
+            mad += 8.0f;
+        }
+        return mad;
+    }
+
+    private static class BorderOverlayView extends View {
+        private final Rect cropRectPx;
+        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint cornerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int[] screenLoc = new int[2];
+        private final float strokeW;
+        private final float cornerLen;
+
+        BorderOverlayView(Context ctx, Rect cropRectPx) {
+            super(ctx);
+            this.cropRectPx = cropRectPx;
+            this.strokeW = MainActivity.dp(ctx, 2);
+            this.cornerLen = MainActivity.dp(ctx, 16);
+
+            borderPaint.setColor(Color.parseColor("#3B82F6"));
+            borderPaint.setStyle(Paint.Style.STROKE);
+            borderPaint.setStrokeWidth(strokeW);
+            borderPaint.setPathEffect(new DashPathEffect(new float[]{14f, 8f}, 0f));
+
+            cornerPaint.setColor(Color.parseColor("#2563EB"));
+            cornerPaint.setStyle(Paint.Style.STROKE);
+            cornerPaint.setStrokeWidth(MainActivity.dp(ctx, 3));
+            cornerPaint.setStrokeCap(Paint.Cap.SQUARE);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            getLocationOnScreen(screenLoc);
+            float pad = strokeW * 0.5f + 2f;
+            // 严格绘制在选区外侧，确保截屏区域内无任何边框像素干扰
+            float l = cropRectPx.left - screenLoc[0] - pad;
+            float t = cropRectPx.top - screenLoc[1] - pad;
+            float r = cropRectPx.right - screenLoc[0] + pad;
+            float b = cropRectPx.bottom - screenLoc[1] + pad;
+
+            canvas.drawRect(l, t, r, b, borderPaint);
+
+            // 四角加粗 L 型标记
+            canvas.drawLine(l, t, l + cornerLen, t, cornerPaint);
+            canvas.drawLine(l, t, l, t + cornerLen, cornerPaint);
+
+            canvas.drawLine(r - cornerLen, t, r, t, cornerPaint);
+            canvas.drawLine(r, t, r, t + cornerLen, cornerPaint);
+
+            canvas.drawLine(l, b, l + cornerLen, b, cornerPaint);
+            canvas.drawLine(l, b - cornerLen, l, b, cornerPaint);
+
+            canvas.drawLine(r - cornerLen, b, r, b, cornerPaint);
+            canvas.drawLine(r, b - cornerLen, r, b, cornerPaint);
+        }
+    }
+}
