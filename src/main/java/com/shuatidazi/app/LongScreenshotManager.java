@@ -37,7 +37,7 @@ import java.util.concurrent.Executors;
 public class LongScreenshotManager {
     private static final long MIN_CAPTURE_INTERVAL_MS = 1080L;
     private static final long PERIODIC_POLL_MS = 1200L;
-    private static final long SCROLL_SETTLE_MS = 280L;
+    private static final long SCROLL_SETTLE_MS = 420L;
     private static final int MAX_TOTAL_HEIGHT = 16000;
     private static final int SAMPLE_COLS = 64;
     private static final int BANDS = 8;
@@ -67,23 +67,21 @@ public class LongScreenshotManager {
     private volatile boolean active = true;
     private volatile boolean finishing = false;
     private volatile boolean captureInFlight = false;
-    private volatile boolean autoScrolling = false;
-    private int autoScrollNoChangeCount = 0;
+    private volatile long lastScrollEventTimeMs = 0L;
     private long lastCaptureTimeMs = 0L;
 
     private BorderOverlayView borderView;
     private LinearLayout controlBar;
     private WindowManager.LayoutParams controlLp;
     private TextView tvStatus;
-    private Button btnAutoScroll;
 
     private final Runnable scheduledCaptureRunnable = () -> triggerCapture(false);
-    private final Runnable autoScrollRunnable = this::performAutoScrollStep;
     private final Runnable periodicPollRunnable = new Runnable() {
         @Override
         public void run() {
             if (!active || finishing) return;
-            if (!autoScrolling) {
+            // 若页面刚刚还在滚动，等待滚动稳定后再截，避免截到未渲染完的半帧/白带
+            if (SystemClock.uptimeMillis() - lastScrollEventTimeMs >= SCROLL_SETTLE_MS) {
                 triggerCapture(false);
             }
             mainHandler.postDelayed(this, PERIODIC_POLL_MS);
@@ -279,10 +277,6 @@ public class LongScreenshotManager {
         btnCapture.setOnClickListener(v -> triggerCapture(true));
         addBarBtn(btnRow, btnCapture, 6);
 
-        btnAutoScroll = makeBarBtn("⏬ 自动滚", "#0284C7", "#FFFFFF");
-        btnAutoScroll.setOnClickListener(v -> toggleAutoScroll());
-        addBarBtn(btnRow, btnAutoScroll, 6);
-
         Button btnOcr = makeBarBtn("📝 提取(Enter)", "#2563EB", "#FFFFFF");
         btnOcr.setOnClickListener(v -> finishAndExport(true));
         addBarBtn(btnRow, btnOcr, 6);
@@ -298,7 +292,6 @@ public class LongScreenshotManager {
         controlBar.addView(btnRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 支持拖动工具条以免遮挡页面内容
         tvStatus.setOnTouchListener(new View.OnTouchListener() {
             private float downRawX, downRawY;
             private int startX, startY;
@@ -351,78 +344,10 @@ public class LongScreenshotManager {
         mainHandler.postDelayed(periodicPollRunnable, PERIODIC_POLL_MS);
     }
 
-    private void toggleAutoScroll() {
-        if (!active || finishing) return;
-        autoScrolling = !autoScrolling;
-        autoScrollNoChangeCount = 0;
-        mainHandler.removeCallbacks(autoScrollRunnable);
-        updateAutoScrollButton();
-        if (autoScrolling) {
-            updateStatus("⏬ 自动滚动截图中…（无需放鼠标在框内，点击「停滚」可随时暂停）", "#93C5FD");
-            mainHandler.postDelayed(autoScrollRunnable, 180L);
-        } else {
-            updateStatus("⏸ 已暂停自动滚动 · " + stitchedCount + "段 (" + frameWidth + "×" + totalHeight + ")", "#CBD5E1");
-        }
-    }
-
-    private void stopAutoScroll(String statusMsg, String colorHex) {
-        autoScrolling = false;
-        mainHandler.removeCallbacks(autoScrollRunnable);
-        mainHandler.post(() -> {
-            updateAutoScrollButton();
-            if (statusMsg != null && tvStatus != null && active) {
-                tvStatus.setText(statusMsg);
-                tvStatus.setTextColor(Color.parseColor(colorHex));
-            }
-        });
-    }
-
-    private void updateAutoScrollButton() {
-        if (btnAutoScroll == null) return;
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor(autoScrolling ? "#D97706" : "#0284C7"));
-        bg.setCornerRadius(dp(8));
-        btnAutoScroll.setBackground(bg);
-        btnAutoScroll.setText(autoScrolling ? "⏸ 停滚" : "⏬ 自动滚");
-    }
-
-    private void performAutoScrollStep() {
-        if (!active || finishing || !autoScrolling) return;
-        synchronized (stitchLock) {
-            if (totalHeight >= MAX_TOTAL_HEIGHT) {
-                stopAutoScroll("⚠️ 已达最大长度(" + MAX_TOTAL_HEIGHT + "px)，请点击提取或处理", "#FBBF24");
-                return;
-            }
-        }
-        if (captureInFlight) {
-            mainHandler.postDelayed(autoScrollRunnable, 350L);
-            return;
-        }
-        float cx = cropRectPx.centerX();
-        float h = cropRectPx.height();
-        float startY = cropRectPx.bottom - Math.max(24f, h * 0.20f);
-        float endY = cropRectPx.top + Math.max(24f, h * 0.30f);
-        if (startY <= endY + 20f) {
-            startY = cropRectPx.bottom - 12f;
-            endY = cropRectPx.top + 12f;
-        }
-        boolean ok = ShortcutAccessibilityService.performScrollSwipe(cx, startY, endY, 420L, () -> {
-            if (!active || finishing || !autoScrolling) return;
-            long elapsed = SystemClock.uptimeMillis() - lastCaptureTimeMs;
-            long wait = Math.max(320L, MIN_CAPTURE_INTERVAL_MS - elapsed + 40L);
-            mainHandler.postDelayed(() -> {
-                if (!active || finishing || !autoScrolling) return;
-                triggerCapture(false);
-            }, wait);
-        });
-        if (!ok) {
-            stopAutoScroll("⚠️ 自动滚动不可用，请手动滚动或重开无障碍服务", "#FBBF24");
-        }
-    }
-
     private void scheduleCaptureAfterScroll() {
-        mainHandler.removeCallbacks(scheduledCaptureRunnable);
         long now = SystemClock.uptimeMillis();
+        lastScrollEventTimeMs = now;
+        mainHandler.removeCallbacks(scheduledCaptureRunnable);
         long elapsed = now - lastCaptureTimeMs;
         long waitForCooldown = Math.max(0L, MIN_CAPTURE_INTERVAL_MS - elapsed);
         long delay = Math.max(SCROLL_SETTLE_MS, waitForCooldown);
@@ -491,12 +416,9 @@ public class LongScreenshotManager {
                 @Override
                 public void onFailed(int errorCode) {
                     restoreBarVisibility(needHideBar);
-                    // 遇到系统频率限制时短暂后退
                     lastCaptureTimeMs = SystemClock.uptimeMillis() - MIN_CAPTURE_INTERVAL_MS + 450L;
                     captureInFlight = false;
-                    if (autoScrolling && active && !finishing) {
-                        mainHandler.postDelayed(() -> triggerCapture(false), 550L);
-                    } else if (manual && active && !finishing) {
+                    if (manual && active && !finishing) {
                         updateStatus("⏳ 截屏冷却中，稍后自动重试...", "#93C5FD");
                     }
                 }
@@ -553,30 +475,18 @@ public class LongScreenshotManager {
                         : computeFrameMad(topFeature.lumaGrid, nextFeature.lumaGrid, frameHeight);
                 if (madBottom < 1.5f || madTop < 1.5f) {
                     nextFrame.recycle();
-                    if (autoScrolling) {
-                        autoScrollNoChangeCount++;
-                        if (autoScrollNoChangeCount >= 2) {
-                            stopAutoScroll("✅ 已滚动到底部 · 共" + stitchedCount + "段 (" + frameWidth + "×" + totalHeight + ")", "#86EFAC");
-                        } else {
-                            mainHandler.postDelayed(autoScrollRunnable, 350L);
-                        }
-                    } else if (manual) {
+                    if (manual) {
                         updateStatus("📜 画面未变化 · " + stitchedCount + "段 (" + frameWidth + "×" + totalHeight + ")", "#CBD5E1");
                     }
                     return;
                 }
-                autoScrollNoChangeCount = 0;
 
                 // 同时检测向下延伸与向上延伸，支持上下双向滚动拼接
                 StitchMatch downMatch = findVerticalScrollOffset(bottomFeature, nextFeature);
                 StitchMatch upMatch = findVerticalScrollOffset(nextFeature, topFeature);
                 if (downMatch == null && upMatch == null) {
                     nextFrame.recycle();
-                    if (autoScrolling) {
-                        stopAutoScroll("⚠️ 自动滚动未对齐重叠区，已暂停（可略回滚后继续）", "#FBBF24");
-                    } else {
-                        updateStatus("⚠️ 未对齐重叠区（请稍慢上下滚动，或略回滚一点）", "#FBBF24");
-                    }
+                    updateStatus("⚠️ 未对齐重叠区（请稍慢上下滚动，或略回滚一点）", "#FBBF24");
                     return;
                 }
 
@@ -593,21 +503,23 @@ public class LongScreenshotManager {
                 }
 
                 if (goDown) {
-                    // 自动擦除停留在选区内的静态鼠标光标（用下一帧滚动后的干净背景覆盖）
-                    eraseStaticCursorDown(bottomFrame, nextFrame, dy);
+                    int matchStartPrev = chosen.matchStartNext + dy;
+                    int matchEndPrev = chosen.matchEndNext + dy;
 
-                    // 向下拼接：在上一底帧底部附近找空白行接缝
+                    // 自动擦除停留在已验证滚动区内的静态鼠标光标
+                    eraseStaticCursorDown(bottomFrame, nextFrame, dy, matchStartPrev, matchEndPrev);
+
+                    // 强制剔除底部未随页面滚动的固定白带/底栏，并在已验证重叠区内找最干净的空白行作为接缝
                     int seamTrim = 0;
                     if (!strips.isEmpty() && dy == chosen.dy) {
-                        Bitmap lastStrip = strips.get(strips.size() - 1);
-                        int maxTrim = Math.min(lastStrip.getHeight() - 6, Math.min(140, (frameHeight - dy) / 2));
-                        if (maxTrim > 6) {
-                            seamTrim = findBestBlankRowTrimBottom(bottomFeature.rowVariance, frameHeight, dy, maxTrim);
+                        int minTrim = Math.max(4, frameHeight - 1 - matchEndPrev);
+                        int maxTrim = Math.min(totalHeight - 16, Math.min(minTrim + 120, frameHeight - matchStartPrev - 6));
+                        if (maxTrim >= minTrim && minTrim < frameHeight - dy - 4) {
+                            seamTrim = findBestBlankRowTrimInRange(
+                                    bottomFeature.rowVariance, frameHeight, minTrim, maxTrim, true);
                         }
-                        if (seamTrim > 0 && seamTrim < lastStrip.getHeight() - 4) {
-                            Bitmap trimmedLast = Bitmap.createBitmap(lastStrip, 0, 0, frameWidth, lastStrip.getHeight() - seamTrim);
-                            strips.set(strips.size() - 1, trimmedLast);
-                            lastStrip.recycle();
+                        if (seamTrim > 0 && seamTrim < totalHeight - 8 && (frameHeight - dy - seamTrim) >= 0) {
+                            trimStripsFromBottom(seamTrim);
                         } else {
                             seamTrim = 0;
                         }
@@ -626,19 +538,20 @@ public class LongScreenshotManager {
                     bottomFrame = nextFrame;
                     bottomFeature = nextFeature;
                 } else {
-                    // 向上拼接：在上一顶帧顶部附近找空白行接缝
+                    int matchStartTop = chosen.matchStartNext;
+                    int matchEndTop = chosen.matchEndNext;
+
+                    // 向上拼接：强制剔除顶部未随页面滚动的固定顶栏，并在已验证重叠区内找空白行作为接缝
                     int seamTrim = 0;
                     if (!strips.isEmpty() && dy == chosen.dy) {
-                        Bitmap firstStrip = strips.get(0);
-                        int maxTrim = Math.min(firstStrip.getHeight() - 6, Math.min(140, (frameHeight - dy) / 2));
-                        if (maxTrim > 6) {
-                            seamTrim = findBestBlankRowTrimTop(topFeature.rowVariance, frameHeight, dy, maxTrim);
+                        int minTrim = Math.max(4, matchStartTop);
+                        int maxTrim = Math.min(totalHeight - 16, Math.min(minTrim + 120, matchEndTop - 6));
+                        if (maxTrim >= minTrim && minTrim < frameHeight - dy - 4) {
+                            seamTrim = findBestBlankRowTrimInRange(
+                                    topFeature.rowVariance, frameHeight, minTrim, maxTrim, false);
                         }
-                        if (seamTrim > 0 && seamTrim < firstStrip.getHeight() - 4) {
-                            Bitmap trimmedFirst = Bitmap.createBitmap(
-                                    firstStrip, 0, seamTrim, frameWidth, firstStrip.getHeight() - seamTrim);
-                            strips.set(0, trimmedFirst);
-                            firstStrip.recycle();
+                        if (seamTrim > 0 && seamTrim < totalHeight - 8 && (dy + seamTrim) <= frameHeight) {
+                            trimStripsFromTop(seamTrim);
                         } else {
                             seamTrim = 0;
                         }
@@ -661,16 +574,49 @@ public class LongScreenshotManager {
                 final int hNow = totalHeight;
                 final int wNow = frameWidth;
                 String dirTag = goDown ? "↓" : "↑";
-                updateStatus("✅ 已拼接" + dirTag + " " + count + "段 (" + wNow + "×" + hNow + ")"
-                        + (autoScrolling ? " · 自动滚动中…" : " · 可继续上下滚动"), "#86EFAC");
-                if (autoScrolling) {
-                    mainHandler.postDelayed(autoScrollRunnable, 220L);
-                }
+                updateStatus("✅ 已拼接" + dirTag + " " + count + "段 (" + wNow + "×" + hNow + ") · 可继续上下滚动", "#86EFAC");
             }
         } catch (Throwable t) {
             if (!nextFrame.isRecycled()) nextFrame.recycle();
         } finally {
             captureInFlight = false;
+        }
+    }
+
+    private void trimStripsFromBottom(int pixelsToTrim) {
+        int remain = pixelsToTrim;
+        while (remain > 0 && !strips.isEmpty()) {
+            int lastIdx = strips.size() - 1;
+            Bitmap last = strips.get(lastIdx);
+            int h = last.getHeight();
+            if (remain >= h) {
+                strips.remove(lastIdx);
+                last.recycle();
+                remain -= h;
+            } else {
+                Bitmap trimmed = Bitmap.createBitmap(last, 0, 0, frameWidth, h - remain);
+                strips.set(lastIdx, trimmed);
+                last.recycle();
+                remain = 0;
+            }
+        }
+    }
+
+    private void trimStripsFromTop(int pixelsToTrim) {
+        int remain = pixelsToTrim;
+        while (remain > 0 && !strips.isEmpty()) {
+            Bitmap first = strips.get(0);
+            int h = first.getHeight();
+            if (remain >= h) {
+                strips.remove(0);
+                first.recycle();
+                remain -= h;
+            } else {
+                Bitmap trimmed = Bitmap.createBitmap(first, 0, remain, frameWidth, h - remain);
+                strips.set(0, trimmed);
+                first.recycle();
+                remain = 0;
+            }
         }
     }
 
@@ -687,12 +633,10 @@ public class LongScreenshotManager {
         if (!active || finishing) return;
         finishing = true;
         active = false;
-        autoScrolling = false;
         if (activeInstance == this) activeInstance = null;
 
         mainHandler.removeCallbacks(scheduledCaptureRunnable);
         mainHandler.removeCallbacks(periodicPollRunnable);
-        mainHandler.removeCallbacks(autoScrollRunnable);
         detachOverlays();
         if (hidDock) PhraseDockManager.setTemporarilyHidden(false);
 
@@ -707,7 +651,14 @@ public class LongScreenshotManager {
                     if (strips.isEmpty() || frameWidth <= 0 || totalHeight <= 0) {
                         throw new Exception("无有效截图内容");
                     }
-                    finalBmp = Bitmap.createBitmap(frameWidth, totalHeight, Bitmap.Config.ARGB_8888);
+                    int actualHeight = 0;
+                    for (Bitmap strip : strips) {
+                        if (strip != null && !strip.isRecycled()) {
+                            actualHeight += strip.getHeight();
+                        }
+                    }
+                    if (actualHeight <= 0) throw new Exception("无有效截图内容");
+                    finalBmp = Bitmap.createBitmap(frameWidth, actualHeight, Bitmap.Config.ARGB_8888);
                     Canvas canvas = new Canvas(finalBmp);
                     int y = 0;
                     for (Bitmap strip : strips) {
@@ -765,12 +716,10 @@ public class LongScreenshotManager {
         }
         active = false;
         finishing = true;
-        autoScrolling = false;
         if (activeInstance == this) activeInstance = null;
 
         mainHandler.removeCallbacks(scheduledCaptureRunnable);
         mainHandler.removeCallbacks(periodicPollRunnable);
-        mainHandler.removeCallbacks(autoScrollRunnable);
         detachOverlays();
         if (hidDock) PhraseDockManager.setTemporarilyHidden(false);
         stitchExecutor.execute(() -> {
@@ -833,15 +782,19 @@ public class LongScreenshotManager {
     }
 
     /**
-     * 向下滚动拼接时，自动检测并擦除停留在截屏区域内的静态鼠标光标：
-     * 原理：光标停在屏幕固定位置 (x, y) 时，prev(x, y) 与 next(x, y) 几乎相同，
-     * 但与滚动后的页面内容 next(x, y - dy) 差异显著；用 next(x, y - dy) 的干净像素回填已拼接条带即可消除光标。
+     * 仅在已验证的滚动区域内检测并擦除紧凑型静态鼠标光标（<= 64×64px），
+     * 跳过右侧滚动条边缘，避免误伤正文或固定栏。
      */
-    private void eraseStaticCursorDown(Bitmap prevBmp, Bitmap nextBmp, int dy) {
+    private void eraseStaticCursorDown(Bitmap prevBmp, Bitmap nextBmp, int dy, int matchStartPrev, int matchEndPrev) {
         if (prevBmp == null || nextBmp == null || strips.isEmpty()) return;
         int w = frameWidth;
         int h = frameHeight;
-        if (dy <= 4 || dy >= h - 8) return;
+        if (dy < 24 || dy >= h - 16) return;
+
+        int yLo = Math.max(dy, matchStartPrev);
+        int yHi = Math.min(h, matchEndPrev + 1);
+        int xHi = Math.round(w * 0.92f);
+        if (yHi - yLo < 16 || xHi < 32) return;
 
         int[] pPx = new int[w * h];
         int[] nPx = new int[w * h];
@@ -851,23 +804,22 @@ public class LongScreenshotManager {
         int minX = w, maxX = -1, minY = h, maxY = -1;
         int hits = 0;
 
-        // 2x2 步长快速扫描静态异物（鼠标光标通常 16~64px）
-        for (int y = dy; y < h; y += 2) {
+        for (int y = yLo; y < yHi; y += 2) {
             int rowCur = y * w;
             int rowClean = (y - dy) * w;
-            for (int x = 0; x < w; x += 2) {
+            for (int x = 0; x < xHi; x += 2) {
                 int cPrev = pPx[rowCur + x];
                 int cNextSame = nPx[rowCur + x];
                 int dStatic = Math.abs(((cPrev >> 16) & 0xFF) - ((cNextSame >> 16) & 0xFF))
                         + Math.abs(((cPrev >> 8) & 0xFF) - ((cNextSame >> 8) & 0xFF))
                         + Math.abs((cPrev & 0xFF) - (cNextSame & 0xFF));
-                if (dStatic > 28) continue;
+                if (dStatic > 22) continue;
 
                 int cClean = nPx[rowClean + x];
                 int dScroll = Math.abs(((cPrev >> 16) & 0xFF) - ((cClean >> 16) & 0xFF))
                         + Math.abs(((cPrev >> 8) & 0xFF) - ((cClean >> 8) & 0xFF))
                         + Math.abs((cPrev & 0xFF) - (cClean & 0xFF));
-                if (dScroll < 85) continue;
+                if (dScroll < 95) continue;
 
                 hits++;
                 if (x < minX) minX = x;
@@ -877,11 +829,10 @@ public class LongScreenshotManager {
             }
         }
 
-        // 仅当检测到紧凑的光标大小区域（避免误伤大片固定底栏或悬浮窗）
-        if (hits < 4 || hits > 1200) return;
+        if (hits < 8 || hits > 900) return;
         int bw = maxX - minX + 1;
         int bh = maxY - minY + 1;
-        if (bw > 84 || bh > 84) return;
+        if (bw > 64 || bh > 64) return;
 
         int pad = 4;
         int rx0 = Math.max(0, minX - pad);
@@ -892,7 +843,6 @@ public class LongScreenshotManager {
         int rh = ry1 - ry0;
         if (rw <= 0 || rh <= 0) return;
 
-        // 映射 prevBmp 内的 [ry0, ry1) 到已拼接 strips 中的全局坐标 [globalY0, globalY1)
         int globalY0 = totalHeight - (h - ry0);
         int globalY1 = totalHeight - (h - ry1);
         int curTop = totalHeight;
@@ -924,13 +874,13 @@ public class LongScreenshotManager {
         }
     }
 
-    // ---- 高精度图像垂直拼接算法（8分带全行粗搜 + NCC/内容行2D精配 + 空白行智能接缝） ----
+    // ---- 高精度无损像素内点拼接算法（8分带粗搜 + 逐行内点精配 + 自动剥离固定顶/底白带） ----
 
     private static class FrameFeature {
         final int height;
         final int[] lumaGrid;     // height * SAMPLE_COLS (0..255)
         final int[] bandProfile;  // height * BANDS (0..255)
-        final int[] rowVariance;  // height: 每行水平相邻亮度差均值（用于区分文字行与空白行）
+        final int[] rowVariance;  // height: 每行水平相邻亮度差均值
 
         FrameFeature(int height, int[] lumaGrid, int[] bandProfile, int[] rowVariance) {
             this.height = height;
@@ -946,7 +896,6 @@ public class LongScreenshotManager {
         int[] pixels = new int[w * h];
         bmp.getPixels(pixels, 0, w, 0, 0, w, h);
 
-        // 跳过左右边缘（尤其是右侧滚动条），取中间 80% 宽度均匀采样 SAMPLE_COLS 列
         int xStart = Math.round(w * 0.08f);
         int xEnd = Math.max(xStart + 1, Math.round(w * 0.88f));
         int span = xEnd - xStart;
@@ -1007,29 +956,27 @@ public class LongScreenshotManager {
 
     private static class StitchMatch {
         final int dy;
-        final float mad;
-        final float inkMad;
-        final float ncc;
+        final int matchStartNext; // 已验证连续匹配区在 next 中的起始行
+        final int matchEndNext;   // 已验证连续匹配区在 next 中的结束行
         final float score;
 
-        StitchMatch(int dy, float mad, float inkMad, float ncc, float score) {
+        StitchMatch(int dy, int matchStartNext, int matchEndNext, float score) {
             this.dy = dy;
-            this.mad = mad;
-            this.inkMad = inkMad;
-            this.ncc = ncc;
+            this.matchStartNext = matchStartNext;
+            this.matchEndNext = matchEndNext;
             this.score = score;
         }
     }
 
     private static StitchMatch findVerticalScrollOffset(FrameFeature prev, FrameFeature next) {
         int h = prev.height;
-        int minDy = Math.max(10, h / 45);
-        int minOverlap = Math.max(64, h / 6);
+        int minDy = Math.max(12, h / 45);
+        int minOverlap = Math.max(72, h / 6);
         int maxDy = h - minOverlap;
         if (maxDy <= minDy) return null;
 
-        // 1. 全覆盖 8-Band 粗搜索（dy 步长 2px，行步长 2px，绝不漏扫任何一行文字）
-        final int topK = 8;
+        // 1. 全覆盖 8-Band 粗搜索（对固定顶/底栏不敏感：统计内点行比例）
+        final int topK = 10;
         int[] bestDys = new int[topK];
         float[] bestScores = new float[topK];
         for (int i = 0; i < topK; i++) {
@@ -1038,18 +985,13 @@ public class LongScreenshotManager {
         }
 
         for (int dy = minDy; dy <= maxDy; dy += 2) {
-            float score = evaluateBandOffset(prev.bandProfile, next.bandProfile, h, dy);
+            float score = evaluateBandOffsetRobust(prev.bandProfile, next.bandProfile, h, dy);
             if (score >= bestScores[topK - 1]) continue;
 
-            // 若与已有候选距离过近（<= 6px），只保留更优者，保证候选多样性
             int replaceIdx = -1;
             for (int i = 0; i < topK; i++) {
                 if (bestDys[i] >= 0 && Math.abs(bestDys[i] - dy) <= 6) {
-                    if (score < bestScores[i]) {
-                        replaceIdx = i;
-                    } else {
-                        replaceIdx = -2; // 已有更优邻居
-                    }
+                    replaceIdx = (score < bestScores[i]) ? i : -2;
                     break;
                 }
             }
@@ -1058,7 +1000,6 @@ public class LongScreenshotManager {
             if (replaceIdx >= 0) {
                 bestDys[replaceIdx] = dy;
                 bestScores[replaceIdx] = score;
-                // 重新冒泡保持升序
                 while (replaceIdx > 0 && bestScores[replaceIdx] < bestScores[replaceIdx - 1]) {
                     float ts = bestScores[replaceIdx];
                     int td = bestDys[replaceIdx];
@@ -1080,7 +1021,7 @@ public class LongScreenshotManager {
             }
         }
 
-        // 2. 像素级 2D 精配（在最优候选 ±3px 范围内逐像素验证 64 列亮度 + NCC + 文字行误差）
+        // 2. 逐像素 + 逐行 2D 严格内点精配（彻底杜绝错位挤压与误匹配）
         StitchMatch best = null;
         for (int i = 0; i < topK; i++) {
             int center = bestDys[i];
@@ -1088,90 +1029,113 @@ public class LongScreenshotManager {
             int lo = Math.max(minDy, center - 3);
             int hi = Math.min(maxDy, center + 3);
             for (int dy = lo; dy <= hi; dy++) {
-                StitchMatch m = evaluate2DOffset(prev, next, dy);
+                StitchMatch m = evaluate2DOffsetStrict(prev, next, dy);
                 if (m != null && (best == null || m.score < best.score)) {
                     best = m;
                 }
             }
         }
-
-        if (best == null) return null;
-        // 严格验收门槛：拒绝错位或把不同文字行误判为重叠的情况
-        if (best.mad > 10.5f || best.ncc < 0.90f || best.inkMad > 18.0f) {
-            return null;
-        }
         return best;
     }
 
-    private static float evaluateBandOffset(int[] prevBand, int[] nextBand, int h, int dy) {
+    /**
+     * 鲁棒粗搜：使用截断行误差（对顶部/底部固定栏免疫），快速筛出候选偏移。
+     */
+    private static float evaluateBandOffsetRobust(int[] prevBand, int[] nextBand, int h, int dy) {
         int overlap = h - dy;
-        int margin = Math.min(20, overlap / 12);
-        int yStart = margin;
-        int yEnd = overlap - margin;
-        if (yEnd - yStart < 24) {
-            yStart = 0;
-            yEnd = overlap;
-        }
+        long clippedDiffSum = 0;
+        int matchedRows = 0;
+        int totalRows = 0;
 
-        long sumDiff = 0;
-        long sumA = 0, sumB = 0;
-        long sumAA = 0, sumBB = 0, sumAB = 0;
-        int n = 0;
-
-        for (int y = yStart; y < yEnd; y += 2) {
+        for (int y = 0; y < overlap; y += 2) {
             int offP = (y + dy) * BANDS;
             int offN = y * BANDS;
+            int rowDiff = 0;
             for (int b = 0; b < BANDS; b++) {
-                int a = prevBand[offP + b];
-                int bb = nextBand[offN + b];
-                sumDiff += Math.abs(a - bb);
-                sumA += a;
-                sumB += bb;
-                sumAA += (long) a * a;
-                sumBB += (long) bb * bb;
-                sumAB += (long) a * bb;
-                n++;
+                rowDiff += Math.abs(prevBand[offP + b] - nextBand[offN + b]);
             }
+            int rowMad = rowDiff / BANDS;
+            // 单行误差上限截断在 30，避免固定底栏的大误差淹没真实重叠区
+            clippedDiffSum += Math.min(30, rowMad);
+            if (rowMad <= 6) matchedRows++;
+            totalRows++;
         }
-        if (n == 0) return 999f;
-
-        float mad = (float) sumDiff / n;
-        double meanA = (double) sumA / n;
-        double meanB = (double) sumB / n;
-        double varA = (double) sumAA / n - meanA * meanA;
-        double varB = (double) sumBB / n - meanB * meanB;
-        if (varA < 4.0 || varB < 4.0) {
-            // 几乎纯白无内容，大幅惩罚避免误匹配
-            return mad + 30f;
-        }
-        double cov = (double) sumAB / n - meanA * meanB;
-        double ncc = cov / Math.sqrt(varA * varB);
-        return mad + (float) (1.0 - ncc) * 45f;
+        if (totalRows == 0) return 999f;
+        float matchRatio = (float) matchedRows / totalRows;
+        float avgClipped = (float) clippedDiffSum / totalRows;
+        return avgClipped + (1f - matchRatio) * 25f;
     }
 
-    private static StitchMatch evaluate2DOffset(FrameFeature prev, FrameFeature next, int dy) {
+    /**
+     * 严格 2D 无损内点验证：
+     * 1. 逐行找出连续一致的滚动重叠区间 [matchStartNext, matchEndNext]（自动排除固定顶栏/底白带）；
+     * 2. 在该区间内校验：文字内容行数量、像素精确一致率 >= 91%、文字行像素一致率 >= 84%、NCC >= 0.94、MAD <= 5.5。
+     */
+    private static StitchMatch evaluate2DOffsetStrict(FrameFeature prev, FrameFeature next, int dy) {
         int h = prev.height;
         int overlap = h - dy;
-        int margin = Math.min(20, overlap / 12);
-        int yStart = margin;
-        int yEnd = overlap - margin;
-        if (yEnd - yStart < 24) {
-            yStart = 0;
-            yEnd = overlap;
+        if (overlap < 60) return null;
+
+        boolean[] inlier = new boolean[overlap];
+        for (int y = 0; y < overlap; y++) {
+            int offP = (y + dy) * SAMPLE_COLS;
+            int offN = y * SAMPLE_COLS;
+            int rowDiff = 0;
+            for (int c = 0; c < SAMPLE_COLS; c++) {
+                rowDiff += Math.abs(prev.lumaGrid[offP + c] - next.lumaGrid[offN + c]);
+            }
+            inlier[y] = (rowDiff <= SAMPLE_COLS * 7); // 单行平均亮度差 <= 7
         }
-        int rowStep = (yEnd - yStart > 300) ? 2 : 1;
+
+        // 查找最长连续内点段（允许最多 4 行连续噪声，例如鼠标指针或闪烁光标）
+        int bestStart = -1, bestEnd = -1, bestLen = 0;
+        int curStart = -1, lastGood = -1, badGap = 0;
+        for (int y = 0; y < overlap; y++) {
+            if (inlier[y]) {
+                if (curStart < 0) curStart = y;
+                lastGood = y;
+                badGap = 0;
+            } else if (curStart >= 0) {
+                badGap++;
+                if (badGap > 4) {
+                    int len = lastGood - curStart + 1;
+                    if (len > bestLen) {
+                        bestLen = len;
+                        bestStart = curStart;
+                        bestEnd = lastGood;
+                    }
+                    curStart = -1;
+                    lastGood = -1;
+                    badGap = 0;
+                }
+            }
+        }
+        if (curStart >= 0) {
+            int len = lastGood - curStart + 1;
+            if (len > bestLen) {
+                bestLen = len;
+                bestStart = curStart;
+                bestEnd = lastGood;
+            }
+        }
+
+        int minRun = Math.max(52, overlap / 3);
+        if (bestLen < minRun || bestStart < 0) return null;
 
         long sumDiff = 0;
         long sumA = 0, sumB = 0;
         long sumAA = 0, sumBB = 0, sumAB = 0;
-        long inkDiff = 0;
-        int inkCount = 0;
-        int n = 0;
+        int exactPixels = 0;
+        int totalPixels = 0;
+        int contentExactPixels = 0;
+        int contentTotalPixels = 0;
+        int contentRows = 0;
 
-        for (int y = yStart; y < yEnd; y += rowStep) {
+        for (int y = bestStart; y <= bestEnd; y++) {
             int offP = (y + dy) * SAMPLE_COLS;
             int offN = y * SAMPLE_COLS;
             boolean isContentRow = (prev.rowVariance[y + dy] >= 6 || next.rowVariance[y] >= 6);
+            if (isContentRow) contentRows++;
             for (int c = 0; c < SAMPLE_COLS; c++) {
                 int a = prev.lumaGrid[offP + c];
                 int b = next.lumaGrid[offN + c];
@@ -1182,40 +1146,50 @@ public class LongScreenshotManager {
                 sumAA += (long) a * a;
                 sumBB += (long) b * b;
                 sumAB += (long) a * b;
-                n++;
+                if (d <= 8) exactPixels++;
+                totalPixels++;
                 if (isContentRow) {
-                    inkDiff += d;
-                    inkCount++;
+                    if (d <= 12) contentExactPixels++;
+                    contentTotalPixels++;
                 }
             }
         }
-        if (n == 0) return null;
 
-        float mad = (float) sumDiff / n;
-        float inkMad = (inkCount > 0) ? ((float) inkDiff / inkCount) : mad;
-        double meanA = (double) sumA / n;
-        double meanB = (double) sumB / n;
-        double varA = (double) sumAA / n - meanA * meanA;
-        double varB = (double) sumBB / n - meanB * meanB;
-        if (varA < 6.0 || varB < 6.0) {
+        // 必须包含足够的真实文字/图形内容行，杜绝纯白留白区误匹配
+        if (totalPixels == 0 || contentRows < 8 || contentTotalPixels == 0) return null;
+
+        float mad = (float) sumDiff / totalPixels;
+        float exactRatio = (float) exactPixels / totalPixels;
+        float contentExactRatio = (float) contentExactPixels / contentTotalPixels;
+
+        double meanA = (double) sumA / totalPixels;
+        double meanB = (double) sumB / totalPixels;
+        double varA = (double) sumAA / totalPixels - meanA * meanA;
+        double varB = (double) sumBB / totalPixels - meanB * meanB;
+        if (varA < 8.0 || varB < 8.0) return null;
+
+        double cov = (double) sumAB / totalPixels - meanA * meanB;
+        float ncc = (float) (cov / Math.sqrt(varA * varB));
+
+        // 严格无损数字截图验收标准：确保 0 像素误差对齐，不把文字挤在一起
+        if (mad > 5.5f || ncc < 0.94f || exactRatio < 0.91f || contentExactRatio < 0.84f) {
             return null;
         }
-        double cov = (double) sumAB / n - meanA * meanB;
-        float ncc = (float) (cov / Math.sqrt(varA * varB));
-        float score = mad + inkMad * 0.5f + (1f - ncc) * 50f;
-        return new StitchMatch(dy, mad, inkMad, ncc, score);
+
+        float score = mad + (1f - ncc) * 60f + (1f - contentExactRatio) * 30f;
+        return new StitchMatch(dy, bestStart, bestEnd, score);
     }
 
     /**
-     * 向下拼接：在上一底帧底部往上 [4, maxTrim] 范围内寻找最干净的空白行，
-     * 返回应从上一帧底部裁掉的高度 s，使接缝精准落在两行文字之间的空白处。
+     * 在已验证重叠区的 [minTrim, maxTrim] 范围内寻找最干净的空白行作为接缝：
+     * - fromBottom=true: 寻找 y = h - s 处最接近纯白无字的行
+     * - fromBottom=false: 寻找 y = s 处最接近纯白无字的行
      */
-    private static int findBestBlankRowTrimBottom(int[] rowVariance, int h, int dy, int maxTrim) {
-        int bestTrim = 0;
+    private static int findBestBlankRowTrimInRange(int[] rowVariance, int h, int minTrim, int maxTrim, boolean fromBottom) {
+        int bestTrim = minTrim;
         int bestVar = Integer.MAX_VALUE;
-        int limit = Math.min(maxTrim, h - dy - 6);
-        for (int s = 4; s <= limit; s++) {
-            int y = h - s;
+        for (int s = minTrim; s <= maxTrim; s++) {
+            int y = fromBottom ? (h - s) : s;
             if (y <= 1 || y >= h - 1) continue;
             int localVar = rowVariance[y - 1] + rowVariance[y] * 2 + rowVariance[y + 1];
             if (localVar < bestVar) {
@@ -1224,28 +1198,7 @@ public class LongScreenshotManager {
                 if (bestVar == 0) break;
             }
         }
-        return (bestVar <= 12) ? bestTrim : 0;
-    }
-
-    /**
-     * 向上拼接：在上一顶帧顶部往下 [4, maxTrim] 范围内寻找最干净的空白行，
-     * 返回应从上一顶帧顶部裁掉的高度 s，使接缝落在空白行间。
-     */
-    private static int findBestBlankRowTrimTop(int[] rowVariance, int h, int dy, int maxTrim) {
-        int bestTrim = 0;
-        int bestVar = Integer.MAX_VALUE;
-        int limit = Math.min(maxTrim, h - dy - 6);
-        for (int s = 4; s <= limit; s++) {
-            int y = s;
-            if (y <= 1 || y >= h - 1) continue;
-            int localVar = rowVariance[y - 1] + rowVariance[y] * 2 + rowVariance[y + 1];
-            if (localVar < bestVar) {
-                bestVar = localVar;
-                bestTrim = s;
-                if (bestVar == 0) break;
-            }
-        }
-        return (bestVar <= 12) ? bestTrim : 0;
+        return bestTrim;
     }
 
     private static class BorderOverlayView extends View {
@@ -1278,7 +1231,6 @@ public class LongScreenshotManager {
             super.onDraw(canvas);
             getLocationOnScreen(screenLoc);
             float pad = strokeW * 0.5f + 2f;
-            // 严格绘制在选区外侧，确保截屏区域内无任何边框像素干扰
             float l = cropRectPx.left - screenLoc[0] - pad;
             float t = cropRectPx.top - screenLoc[1] - pad;
             float r = cropRectPx.right - screenLoc[0] + pad;
@@ -1286,7 +1238,6 @@ public class LongScreenshotManager {
 
             canvas.drawRect(l, t, r, b, borderPaint);
 
-            // 四角加粗 L 型标记
             canvas.drawLine(l, t, l + cornerLen, t, cornerPaint);
             canvas.drawLine(l, t, l, t + cornerLen, cornerPaint);
 

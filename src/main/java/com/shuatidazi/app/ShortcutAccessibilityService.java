@@ -1,7 +1,6 @@
 package com.shuatidazi.app;
 
 import android.accessibilityservice.AccessibilityService;
-import android.accessibilityservice.GestureDescription;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -9,7 +8,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.ColorSpace;
-import android.graphics.Path;
 import android.hardware.HardwareBuffer;
 import android.os.Build;
 import android.os.Bundle;
@@ -40,28 +38,6 @@ public class ShortcutAccessibilityService extends AccessibilityService {
 
     public static boolean isRunning() {
         return instance != null;
-    }
-
-    public static boolean performScrollSwipe(float x, float startY, float endY, long durationMs, Runnable onDone) {
-        ShortcutAccessibilityService svc = instance;
-        if (svc == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false;
-        Path path = new Path();
-        path.moveTo(x, startY);
-        path.lineTo(x, endY);
-        GestureDescription.StrokeDescription stroke =
-                new GestureDescription.StrokeDescription(path, 0L, Math.max(80L, durationMs));
-        GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
-        return svc.dispatchGesture(gesture, new GestureResultCallback() {
-            @Override
-            public void onCompleted(GestureDescription gestureDescription) {
-                if (onDone != null) onDone.run();
-            }
-
-            @Override
-            public void onCancelled(GestureDescription gestureDescription) {
-                if (onDone != null) onDone.run();
-            }
-        }, svc.mainHandler);
     }
 
     public static ShortcutAccessibilityService getInstance() {
