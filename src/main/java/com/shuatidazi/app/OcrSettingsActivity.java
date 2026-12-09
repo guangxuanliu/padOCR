@@ -61,7 +61,7 @@ public class OcrSettingsActivity extends Activity {
         spModel.setAdapter(adapter);
         c1.addView(spModel);
 
-        Button btnManageModels = UiKit.button(this, "🤖 模型与渠道管理（排序 / 增删 / API 导入导出）", UiKit.BLUE, "#FFFFFF");
+        Button btnManageModels = UiKit.button(this, "🤖 模型与渠道管理（排序 / 增删 / 渠道配置）", UiKit.BLUE, "#FFFFFF");
         btnManageModels.setTextSize(13.5f);
         LinearLayout.LayoutParams mmLp = UiKit.matchWrap(this, 8);
         mmLp.height = UiKit.dp(this, 42);
@@ -215,5 +215,6 @@ public class OcrSettingsActivity extends Activity {
                 .putBoolean(MainActivity.KEY_SHOW_VERIFY, cbVerify.isChecked())
                 .putBoolean(MainActivity.KEY_AUTO_FALLBACK, cbAutoFallback.isChecked())
                 .apply();
+        LocalDataStore.saveAsync(this);
     }
 }

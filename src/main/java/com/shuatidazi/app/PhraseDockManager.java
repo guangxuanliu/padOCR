@@ -3,9 +3,16 @@ package com.shuatidazi.app;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
@@ -39,19 +46,22 @@ public class PhraseDockManager {
     private static View expandedView;
     private static LinearLayout phrasesContainer;
     private static boolean isExpanded = false;
+    private static boolean isDraggingExpanded = false;
     private static int collapsedX = 0;
     private static int collapsedY = 0;
 
     // ---- 健康提醒联动 ----
     private static LinearLayout pillView;
-    private static GradientDrawable pillBg;
+    private static PillProgressDrawable pillBg;
     private static TextView badgeView;
     private static LinearLayout healthRow;
     private static TextView healthStatusTv;
+    private static HealthProgressBar healthProgressBar;
     private static android.animation.ObjectAnimator breathAnim;
     private static String lastBadge = null;
     private static int lastLevel = 0;
     private static String lastStatus = null;
+    private static float lastProgress = -1f;
 
     private static final Runnable hoverExpandRunnable = () -> {
         if (dockAppCtx != null && activeDockView != null && !isExpanded) {
@@ -187,16 +197,23 @@ public class PhraseDockManager {
             badgeView = null;
             healthRow = null;
             healthStatusTv = null;
+            healthProgressBar = null;
             isExpanded = false;
+            isDraggingExpanded = false;
         }
     }
 
-    /** level: 0 正常 1 预警(橙) 2 到点(红) 3 暂停(灰) 4 休息中(绿)；badge==null 隐藏角标。 */
-    public static void updateHealth(final String badge, final int level, final String status) {
+    /** level: 0 正常 1 预警(橙) 2 到点(红) 3 暂停(灰) 4 休息中(绿)；badge==null 隐藏角标；progress: 0..1 或 <0 隐藏进度条。 */
+    public static void updateHealth(final String badge, final int level, final String status, final float progress) {
         lastBadge = badge;
         lastLevel = level;
         lastStatus = status;
+        lastProgress = progress;
         mainHandler.post(PhraseDockManager::applyHealth);
+    }
+
+    public static void updateHealth(final String badge, final int level, final String status) {
+        updateHealth(badge, level, status, -1f);
     }
 
     private static void stopBreath() {
@@ -213,26 +230,58 @@ public class PhraseDockManager {
         if (lastBadge == null) {
             badgeView.setVisibility(View.GONE);
             stopBreath();
-            pillBg.setColor(Color.parseColor("#E61E293B"));
-            pillBg.setStroke(MainActivity.dp(ctx, 1), Color.parseColor("#60A5FA"));
+            pillBg.setStyle(
+                    Color.parseColor("#E61E293B"),
+                    Color.parseColor("#60A5FA"),
+                    Color.parseColor("#60A5FA"),
+                    -1f,
+                    false);
         } else {
             badgeView.setText(lastBadge);
             badgeView.setVisibility(View.VISIBLE);
             String bg = "#E61E293B";
             String stroke = "#60A5FA";
+            String barColor = "#60A5FA";
             boolean breath = false;
+            boolean highlightFill = false;
             switch (lastLevel) {
-                case 1: bg = "#E6EA580C"; stroke = "#FDBA74"; breath = true; break;
-                case 2: bg = "#E6DC2626"; stroke = "#FCA5A5"; breath = true; break;
-                case 3: bg = "#E6475569"; stroke = "#94A3B8"; break;
-                case 4: bg = "#E6047857"; stroke = "#6EE7B7"; break;
-                default: break;
+                case 1:
+                    bg = "#E6EA580C";
+                    stroke = "#FDBA74";
+                    barColor = "#FDE047";
+                    breath = true;
+                    highlightFill = true;
+                    break;
+                case 2:
+                    bg = "#E6DC2626";
+                    stroke = "#FCA5A5";
+                    barColor = "#FECACA";
+                    breath = true;
+                    highlightFill = true;
+                    break;
+                case 3:
+                    bg = "#E6475569";
+                    stroke = "#94A3B8";
+                    barColor = "#CBD5E1";
+                    break;
+                case 4:
+                    bg = "#E6047857";
+                    stroke = "#6EE7B7";
+                    barColor = "#6EE7B7";
+                    highlightFill = true;
+                    break;
+                default:
+                    break;
             }
-            pillBg.setColor(Color.parseColor(bg));
-            pillBg.setStroke(MainActivity.dp(ctx, 1), Color.parseColor(stroke));
+            pillBg.setStyle(
+                    Color.parseColor(bg),
+                    Color.parseColor(stroke),
+                    Color.parseColor(barColor),
+                    lastProgress,
+                    highlightFill);
             if (breath) {
                 if (breathAnim == null) {
-                    breathAnim = android.animation.ObjectAnimator.ofFloat(pillView, "alpha", 1f, 0.55f);
+                    breathAnim = android.animation.ObjectAnimator.ofFloat(pillView, "alpha", 1f, 0.58f);
                     breathAnim.setDuration(900);
                     breathAnim.setRepeatCount(android.animation.ObjectAnimator.INFINITE);
                     breathAnim.setRepeatMode(android.animation.ObjectAnimator.REVERSE);
@@ -245,6 +294,20 @@ public class PhraseDockManager {
         if (healthRow != null) {
             healthRow.setVisibility(lastStatus == null ? View.GONE : View.VISIBLE);
             if (lastStatus != null && healthStatusTv != null) healthStatusTv.setText("⏱ " + lastStatus);
+            if (healthProgressBar != null) {
+                if (lastProgress >= 0f) {
+                    healthProgressBar.setVisibility(View.VISIBLE);
+                    int fillColor = Color.parseColor(
+                            lastLevel == 1 ? "#EA580C"
+                                    : lastLevel == 2 ? "#DC2626"
+                                    : lastLevel == 4 ? "#059669"
+                                    : lastLevel == 3 ? "#64748B"
+                                    : "#2563EB");
+                    healthProgressBar.setProgress(lastProgress, fillColor);
+                } else {
+                    healthProgressBar.setVisibility(View.GONE);
+                }
+            }
         }
     }
 
@@ -270,12 +333,9 @@ public class PhraseDockManager {
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
         pill.setElevation(MainActivity.dp(ctx, 8));
-        pill.setPadding(MainActivity.dp(ctx, 11), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 12), MainActivity.dp(ctx, 8));
+        pill.setPadding(MainActivity.dp(ctx, 11), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 12), MainActivity.dp(ctx, 9));
 
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor("#E61E293B"));
-        bg.setCornerRadius(MainActivity.dp(ctx, 20));
-        bg.setStroke(MainActivity.dp(ctx, 1), Color.parseColor("#60A5FA"));
+        PillProgressDrawable bg = new PillProgressDrawable(ctx);
         pill.setBackground(bg);
 
         TextView tv = new TextView(ctx);
@@ -373,11 +433,68 @@ public class PhraseDockManager {
         header.setBackground(headerBg);
 
         TextView tvTitle = new TextView(ctx);
-        tvTitle.setText("💬 常用语（点击插入）");
+        tvTitle.setText("⠿ 💬 常用语（可拖动）");
         tvTitle.setTextColor(Color.parseColor("#1E293B"));
         tvTitle.setTextSize(12.5f);
         tvTitle.setTypeface(null, Typeface.BOLD);
         header.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        // 允许直接拖动展开面板的标题栏，鼠标悬浮展开后也能随时拖动位置
+        final int touchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
+        header.setOnTouchListener(new View.OnTouchListener() {
+            private float downRawX, downRawY;
+            private int startX, startY;
+            private boolean moved;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                if (activeDockLp == null || activeDockWm == null || activeDockView == null) return false;
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        mainHandler.removeCallbacks(collapseRunnable);
+                        downRawX = e.getRawX();
+                        downRawY = e.getRawY();
+                        startX = activeDockLp.x;
+                        startY = activeDockLp.y;
+                        moved = false;
+                        isDraggingExpanded = true;
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = e.getRawX() - downRawX;
+                        float dy = e.getRawY() - downRawY;
+                        if (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop) {
+                            moved = true;
+                        }
+                        if (moved) {
+                            mainHandler.removeCallbacks(collapseRunnable);
+                            DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+                            int w = Math.max(activeDockView.getWidth(), MainActivity.dp(ctx, 220));
+                            int h = Math.max(activeDockView.getHeight(), MainActivity.dp(ctx, 120));
+                            int statusBarH = MainActivity.getStatusBarHeight(ctx);
+                            int maxX = Math.max(0, dm.widthPixels - w);
+                            int maxY = Math.max(statusBarH, dm.heightPixels - h);
+                            activeDockLp.x = MainActivity.clamp(startX + Math.round(dx), 0, maxX);
+                            activeDockLp.y = MainActivity.clamp(startY + Math.round(dy), statusBarH, maxY);
+                            try {
+                                activeDockWm.updateViewLayout(activeDockView, activeDockLp);
+                            } catch (Exception ignored) {
+                            }
+                            syncCollapsedAnchorFromExpanded(ctx, w);
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        isDraggingExpanded = false;
+                        if (moved) {
+                            saveCollapsedPos(ctx, collapsedX, collapsedY);
+                        }
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        });
 
         Button btnManage = MainActivity.createActionButton(ctx, "管理", "#DBEAFE", "#1D4ED8");
         btnManage.setTextSize(11.5f);
@@ -428,6 +545,12 @@ public class PhraseDockManager {
         healthStatusTv.setTextColor(Color.parseColor("#9A3412"));
         healthStatusTv.setTextSize(12);
         healthRow.addView(healthStatusTv);
+
+        healthProgressBar = new HealthProgressBar(ctx);
+        LinearLayout.LayoutParams hpLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, MainActivity.dp(ctx, 5));
+        hpLp.topMargin = MainActivity.dp(ctx, 5);
+        healthRow.addView(healthProgressBar, hpLp);
         LinearLayout btns = new LinearLayout(ctx);
         btns.setOrientation(LinearLayout.HORIZONTAL);
         String[] names = {"立即休息", "重置计时", "切换坐/站"};
@@ -587,6 +710,23 @@ public class PhraseDockManager {
         }
     }
 
+    private static void syncCollapsedAnchorFromExpanded(Context ctx, int panelW) {
+        if (activeDockLp == null) return;
+        DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+        int colW = (collapsedView != null && collapsedView.getWidth() > 0)
+                ? collapsedView.getWidth()
+                : MainActivity.dp(ctx, 88);
+        int maxColX = Math.max(0, dm.widthPixels - colW);
+        int statusBarH = MainActivity.getStatusBarHeight(ctx);
+        int maxColY = Math.max(statusBarH, dm.heightPixels - MainActivity.dp(ctx, 52));
+        // 若面板偏右，收起后让悬浮球贴齐面板右上角；偏左则贴齐左上角
+        int anchorX = (activeDockLp.x + panelW / 2 > dm.widthPixels / 2)
+                ? (activeDockLp.x + panelW - colW)
+                : activeDockLp.x;
+        collapsedX = MainActivity.clamp(anchorX, 0, maxColX);
+        collapsedY = MainActivity.clamp(activeDockLp.y, statusBarH, maxColY);
+    }
+
     private static void saveCollapsedPos(Context ctx, int x, int y) {
         DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
         String prefix = (dm.widthPixels > dm.heightPixels) ? "dock_l_" : "dock_p_";
@@ -609,7 +749,7 @@ public class PhraseDockManager {
                     mainHandler.removeCallbacks(collapseRunnable);
                     if (!isExpanded) {
                         mainHandler.removeCallbacks(hoverExpandRunnable);
-                        mainHandler.postDelayed(hoverExpandRunnable, 120);
+                        mainHandler.postDelayed(hoverExpandRunnable, 350);
                     }
                     break;
                 case MotionEvent.ACTION_HOVER_MOVE:
@@ -617,7 +757,7 @@ public class PhraseDockManager {
                     break;
                 case MotionEvent.ACTION_HOVER_EXIT:
                     mainHandler.removeCallbacks(hoverExpandRunnable);
-                    if (isExpanded) {
+                    if (isExpanded && !isDraggingExpanded) {
                         mainHandler.removeCallbacks(collapseRunnable);
                         mainHandler.postDelayed(collapseRunnable, 360);
                     }
@@ -639,6 +779,131 @@ public class PhraseDockManager {
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
             int clampedSpec = MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST);
             super.onMeasure(widthMeasureSpec, clampedSpec);
+        }
+    }
+
+    /** 悬浮球背景：圆角胶囊 + 裁剪贴合的底部进度条与微亮填充。 */
+    private static class PillProgressDrawable extends Drawable {
+        private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fillOverlayPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint barPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private final Path clipPath = new Path();
+        private final float radiusPx;
+        private final float strokePx;
+        private final float barHeightPx;
+        private float progress = -1f;
+        private boolean highlightFill = false;
+
+        PillProgressDrawable(Context ctx) {
+            radiusPx = MainActivity.dp(ctx, 20);
+            strokePx = MainActivity.dp(ctx, 1);
+            barHeightPx = Math.max(MainActivity.dp(ctx, 3), Math.round(3.5f * ctx.getResources().getDisplayMetrics().density));
+            bgPaint.setStyle(Paint.Style.FILL);
+            bgPaint.setColor(Color.parseColor("#E61E293B"));
+            fillOverlayPaint.setStyle(Paint.Style.FILL);
+            fillOverlayPaint.setColor(Color.argb(46, 255, 255, 255));
+            trackPaint.setStyle(Paint.Style.FILL);
+            trackPaint.setColor(Color.argb(60, 255, 255, 255));
+            barPaint.setStyle(Paint.Style.FILL);
+            barPaint.setColor(Color.parseColor("#60A5FA"));
+            strokePaint.setStyle(Paint.Style.STROKE);
+            strokePaint.setStrokeWidth(strokePx);
+            strokePaint.setColor(Color.parseColor("#60A5FA"));
+        }
+
+        void setStyle(int bgColor, int strokeColor, int barColor, float progress, boolean highlightFill) {
+            bgPaint.setColor(bgColor);
+            strokePaint.setColor(strokeColor);
+            barPaint.setColor(barColor);
+            this.progress = progress;
+            this.highlightFill = highlightFill;
+            invalidateSelf();
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            if (b.isEmpty()) return;
+            float inset = strokePx * 0.5f;
+            rect.set(b.left + inset, b.top + inset, b.right - inset, b.bottom - inset);
+
+            canvas.drawRoundRect(rect, radiusPx, radiusPx, bgPaint);
+
+            if (progress >= 0f) {
+                float p = Math.max(0f, Math.min(1f, progress));
+                clipPath.reset();
+                clipPath.addRoundRect(rect, radiusPx, radiusPx, Path.Direction.CW);
+                int save = canvas.save();
+                canvas.clipPath(clipPath);
+
+                float fillRight = rect.left + rect.width() * p;
+                if (highlightFill && p > 0f) {
+                    canvas.drawRect(rect.left, rect.top, fillRight, rect.bottom, fillOverlayPaint);
+                }
+                float barTop = rect.bottom - barHeightPx;
+                canvas.drawRect(rect.left, barTop, rect.right, rect.bottom, trackPaint);
+                if (p > 0f) {
+                    canvas.drawRect(rect.left, barTop, fillRight, rect.bottom, barPaint);
+                }
+                canvas.restoreToCount(save);
+            }
+
+            canvas.drawRoundRect(rect, radiusPx, radiusPx, strokePaint);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            bgPaint.setAlpha(alpha);
+            invalidateSelf();
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter colorFilter) {
+            bgPaint.setColorFilter(colorFilter);
+            invalidateSelf();
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    /** 展开面板内的圆角水平进度条。 */
+    private static class HealthProgressBar extends View {
+        private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private float progress = 0f;
+
+        HealthProgressBar(Context ctx) {
+            super(ctx);
+            trackPaint.setColor(Color.parseColor("#FED7AA"));
+            fillPaint.setColor(Color.parseColor("#EA580C"));
+        }
+
+        void setProgress(float progress, int fillColor) {
+            this.progress = Math.max(0f, Math.min(1f, progress));
+            fillPaint.setColor(fillColor);
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            float r = h * 0.5f;
+            rect.set(0, 0, w, h);
+            canvas.drawRoundRect(rect, r, r, trackPaint);
+            if (progress > 0f) {
+                float fw = Math.max(h, w * progress);
+                rect.set(0, 0, Math.min(w, fw), h);
+                canvas.drawRoundRect(rect, r, r, fillPaint);
+            }
         }
     }
 }

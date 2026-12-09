@@ -1,31 +1,18 @@
 package com.shuatidazi.app;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
-import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.net.Uri;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
-import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import android.widget.Toast;
 
-import java.io.BufferedReader;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
-
-/** 各页面共用的 UI 小工具与文件读写工具（纯代码布局，无 XML 依赖）。 */
+/** 各页面共用的 UI 小工具（纯代码布局，无 XML 依赖）。 */
 public final class UiKit {
     private UiKit() {}
 
@@ -127,146 +114,5 @@ public final class UiKit {
             }
         }
         return bar;
-    }
-
-    // ---------------- 文件读写（SAF） ----------------
-
-    public static void pickExportFile(Activity act, String fileName, String mime, int requestCode) {
-        try {
-            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType(mime);
-            intent.putExtra(Intent.EXTRA_TITLE, fileName);
-            act.startActivityForResult(intent, requestCode);
-        } catch (Exception e) {
-            Toast.makeText(act, "❌ 无法打开文件选择器: " + e.getMessage(), Toast.LENGTH_LONG).show();
-        }
-    }
-
-    public static void pickImportFile(Activity act, int requestCode) {
-        try {
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType("*/*");
-            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain", "*/*"});
-            act.startActivityForResult(intent, requestCode);
-        } catch (Exception e) {
-            Toast.makeText(act, "❌ 无法打开文件选择器: " + e.getMessage(), Toast.LENGTH_LONG).show();
-        }
-    }
-
-    public static String readText(Context ctx, Uri uri) throws Exception {
-        try (InputStream is = ctx.getContentResolver().openInputStream(uri)) {
-            if (is == null) throw new Exception("无法读取文件");
-            BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = br.readLine()) != null) {
-                sb.append(line).append("\n");
-            }
-            return sb.toString();
-        }
-    }
-
-    public static void writeText(Context ctx, Uri uri, String content) throws Exception {
-        try (OutputStream os = ctx.getContentResolver().openOutputStream(uri)) {
-            if (os == null) throw new Exception("无法写入文件");
-            os.write(content.getBytes(StandardCharsets.UTF_8));
-            os.flush();
-        }
-    }
-
-    // ---------------- 统一导入导出弹窗 ----------------
-
-    public interface TextCallback {
-        void onText(String text);
-    }
-
-    /** 统一导出菜单：本地 JSON 文件 / 复制 JSON 到剪贴板。 */
-    public static void showExportMenu(final Activity act, String title, final String fileName,
-                                      final String jsonContent, final String copyToast, final int reqCode) {
-        String[] options = {"💾 导出为本地 JSON 文件", "📋 复制 JSON 到剪贴板"};
-        new AlertDialog.Builder(act)
-                .setTitle(title)
-                .setItems(options, (d, which) -> {
-                    if (which == 0) {
-                        pickExportFile(act, fileName, "application/json", reqCode);
-                    } else {
-                        MainActivity.copyText(act, jsonContent, copyToast);
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    /** 统一导入菜单：本地 JSON 文件 / 剪贴板粘贴导入。 */
-    public static void showImportMenu(final Activity act, String title, final int reqCode,
-                                      final String pasteHint, final boolean jsonOnlyPrefill,
-                                      final TextCallback onText) {
-        String[] options = {"📂 从本地 JSON 文件导入", "📋 从剪贴板 / 文本粘贴导入"};
-        new AlertDialog.Builder(act)
-                .setTitle(title)
-                .setItems(options, (d, which) -> {
-                    if (which == 0) {
-                        pickImportFile(act, reqCode);
-                    } else {
-                        showPasteImportDialog(act, pasteHint, jsonOnlyPrefill, onText);
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    private static void showPasteImportDialog(final Activity act, String hint,
-                                              boolean jsonOnlyPrefill, final TextCallback onText) {
-        final EditText et = new EditText(act);
-        et.setMinLines(6);
-        et.setMaxLines(12);
-        et.setGravity(Gravity.TOP | Gravity.START);
-        et.setHint(hint);
-
-        try {
-            ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null && cm.hasPrimaryClip()) {
-                ClipData clip = cm.getPrimaryClip();
-                if (clip != null && clip.getItemCount() > 0 && clip.getItemAt(0).getText() != null) {
-                    String clipText = clip.getItemAt(0).getText().toString().trim();
-                    if (!clipText.isEmpty() && (!jsonOnlyPrefill || clipText.startsWith("{") || clipText.startsWith("["))) {
-                        et.setText(clipText);
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-
-        LinearLayout box = new LinearLayout(act);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(act, 16);
-        box.setPadding(pad, pad, pad, pad);
-        box.addView(et, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        new AlertDialog.Builder(act)
-                .setTitle("粘贴内容导入")
-                .setView(box)
-                .setPositiveButton("解析导入", (d, w) -> onText.onText(et.getText().toString()))
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    /** 统一导入确认弹窗：右侧「覆盖替换」，左侧「追加合并」，统一交互与位置。 */
-    public static void showImportConfirm(Activity act, String title, String summary,
-                                         String overwriteDesc, String mergeDesc,
-                                         final Runnable onOverwrite, final Runnable onMerge) {
-        String msg = (summary == null || summary.isEmpty() ? "" : summary + "\n\n")
-                + "• 覆盖替换：" + overwriteDesc + "\n"
-                + "• 追加合并：" + mergeDesc;
-        new AlertDialog.Builder(act)
-                .setTitle(title)
-                .setMessage(msg)
-                .setPositiveButton("覆盖替换", (d, w) -> onOverwrite.run())
-                .setNeutralButton("追加合并", (d, w) -> onMerge.run())
-                .setNegativeButton("取消", null)
-                .show();
     }
 }

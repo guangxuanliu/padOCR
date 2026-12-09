@@ -2,14 +2,9 @@ package com.shuatidazi.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ClipData;
-import android.content.ClipboardManager;
-import android.content.Context;
-import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.net.Uri;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -23,18 +18,10 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.BufferedReader;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
 public class PhraseManagerActivity extends Activity {
-    private static final int REQ_EXPORT_JSON = 1001;
-    private static final int REQ_IMPORT_JSON = 1002;
-
     private List<PhraseStore.Phrase> phrases;
     private ScrollView scrollView;
     private LinearLayout listContainer;
@@ -62,28 +49,6 @@ public class PhraseManagerActivity extends Activity {
         tvTitle.setTextSize(16.5f);
         tvTitle.setTypeface(null, Typeface.BOLD);
         topBar.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button btnImport = MainActivity.createActionButton(this, "导入", "#DBEAFE", "#1D4ED8");
-        btnImport.setTextSize(12.5f);
-        btnImport.setMinWidth(0);
-        btnImport.setMinimumWidth(0);
-        btnImport.setPadding(dp(10), 0, dp(10), 0);
-        btnImport.setOnClickListener(v -> showImportMenu());
-        LinearLayout.LayoutParams impLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-        impLp.rightMargin = dp(6);
-        topBar.addView(btnImport, impLp);
-
-        Button btnExport = MainActivity.createActionButton(this, "导出", "#DCFCE7", "#15803D");
-        btnExport.setTextSize(12.5f);
-        btnExport.setMinWidth(0);
-        btnExport.setMinimumWidth(0);
-        btnExport.setPadding(dp(10), 0, dp(10), 0);
-        btnExport.setOnClickListener(v -> showExportMenu());
-        LinearLayout.LayoutParams expLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-        expLp.rightMargin = dp(6);
-        topBar.addView(btnExport, expLp);
 
         Button btnAdd = MainActivity.createActionButton(this, "+ 添加", "#2563EB", "#FFFFFF");
         btnAdd.setTextSize(12.5f);
@@ -400,83 +365,6 @@ public class PhraseManagerActivity extends Activity {
     private void persistAndSync() {
         PhraseStore.save(this, phrases);
         PhraseDockManager.refreshIfVisible(this);
-    }
-
-    private void showExportMenu() {
-        if (phrases.isEmpty()) {
-            Toast.makeText(this, "当前没有可导出的常用语", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        UiKit.showExportMenu(
-                this,
-                "导出常用语 (" + phrases.size() + " 条)",
-                "刷题搭子_常用语.json",
-                PhraseStore.exportJson(phrases),
-                "✅ 已复制常用语 JSON 到剪贴板",
-                REQ_EXPORT_JSON);
-    }
-
-    private void showImportMenu() {
-        UiKit.showImportMenu(
-                this,
-                "导入常用语",
-                REQ_IMPORT_JSON,
-                "粘贴导出的常用语 JSON...",
-                true,
-                this::handleImportedJson);
-    }
-
-    private void handleImportedJson(String rawJson) {
-        try {
-            final List<PhraseStore.Phrase> imported = PhraseStore.parseJson(rawJson);
-            if (imported.isEmpty()) {
-                Toast.makeText(this, "未解析到有效常用语", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            UiKit.showImportConfirm(
-                    this,
-                    "确认导入 " + imported.size() + " 条常用语",
-                    "解析到 " + imported.size() + " 条常用语。",
-                    "清空现有列表后替换为导入内容",
-                    "保留现有常用语并去重追加",
-                    () -> {
-                        phrases.clear();
-                        phrases.addAll(imported);
-                        persistAndSync();
-                        renderList();
-                        Toast.makeText(this, "✅ 已覆盖导入 " + phrases.size() + " 条常用语", Toast.LENGTH_LONG).show();
-                    },
-                    () -> {
-                        int added = PhraseStore.mergePhrases(phrases, imported);
-                        persistAndSync();
-                        renderList();
-                        Toast.makeText(this, "✅ 已新增 " + added + " 条常用语（共 " + phrases.size() + " 条）", Toast.LENGTH_LONG).show();
-                    });
-        } catch (Exception e) {
-            Toast.makeText(this, "❌ JSON 解析失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
-        }
-    }
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
-        Uri uri = data.getData();
-
-        if (requestCode == REQ_EXPORT_JSON) {
-            try {
-                UiKit.writeText(this, uri, PhraseStore.exportJson(phrases));
-                Toast.makeText(this, "✅ 已导出 " + phrases.size() + " 条常用语到本地文件", Toast.LENGTH_LONG).show();
-            } catch (Exception e) {
-                Toast.makeText(this, "❌ 导出失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
-            }
-        } else if (requestCode == REQ_IMPORT_JSON) {
-            try {
-                handleImportedJson(UiKit.readText(this, uri));
-            } catch (Exception e) {
-                Toast.makeText(this, "❌ 读取文件失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
-            }
-        }
     }
 
     private int dp(int v) {

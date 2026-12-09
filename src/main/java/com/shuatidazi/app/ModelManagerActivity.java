@@ -2,14 +2,9 @@ package com.shuatidazi.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ClipData;
-import android.content.ClipboardManager;
-import android.content.Context;
-import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.net.Uri;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -26,18 +21,10 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.BufferedReader;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
 public class ModelManagerActivity extends Activity {
-    private static final int REQ_EXPORT_MODELS = 2001;
-    private static final int REQ_IMPORT_MODELS = 2002;
-
     private static final int TAB_MODELS = 0;
     private static final int TAB_PROVIDERS = 1;
 
@@ -76,20 +63,6 @@ public class ModelManagerActivity extends Activity {
         tvTitle.setTextSize(16.5f);
         tvTitle.setTypeface(null, Typeface.BOLD);
         topBar.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button btnImport = makeCompactBtn("导入", "#DBEAFE", "#1D4ED8");
-        btnImport.setOnClickListener(v -> showImportMenu());
-        LinearLayout.LayoutParams impLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-        impLp.rightMargin = dp(6);
-        topBar.addView(btnImport, impLp);
-
-        Button btnExport = makeCompactBtn("导出", "#DCFCE7", "#15803D");
-        btnExport.setOnClickListener(v -> showExportMenu());
-        LinearLayout.LayoutParams expLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-        expLp.rightMargin = dp(6);
-        topBar.addView(btnExport, expLp);
 
         Button btnDone = makeCompactBtn("完成", "#E2E8F0", "#1E293B");
         btnDone.setOnClickListener(v -> finish());
@@ -716,75 +689,6 @@ public class ModelManagerActivity extends Activity {
             });
         }
         builder.show();
-    }
-
-    private void showExportMenu() {
-        String json = ModelStore.exportConfigJson(this);
-        UiKit.showExportMenu(
-                this,
-                "导出模型与 API 配置",
-                "刷题搭子_模型配置.json",
-                json,
-                "✅ 已复制配置 JSON（含 API Key，请注意保管）",
-                REQ_EXPORT_MODELS);
-    }
-
-    private void showImportMenu() {
-        UiKit.showImportMenu(
-                this,
-                "导入模型与 API 配置",
-                REQ_IMPORT_MODELS,
-                "粘贴导出的模型配置 JSON...",
-                true,
-                this::handleImportedJson);
-    }
-
-    private void handleImportedJson(String rawJson) {
-        try {
-            final ModelStore.ParsedImport parsed = ModelStore.parseConfigJson(rawJson);
-            UiKit.showImportConfirm(
-                    this,
-                    "确认导入配置",
-                    "解析到 " + parsed.providers.size() + " 个渠道、" + parsed.models.size() + " 个模型。",
-                    "完全恢复备份的渠道顺序、API Key 与模型顺序",
-                    "仅补充当前空白的 Key 并追加缺失模型",
-                    () -> {
-                        ModelStore.applyImportOverwrite(this, parsed);
-                        reloadData();
-                        renderCurrentList();
-                        Toast.makeText(this, "✅ 已覆盖导入模型与 API 配置", Toast.LENGTH_LONG).show();
-                    },
-                    () -> {
-                        ModelStore.applyImportMerge(this, parsed);
-                        reloadData();
-                        renderCurrentList();
-                        Toast.makeText(this, "✅ 已合并导入模型与 API 配置", Toast.LENGTH_LONG).show();
-                    });
-        } catch (Exception e) {
-            Toast.makeText(this, "❌ JSON 解析失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
-        }
-    }
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
-        Uri uri = data.getData();
-
-        if (requestCode == REQ_EXPORT_MODELS) {
-            try {
-                UiKit.writeText(this, uri, ModelStore.exportConfigJson(this));
-                Toast.makeText(this, "✅ 已导出模型与 API 配置到本地文件", Toast.LENGTH_LONG).show();
-            } catch (Exception e) {
-                Toast.makeText(this, "❌ 导出失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
-            }
-        } else if (requestCode == REQ_IMPORT_MODELS) {
-            try {
-                handleImportedJson(UiKit.readText(this, uri));
-            } catch (Exception e) {
-                Toast.makeText(this, "❌ 读取文件失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
-            }
-        }
     }
 
     private void persistProviders() {

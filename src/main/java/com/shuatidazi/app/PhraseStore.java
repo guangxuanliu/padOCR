@@ -69,6 +69,7 @@ public class PhraseStore {
                 .edit()
                 .putString(KEY_PHRASES, arr.toString())
                 .apply();
+        LocalDataStore.saveAsync(ctx);
     }
 
     private static JSONArray toJsonArray(List<Phrase> list) {
@@ -83,64 +84,5 @@ public class PhraseStore {
             }
         }
         return arr;
-    }
-
-    public static String exportJson(List<Phrase> list) {
-        try {
-            JSONObject root = new JSONObject();
-            root.put("version", 1);
-            root.put("phrases", toJsonArray(list));
-            return root.toString(2);
-        } catch (Exception e) {
-            return toJsonArray(list).toString();
-        }
-    }
-
-    public static List<Phrase> parseJson(String raw) throws Exception {
-        if (raw == null || raw.trim().isEmpty()) {
-            throw new Exception("内容为空");
-        }
-        String trimmed = raw.trim();
-        JSONArray arr;
-        if (trimmed.startsWith("{")) {
-            JSONObject root = new JSONObject(trimmed);
-            arr = root.optJSONArray("phrases");
-            if (arr == null) {
-                throw new Exception("JSON 中缺少 phrases 数组");
-            }
-        } else {
-            arr = new JSONArray(trimmed);
-        }
-        List<Phrase> result = new ArrayList<>();
-        for (int i = 0; i < arr.length(); i++) {
-            JSONObject obj = arr.optJSONObject(i);
-            if (obj == null) continue;
-            String t = obj.optString("title", "").trim();
-            String c = obj.optString("content", "");
-            if (!c.trim().isEmpty()) {
-                result.add(new Phrase(t, c));
-            }
-        }
-        return result;
-    }
-
-    public static int mergePhrases(List<Phrase> target, List<Phrase> incoming) {
-        int added = 0;
-        for (Phrase in : incoming) {
-            boolean dup = false;
-            for (Phrase ex : target) {
-                String exT = ex.title == null ? "" : ex.title.trim();
-                String inT = in.title == null ? "" : in.title.trim();
-                if (exT.equals(inT) && ex.content.equals(in.content)) {
-                    dup = true;
-                    break;
-                }
-            }
-            if (!dup) {
-                target.add(new Phrase(in.title, in.content));
-                added++;
-            }
-        }
-        return added;
     }
 }

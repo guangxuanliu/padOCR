@@ -21,6 +21,9 @@ import android.widget.Toast;
 public class HomeActivity extends Activity {
     private LinearLayout permContainer;
     private SharedPreferences sp;
+    private CheckBox cbAltA;
+    private CheckBox cbPhraseDock;
+    private boolean syncingUi = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -47,8 +50,10 @@ public class HomeActivity extends Activity {
         // 快捷开关
         LinearLayout toggles = UiKit.card(this);
         toggles.addView(UiKit.text(this, "快捷功能", 14.5f, UiKit.TEXT_MAIN, true));
-        toggles.addView(switchRow("键盘 Alt + A 全局区域截屏直达软件", MainActivity.KEY_ENABLE_ALT_A, false));
-        toggles.addView(switchRow("桌面悬浮常用语球（点击展开，直接插入光标）", MainActivity.KEY_ENABLE_PHRASE_DOCK, true));
+        cbAltA = switchRow("键盘 Alt + A 全局区域截屏直达软件", MainActivity.KEY_ENABLE_ALT_A, false);
+        cbPhraseDock = switchRow("桌面悬浮常用语球（点击展开，直接插入光标）", MainActivity.KEY_ENABLE_PHRASE_DOCK, true);
+        toggles.addView(cbAltA);
+        toggles.addView(cbPhraseDock);
         body.addView(toggles, UiKit.matchWrap(this, 12));
 
         // 功能入口
@@ -56,7 +61,7 @@ public class HomeActivity extends Activity {
         menu.setPadding(UiKit.dp(this, 4), UiKit.dp(this, 4), UiKit.dp(this, 4), UiKit.dp(this, 4));
         menu.addView(menuRow("🔍", "文字识别设置", "API Key · 渠道与模型 · 识别行为", OcrSettingsActivity.class));
         menu.addView(divider());
-        menu.addView(menuRow("💬", "常用语管理", "编辑 · 排序 · 导入导出", PhraseManagerActivity.class));
+        menu.addView(menuRow("💬", "常用语管理", "编辑 · 排序 · 自动本地持久化", PhraseManagerActivity.class));
         menu.addView(divider());
         menu.addView(menuRow("🧘", "久坐提醒", "定时休息 · 拉伸清单 · 一键复位", HealthSettingsActivity.class));
         menu.addView(divider());
@@ -72,8 +77,31 @@ public class HomeActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (LocalDataStore.syncOnStartup(this)) {
+            refreshToggleStates();
+            Toast.makeText(this, "✅ 已从本地持久化文件自动恢复数据", Toast.LENGTH_LONG).show();
+        }
         renderPermissions();
         PhraseDockManager.syncWithPreference(getApplicationContext());
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == PermissionHelper.REQ_LEGACY_STORAGE) {
+            if (LocalDataStore.syncOnStartup(this)) {
+                refreshToggleStates();
+                Toast.makeText(this, "✅ 已从本地持久化文件自动恢复数据", Toast.LENGTH_LONG).show();
+            }
+            renderPermissions();
+        }
+    }
+
+    private void refreshToggleStates() {
+        syncingUi = true;
+        if (cbAltA != null) cbAltA.setChecked(sp.getBoolean(MainActivity.KEY_ENABLE_ALT_A, true));
+        if (cbPhraseDock != null) cbPhraseDock.setChecked(sp.getBoolean(MainActivity.KEY_ENABLE_PHRASE_DOCK, true));
+        syncingUi = false;
     }
 
     // ---------------- 权限向导 ----------------
@@ -82,15 +110,20 @@ public class HomeActivity extends Activity {
         permContainer.removeAllViews();
         final boolean overlayOk = PermissionHelper.isOverlayGranted(this);
         final boolean a11yOk = PermissionHelper.isA11yEnabled(this);
+        final boolean storageOk = PermissionHelper.isStorageGranted(this);
 
         LinearLayout card = UiKit.card(this);
-        if (overlayOk && a11yOk) {
+        if (overlayOk && a11yOk && storageOk) {
             card.addView(UiKit.text(this, "✅ 权限已全部就绪", 14, UiKit.GREEN, true));
+            card.addView(UiKit.text(this,
+                    "💾 本地持久化已开启（" + LocalDataStore.getDisplayPath() + "），卸载重装后自动恢复",
+                    11.5f, UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 3));
             permContainer.addView(card);
             return;
         }
-        card.addView(UiKit.text(this, "🔐 权限设置（" + ((overlayOk ? 1 : 0) + (a11yOk ? 1 : 0)) + "/2）", 14.5f, UiKit.TEXT_MAIN, true));
-        card.addView(UiKit.text(this, "完成下面步骤后，核对浮窗、常用语球、Alt+A 截屏与久坐提醒才能正常工作。",
+        int readyCount = (overlayOk ? 1 : 0) + (a11yOk ? 1 : 0) + (storageOk ? 1 : 0);
+        card.addView(UiKit.text(this, "🔐 权限设置（" + readyCount + "/3）", 14.5f, UiKit.TEXT_MAIN, true));
+        card.addView(UiKit.text(this, "完成下面步骤后，核对浮窗、常用语球、截屏、久坐提醒与跨卸载数据持久化才能正常工作。",
                 12, UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 2));
 
         card.addView(permRow("悬浮窗权限", "核对浮窗 / 常用语悬浮球", overlayOk, "去开启",
@@ -98,6 +131,8 @@ public class HomeActivity extends Activity {
         card.addView(permRow("无障碍服务", "Alt+A 截屏 / 直接插入文字 / 久坐计时", a11yOk,
                 PermissionHelper.canSelfEnable(this) ? "一键开启" : "开启向导",
                 v -> onA11yClick()), UiKit.matchWrap(this, 8));
+        card.addView(permRow("本地数据持久化", "卸载重装自动恢复配置、常用语与倒数日", storageOk, "去开启",
+                v -> PermissionHelper.requestStoragePermission(this)), UiKit.matchWrap(this, 8));
         permContainer.addView(card);
     }
 
@@ -185,13 +220,15 @@ public class HomeActivity extends Activity {
 
     // ---------------- 通用行 ----------------
 
-    private View switchRow(String text, final String key, final boolean needsOverlay) {
+    private CheckBox switchRow(String text, final String key, final boolean needsOverlay) {
         CheckBox cb = new CheckBox(this);
         cb.setText(text);
         cb.setTextSize(13.5f);
         cb.setChecked(sp.getBoolean(key, true));
         cb.setOnCheckedChangeListener((b, checked) -> {
+            if (syncingUi) return;
             sp.edit().putBoolean(key, checked).apply();
+            LocalDataStore.saveAsync(this);
             if (needsOverlay) {
                 PhraseDockManager.syncWithPreference(getApplicationContext());
                 if (checked && !PermissionHelper.isOverlayGranted(this)) {

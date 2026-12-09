@@ -1,21 +1,56 @@
 package com.shuatidazi.app;
 
+import android.Manifest;
+import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
 import android.provider.Settings;
 import android.widget.Toast;
 
-/** 权限状态检测与跳转的统一入口（悬浮窗 / 无障碍）。 */
+/** 权限状态检测与跳转的统一入口（悬浮窗 / 无障碍 / 本地存储）。 */
 public final class PermissionHelper {
     private PermissionHelper() {}
 
+    public static final int REQ_LEGACY_STORAGE = 4001;
     private static final String WRITE_SECURE = "android.permission.WRITE_SECURE_SETTINGS";
 
     public static boolean isOverlayGranted(Context ctx) {
         return Settings.canDrawOverlays(ctx);
+    }
+
+    /** 是否已具备跨卸载持久化的本地存储权限。 */
+    public static boolean isStorageGranted(Context ctx) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager();
+        }
+        return ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+                && ctx.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    public static void requestStoragePermission(Activity act) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:" + act.getPackageName()));
+                act.startActivity(intent);
+            } catch (Exception e) {
+                try {
+                    act.startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                } catch (Exception ex) {
+                    Toast.makeText(act, "请在 系统设置 - 应用 中手动开启「所有文件访问权限」", Toast.LENGTH_LONG).show();
+                }
+            }
+        } else {
+            act.requestPermissions(new String[]{
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+            }, REQ_LEGACY_STORAGE);
+        }
     }
 
     private static String serviceId(Context ctx) {

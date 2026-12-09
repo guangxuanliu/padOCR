@@ -130,6 +130,7 @@ public final class HealthReminder {
                 .putBoolean(K_ALT, c.postureAlt)
                 .putString(K_STRETCH, c.stretch == null ? "" : c.stretch)
                 .apply();
+        LocalDataStore.saveAsync(ctx);
         onConfigChanged(ctx);
     }
 
@@ -155,6 +156,19 @@ public final class HealthReminder {
     private static TextView restCountdownTv;
 
     private static final Runnable tickRunnable = HealthReminder::tick;
+    private static final Runnable wakeRetryRunnable = HealthReminder::onWake;
+    private static boolean tickScheduled = false;
+
+    private static void cancelTick() {
+        handler.removeCallbacks(tickRunnable);
+        tickScheduled = false;
+    }
+
+    private static void scheduleTick(long delayMs) {
+        handler.removeCallbacks(tickRunnable);
+        tickScheduled = true;
+        handler.postDelayed(tickRunnable, Math.max(250, delayMs));
+    }
 
     private static long now() { return System.currentTimeMillis(); }
 
@@ -174,13 +188,14 @@ public final class HealthReminder {
     }
 
     public static void stop() {
-        handler.removeCallbacks(tickRunnable);
+        cancelTick();
+        handler.removeCallbacks(wakeRetryRunnable);
         if (started && app != null && receiver != null) {
             try { app.unregisterReceiver(receiver); } catch (Throwable ignored) { }
         }
         receiver = null;
         removeOverlay();
-        PhraseDockManager.updateHealth(null, 0, null);
+        PhraseDockManager.updateHealth(null, 0, null, -1f);
         started = false;
     }
 
@@ -191,13 +206,13 @@ public final class HealthReminder {
     }
 
     private static void applyConfig() {
-        handler.removeCallbacks(tickRunnable);
+        cancelTick();
         if (!cfg.enabled) {
             state = ST_LEARNING; accMs = 0; segStart = 0; lastActive = 0;
             awayStart = 0; extraMs = 0; snoozeUsed = 0; restEnd = 0;
             persist();
             removeOverlay();
-            PhraseDockManager.updateHealth(null, 0, null);
+            PhraseDockManager.updateHealth(null, 0, null, -1f);
             return;
         }
         // 重新启用时若处于无意义的旧状态，从当前时间重新开始
@@ -273,10 +288,28 @@ public final class HealthReminder {
     public static void onInteraction() {
         if (!started || cfg == null || !cfg.enabled) return;
         long t = now();
+        if (state == ST_RESTING) {
+            if (isScreenOn()) {
+                if (t >= restEnd) completeRest(t);
+                else {
+                    if (overlayView == null) showOverlay(true);
+                    if (!tickScheduled) tick();
+                }
+            }
+            return;
+        }
+        if (state == ST_PROMPT) {
+            if (isScreenOn() && !isLocked()) {
+                if (overlayView == null) showOverlay(false);
+                if (!tickScheduled) tick();
+            }
+            return;
+        }
         if (state == ST_LEARNING) {
             settleIdle(t);
             if (state == ST_LEARNING) {
                 lastActive = t;
+                if (!tickScheduled && isScreenOn()) tick();
                 return;
             }
         }
@@ -288,7 +321,8 @@ public final class HealthReminder {
     private static void onScreenOff() {
         if (!started || cfg == null || !cfg.enabled) return;
         long t = now();
-        handler.removeCallbacks(tickRunnable);
+        cancelTick();
+        handler.removeCallbacks(wakeRetryRunnable);
         if (state == ST_LEARNING) {
             settleIdle(t);
             if (state == ST_LEARNING) {
@@ -305,8 +339,27 @@ public final class HealthReminder {
     /** 亮屏 / 解锁。 */
     private static void onWake() {
         if (!started || cfg == null || !cfg.enabled) return;
-        if (!isScreenOn() || isLocked()) return;
+        if (!isScreenOn()) return;
         long t = now();
+        if (state == ST_RESTING) {
+            // 休息中亮屏即恢复倒计时刷新，不因锁屏状态延迟导致倒计时冻结
+            if (t >= restEnd) {
+                completeRest(t);
+            } else {
+                if (overlayView == null) showOverlay(true);
+                updateRestCountdown(t);
+            }
+            cancelTick();
+            tick();
+            return;
+        }
+        if (isLocked()) {
+            // 部分设备在解锁瞬间 KeyguardManager 状态更新略有延迟，补一次延迟检查兜底
+            handler.removeCallbacks(wakeRetryRunnable);
+            handler.postDelayed(wakeRetryRunnable, 600);
+            return;
+        }
+        handler.removeCallbacks(wakeRetryRunnable);
         switch (state) {
             case ST_AWAY:
                 resumeFromAway(t);
@@ -320,16 +373,12 @@ public final class HealthReminder {
                     persist();
                 }
                 break;
-            case ST_RESTING:
-                if (t >= restEnd) completeRest(t);
-                else if (overlayView == null) showOverlay(true);
-                break;
             default:
                 // 学习中（极少见：亮屏事件重复），保持
                 lastActive = t;
                 break;
         }
-        handler.removeCallbacks(tickRunnable);
+        cancelTick();
         tick();
     }
 
@@ -357,7 +406,7 @@ public final class HealthReminder {
             awayStart = 0;
             persist();
         }
-        handler.removeCallbacks(tickRunnable);
+        cancelTick();
         tick();
     }
 
@@ -400,7 +449,7 @@ public final class HealthReminder {
     private static long target() { return cfg.focusMs() + extraMs; }
 
     private static void tick() {
-        handler.removeCallbacks(tickRunnable);
+        cancelTick();
         if (!started || cfg == null || !cfg.enabled || app == null) return;
         if (!isScreenOn()) return;
         long t = now();
@@ -418,7 +467,12 @@ public final class HealthReminder {
                 long toTarget = tg - el;
                 next = Math.min(next, toTarget);
                 long warnAt = tg - cfg.warnMs();
-                if (cfg.warnMs() > 0 && el < warnAt) next = Math.min(next, warnAt - el);
+                if (cfg.warnMs() > 0 && el < warnAt) {
+                    next = Math.min(next, warnAt - el);
+                } else if (cfg.warnMs() > 0 && toTarget <= cfg.warnMs()) {
+                    // 进入临近休息预警阶段：每秒刷新悬浮球倒计时与进度条
+                    next = Math.min(next, 1000 - (t % 1000));
+                }
                 if (cfg.idleMs() > 0) {
                     long toIdle = lastActive + cfg.idleMs() - t;
                     if (toIdle > 0) next = Math.min(next, toIdle);
@@ -429,12 +483,13 @@ public final class HealthReminder {
             if (t >= restEnd) {
                 completeRest(t);
             } else {
+                if (overlayView == null) showOverlay(true);
                 updateRestCountdown(t);
                 next = 1000 - (t % 1000);
             }
         }
         refreshDock();
-        handler.postDelayed(tickRunnable, Math.max(300, next));
+        scheduleTick(next);
     }
 
     private static void enterPrompt(long t, long el) {
@@ -469,7 +524,7 @@ public final class HealthReminder {
         if (!started || cfg == null || !cfg.enabled) return;
         startNewRound(now());
         Toast.makeText(app, "已重置本轮计时", Toast.LENGTH_SHORT).show();
-        handler.removeCallbacks(tickRunnable);
+        cancelTick();
         tick();
     }
 
@@ -493,47 +548,71 @@ public final class HealthReminder {
 
     // ================= 悬浮球联动 =================
 
+    private static float clamp01(float v) {
+        if (v < 0f) return 0f;
+        if (v > 1f) return 1f;
+        return v;
+    }
+
     private static void refreshDock() {
         if (!started || cfg == null) return;
         if (!cfg.enabled || !cfg.dockLink) {
-            PhraseDockManager.updateHealth(null, 0, null);
+            PhraseDockManager.updateHealth(null, 0, null, -1f);
             return;
         }
         long t = now();
         long el = elapsed(t);
+        long tg = Math.max(1L, target());
         long min = el / 60000L;
         String pre = cfg.postureAlt ? (posture == 0 ? "🪑" : "🧍") : "";
         String badge;
         int level;
         String status;
+        float progress;
         switch (state) {
             case ST_AWAY:
                 badge = "⏸" + min + "m";
                 level = 3;
                 status = "已暂停（离开中） 已学 " + min + " 分钟";
+                progress = clamp01((float) el / tg);
                 break;
             case ST_PROMPT:
                 badge = pre + min + "m";
                 level = 2;
                 status = "已到点，等待休息";
+                progress = 1f;
                 break;
             case ST_RESTING:
                 long left = Math.max(0, restEnd - t);
                 badge = "休息 " + fmt(left);
                 level = 4;
                 status = "休息中，剩余 " + fmt(left);
+                progress = clamp01((float) left / Math.max(1L, cfg.restMs()));
                 break;
             default:
-                long remain = target() - el;
-                badge = pre + min + "m";
-                if (remain <= 0) level = 2;
-                else if (cfg.warnMs() > 0 && remain <= cfg.warnMs()) level = 1;
-                else level = 0;
-                status = "已学 " + min + " / " + (target() / 60000L) + " 分钟"
-                        + (cfg.postureAlt ? "  · " + postureName(posture) : "");
+                long remain = tg - el;
+                if (remain <= 0) {
+                    badge = pre + min + "m";
+                    level = 2;
+                    progress = 1f;
+                    status = "已到点，准备休息"
+                            + (cfg.postureAlt ? "  · " + postureName(posture) : "");
+                } else if (cfg.warnMs() > 0 && remain <= cfg.warnMs()) {
+                    badge = pre + "剩" + fmt(remain);
+                    level = 1;
+                    progress = clamp01((float) remain / Math.max(1L, cfg.warnMs()));
+                    status = "即将休息，剩余 " + fmt(remain)
+                            + (cfg.postureAlt ? "  · " + postureName(posture) : "");
+                } else {
+                    badge = pre + min + "m";
+                    level = 0;
+                    progress = clamp01((float) el / tg);
+                    status = "已学 " + min + " / " + (tg / 60000L) + " 分钟"
+                            + (cfg.postureAlt ? "  · " + postureName(posture) : "");
+                }
                 break;
         }
-        PhraseDockManager.updateHealth(badge, level, status);
+        PhraseDockManager.updateHealth(badge, level, status, progress);
     }
 
     /** PhraseDockManager 刚创建后调用，补推一次状态。 */
@@ -588,7 +667,7 @@ public final class HealthReminder {
         f.addAction(Intent.ACTION_SCREEN_ON);
         f.addAction(Intent.ACTION_USER_PRESENT);
         if (Build.VERSION.SDK_INT >= 33) {
-            app.registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED);
+            app.registerReceiver(receiver, f, Context.RECEIVER_EXPORTED);
         } else {
             app.registerReceiver(receiver, f);
         }
@@ -613,7 +692,15 @@ public final class HealthReminder {
         WindowManager wm = (WindowManager) app.getSystemService(Context.WINDOW_SERVICE);
         if (wm == null) return;
 
-        FrameLayout root = new FrameLayout(app);
+        FrameLayout root = new FrameLayout(app) {
+            @Override
+            protected void onWindowVisibilityChanged(int visibility) {
+                super.onWindowVisibilityChanged(visibility);
+                if (visibility == View.VISIBLE && started && cfg != null && cfg.enabled) {
+                    handler.post(HealthReminder::onWake);
+                }
+            }
+        };
         root.setBackgroundColor(Color.parseColor("#E60F172A"));
         root.setClickable(true);
 
@@ -736,7 +823,7 @@ public final class HealthReminder {
         awayStart = 0;
         persist();
         showOverlay(true);
-        handler.removeCallbacks(tickRunnable);
+        cancelTick();
         tick();
     }
 
@@ -751,13 +838,13 @@ public final class HealthReminder {
         awayStart = 0;
         persist();
         removeOverlay();
-        handler.removeCallbacks(tickRunnable);
+        cancelTick();
         tick();
     }
 
     private static void forceSkip() {
         startNewRound(now());
-        handler.removeCallbacks(tickRunnable);
+        cancelTick();
         tick();
     }
 

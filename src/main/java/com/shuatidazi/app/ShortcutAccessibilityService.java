@@ -104,6 +104,7 @@ public class ShortcutAccessibilityService extends AccessibilityService {
     protected void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
+        LocalDataStore.syncOnStartup(getApplicationContext());
         mainHandler.post(() -> PhraseDockManager.syncWithPreference(getApplicationContext()));
         mainHandler.post(() -> HealthReminder.start(getApplicationContext()));
     }

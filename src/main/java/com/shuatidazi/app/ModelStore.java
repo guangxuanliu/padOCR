@@ -74,12 +74,6 @@ public class ModelStore {
         }
     }
 
-    public static class ParsedImport {
-        public String selectedRoute;
-        public final List<ProviderConfig> providers = new ArrayList<>();
-        public final List<ModelItem> models = new ArrayList<>();
-    }
-
     public static List<ProviderConfig> getDefaultProviders() {
         List<ProviderConfig> list = new ArrayList<>();
         list.add(new ProviderConfig(PROVIDER_MODELSCOPE, "魔搭", DEFAULT_MODELSCOPE_BASE, ""));
@@ -220,6 +214,7 @@ public class ModelStore {
             }
         }
         ed.putString(KEY_PROVIDERS_JSON, arr.toString()).apply();
+        LocalDataStore.saveAsync(ctx);
     }
 
     public static List<ModelItem> loadModels(Context ctx) {
@@ -288,6 +283,7 @@ public class ModelStore {
                 .edit()
                 .putString(KEY_MODELS_JSON, arr.toString())
                 .apply();
+        LocalDataStore.saveAsync(ctx);
     }
 
     private static boolean isDeprecatedOrPaidPreset(ModelItem m) {
@@ -410,143 +406,5 @@ public class ModelStore {
         if (PROVIDER_SILICONFLOW.equals(id)) return DEFAULT_SILICONFLOW_BASE;
         if (PROVIDER_ZHIPU.equals(id)) return DEFAULT_ZHIPU_BASE;
         return "";
-    }
-
-    public static String exportConfigJson(Context ctx) {
-        List<ProviderConfig> providers = loadProviders(ctx);
-        List<ModelItem> models = loadModels(ctx);
-        String selectedRoute = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
-                .getString(OcrRouter.KEY_SELECTED_ROUTE, OcrRouter.ROUTE_AUTO);
-        try {
-            JSONObject root = new JSONObject();
-            root.put("version", 1);
-            root.put("selectedRoute", selectedRoute);
-
-            JSONArray pArr = new JSONArray();
-            for (ProviderConfig p : providers) {
-                JSONObject obj = new JSONObject();
-                obj.put("id", p.id);
-                obj.put("name", p.name);
-                obj.put("baseUrl", p.baseUrl);
-                obj.put("apiKey", p.apiKey);
-                pArr.put(obj);
-            }
-            root.put("providers", pArr);
-
-            JSONArray mArr = new JSONArray();
-            for (ModelItem m : models) {
-                JSONObject obj = new JSONObject();
-                obj.put("providerId", m.providerId);
-                obj.put("modelId", m.modelId);
-                obj.put("shortLabel", m.shortLabel);
-                obj.put("note", m.note);
-                obj.put("dedicatedOcr", m.dedicatedOcr);
-                obj.put("disableThinking", m.disableThinking);
-                obj.put("autoFallback", m.autoFallback);
-                obj.put("paid", m.paid);
-                mArr.put(obj);
-            }
-            root.put("models", mArr);
-            return root.toString(2);
-        } catch (Exception e) {
-            return "{}";
-        }
-    }
-
-    public static ParsedImport parseConfigJson(String raw) throws Exception {
-        if (raw == null || raw.trim().isEmpty()) {
-            throw new Exception("JSON 内容为空");
-        }
-        JSONObject root = new JSONObject(raw.trim());
-        ParsedImport parsed = new ParsedImport();
-        parsed.selectedRoute = root.optString("selectedRoute", OcrRouter.ROUTE_AUTO).trim();
-
-        JSONArray pArr = root.optJSONArray("providers");
-        if (pArr != null) {
-            for (int i = 0; i < pArr.length(); i++) {
-                JSONObject obj = pArr.optJSONObject(i);
-                if (obj == null) continue;
-                String id = obj.optString("id", "").trim();
-                if (id.isEmpty()) continue;
-                String name = obj.optString("name", getDefaultProviderName(id));
-                String baseUrl = obj.optString("baseUrl", getDefaultBaseUrl(id)).trim();
-                String apiKey = obj.optString("apiKey", "").trim();
-                parsed.providers.add(new ProviderConfig(id, name, baseUrl, apiKey));
-            }
-        }
-
-        JSONArray mArr = root.optJSONArray("models");
-        if (mArr != null) {
-            for (int i = 0; i < mArr.length(); i++) {
-                JSONObject obj = mArr.optJSONObject(i);
-                if (obj == null) continue;
-                String pid = obj.optString("providerId", "").trim();
-                String mid = obj.optString("modelId", "").trim();
-                if (pid.isEmpty() || mid.isEmpty()) continue;
-                parsed.models.add(new ModelItem(
-                        pid, mid,
-                        obj.optString("shortLabel", mid),
-                        obj.optString("note", ""),
-                        obj.optBoolean("dedicatedOcr", false),
-                        obj.optBoolean("disableThinking", false),
-                        obj.optBoolean("autoFallback", true),
-                        obj.optBoolean("paid", false)));
-            }
-        }
-
-        if (parsed.providers.isEmpty() && parsed.models.isEmpty()) {
-            throw new Exception("未找到有效的渠道或模型配置");
-        }
-        return parsed;
-    }
-
-    public static void applyImportOverwrite(Context ctx, ParsedImport parsed) {
-        if (!parsed.providers.isEmpty()) {
-            List<ProviderConfig> list = new ArrayList<>();
-            for (ProviderConfig p : parsed.providers) list.add(p.copy());
-            for (ProviderConfig def : getDefaultProviders()) {
-                if (findProvider(list, def.id) == null) list.add(def);
-            }
-            saveProviders(ctx, list);
-        }
-        if (!parsed.models.isEmpty()) {
-            List<ModelItem> mList = new ArrayList<>();
-            for (ModelItem m : parsed.models) mList.add(m.copy());
-            saveModels(ctx, mList);
-        }
-        if (parsed.selectedRoute != null && !parsed.selectedRoute.isEmpty()) {
-            ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
-                    .edit()
-                    .putString(OcrRouter.KEY_SELECTED_ROUTE, parsed.selectedRoute)
-                    .apply();
-        }
-    }
-
-    public static void applyImportMerge(Context ctx, ParsedImport parsed) {
-        List<ProviderConfig> currentProviders = loadProviders(ctx);
-        for (ProviderConfig inP : parsed.providers) {
-            ProviderConfig cur = findProvider(currentProviders, inP.id);
-            if (cur == null) {
-                currentProviders.add(inP.copy());
-            } else {
-                if (cur.apiKey.isEmpty() && !inP.apiKey.isEmpty()) {
-                    cur.apiKey = inP.apiKey;
-                }
-                if (cur.baseUrl.isEmpty() && !inP.baseUrl.isEmpty()) {
-                    cur.baseUrl = inP.baseUrl;
-                }
-            }
-        }
-        saveProviders(ctx, currentProviders);
-
-        if (!parsed.models.isEmpty()) {
-            List<ModelItem> currentModels = loadModels(ctx);
-            for (ModelItem inM : parsed.models) {
-                if (findModelByRouteKey(currentModels, inM.routeKey()) == null) {
-                    currentModels.add(inM.copy());
-                }
-            }
-            saveModels(ctx, currentModels);
-        }
     }
 }

@@ -107,6 +107,7 @@ public final class CountdownStore {
         }
         ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
                 .edit().putString(KEY, arr.toString()).apply();
+        LocalDataStore.saveAsync(ctx);
         CountdownWidgetProvider.refreshAll(ctx);
     }
 
