@@ -55,8 +55,10 @@ public class LongScreenshotManager {
     private final ExecutorService stitchExecutor = Executors.newSingleThreadExecutor();
     private final Object stitchLock = new Object();
     private final List<Bitmap> strips = new ArrayList<>();
-    private Bitmap prevFrame;
-    private FrameFeature prevFeature;
+    private Bitmap topFrame;
+    private FrameFeature topFeature;
+    private Bitmap bottomFrame;
+    private FrameFeature bottomFeature;
     private int totalHeight = 0;
     private int frameWidth = 0;
     private int frameHeight = 0;
@@ -163,8 +165,12 @@ public class LongScreenshotManager {
             this.frameHeight = initialCrop.getHeight();
             this.totalHeight = this.frameHeight;
             this.strips.add(initialCrop);
-            this.prevFrame = initialCrop.copy(Bitmap.Config.ARGB_8888, false);
-            this.prevFeature = extractFrameFeature(this.prevFrame);
+            Bitmap firstCopy = initialCrop.copy(Bitmap.Config.ARGB_8888, false);
+            FrameFeature firstFeature = extractFrameFeature(firstCopy);
+            this.topFrame = firstCopy;
+            this.topFeature = firstFeature;
+            this.bottomFrame = firstCopy;
+            this.bottomFeature = firstFeature;
             this.stitchedCount = 1;
         }
     }
@@ -255,7 +261,7 @@ public class LongScreenshotManager {
         tvStatus.setTextSize(12.5f);
         tvStatus.setTypeface(null, Typeface.BOLD);
         tvStatus.setPadding(dp(2), 0, dp(2), dp(6));
-        tvStatus.setText("📜 长截图中 · 1段 (" + frameWidth + "×" + totalHeight + ") · 请向下滚动页面");
+        tvStatus.setText("📜 长截图中 · 1段 (" + frameWidth + "×" + totalHeight + ") · 可上下滚动页面");
         controlBar.addView(tvStatus, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -449,8 +455,10 @@ public class LongScreenshotManager {
                 return;
             }
             synchronized (stitchLock) {
-                if (prevFrame == null || prevFrame.isRecycled()
-                        || prevFeature == null
+                if (bottomFrame == null || bottomFrame.isRecycled()
+                        || bottomFeature == null
+                        || topFrame == null || topFrame.isRecycled()
+                        || topFeature == null
                         || nextFrame.getWidth() != frameWidth
                         || nextFrame.getHeight() != frameHeight) {
                     nextFrame.recycle();
@@ -458,8 +466,11 @@ public class LongScreenshotManager {
                 }
 
                 FrameFeature nextFeature = extractFrameFeature(nextFrame);
-                float sameMad = computeFrameMad(prevFeature.lumaGrid, nextFeature.lumaGrid, frameHeight);
-                if (sameMad < 1.5f) {
+                float madBottom = computeFrameMad(bottomFeature.lumaGrid, nextFeature.lumaGrid, frameHeight);
+                float madTop = (topFeature == bottomFeature)
+                        ? madBottom
+                        : computeFrameMad(topFeature.lumaGrid, nextFeature.lumaGrid, frameHeight);
+                if (madBottom < 1.5f || madTop < 1.5f) {
                     nextFrame.recycle();
                     if (manual) {
                         updateStatus("📜 画面未变化 · " + stitchedCount + "段 (" + frameWidth + "×" + totalHeight + ")", "#CBD5E1");
@@ -467,14 +478,18 @@ public class LongScreenshotManager {
                     return;
                 }
 
-                StitchMatch match = findVerticalScrollOffset(prevFeature, nextFeature);
-                if (match == null) {
+                // 同时检测向下延伸与向上延伸，支持上下双向滚动拼接
+                StitchMatch downMatch = findVerticalScrollOffset(bottomFeature, nextFeature);
+                StitchMatch upMatch = findVerticalScrollOffset(nextFeature, topFeature);
+                if (downMatch == null && upMatch == null) {
                     nextFrame.recycle();
-                    updateStatus("⚠️ 未对齐重叠区（请稍慢向下滚动，或略回滚一点）", "#FBBF24");
+                    updateStatus("⚠️ 未对齐重叠区（请稍慢上下滚动，或略回滚一点）", "#FBBF24");
                     return;
                 }
 
-                int dy = match.dy;
+                boolean goDown = (downMatch != null) && (upMatch == null || downMatch.score <= upMatch.score);
+                StitchMatch chosen = goDown ? downMatch : upMatch;
+                int dy = chosen.dy;
                 if (totalHeight + dy > MAX_TOTAL_HEIGHT) {
                     dy = MAX_TOTAL_HEIGHT - totalHeight;
                 }
@@ -484,38 +499,73 @@ public class LongScreenshotManager {
                     return;
                 }
 
-                // 智能空白行接缝：尽量在上一帧底部附近的空白行间切断，避免把文字行劈开或挤在一起
-                int seamTrim = 0;
-                if (!strips.isEmpty() && dy == match.dy) {
-                    Bitmap lastStrip = strips.get(strips.size() - 1);
-                    int maxTrim = Math.min(lastStrip.getHeight() - 6, Math.min(140, (frameHeight - dy) / 2));
-                    if (maxTrim > 6) {
-                        seamTrim = findBestBlankRowTrim(prevFeature.rowVariance, frameHeight, dy, maxTrim);
+                if (goDown) {
+                    // 向下拼接：在上一底帧底部附近找空白行接缝
+                    int seamTrim = 0;
+                    if (!strips.isEmpty() && dy == chosen.dy) {
+                        Bitmap lastStrip = strips.get(strips.size() - 1);
+                        int maxTrim = Math.min(lastStrip.getHeight() - 6, Math.min(140, (frameHeight - dy) / 2));
+                        if (maxTrim > 6) {
+                            seamTrim = findBestBlankRowTrimBottom(bottomFeature.rowVariance, frameHeight, dy, maxTrim);
+                        }
+                        if (seamTrim > 0 && seamTrim < lastStrip.getHeight() - 4) {
+                            Bitmap trimmedLast = Bitmap.createBitmap(lastStrip, 0, 0, frameWidth, lastStrip.getHeight() - seamTrim);
+                            strips.set(strips.size() - 1, trimmedLast);
+                            lastStrip.recycle();
+                        } else {
+                            seamTrim = 0;
+                        }
                     }
-                    if (seamTrim > 0 && seamTrim < lastStrip.getHeight() - 4) {
-                        Bitmap trimmedLast = Bitmap.createBitmap(lastStrip, 0, 0, frameWidth, lastStrip.getHeight() - seamTrim);
-                        strips.set(strips.size() - 1, trimmedLast);
-                        lastStrip.recycle();
-                    } else {
-                        seamTrim = 0;
+
+                    int srcY = frameHeight - dy - seamTrim;
+                    int stripH = dy + seamTrim;
+                    Bitmap newStrip = Bitmap.createBitmap(nextFrame, 0, srcY, frameWidth, stripH);
+                    strips.add(newStrip);
+                    totalHeight += dy;
+                    stitchedCount++;
+
+                    if (bottomFrame != topFrame && !bottomFrame.isRecycled()) {
+                        bottomFrame.recycle();
                     }
+                    bottomFrame = nextFrame;
+                    bottomFeature = nextFeature;
+                } else {
+                    // 向上拼接：在上一顶帧顶部附近找空白行接缝
+                    int seamTrim = 0;
+                    if (!strips.isEmpty() && dy == chosen.dy) {
+                        Bitmap firstStrip = strips.get(0);
+                        int maxTrim = Math.min(firstStrip.getHeight() - 6, Math.min(140, (frameHeight - dy) / 2));
+                        if (maxTrim > 6) {
+                            seamTrim = findBestBlankRowTrimTop(topFeature.rowVariance, frameHeight, dy, maxTrim);
+                        }
+                        if (seamTrim > 0 && seamTrim < firstStrip.getHeight() - 4) {
+                            Bitmap trimmedFirst = Bitmap.createBitmap(
+                                    firstStrip, 0, seamTrim, frameWidth, firstStrip.getHeight() - seamTrim);
+                            strips.set(0, trimmedFirst);
+                            firstStrip.recycle();
+                        } else {
+                            seamTrim = 0;
+                        }
+                    }
+
+                    int stripH = dy + seamTrim;
+                    Bitmap newTopStrip = Bitmap.createBitmap(nextFrame, 0, 0, frameWidth, stripH);
+                    strips.add(0, newTopStrip);
+                    totalHeight += dy;
+                    stitchedCount++;
+
+                    if (topFrame != bottomFrame && !topFrame.isRecycled()) {
+                        topFrame.recycle();
+                    }
+                    topFrame = nextFrame;
+                    topFeature = nextFeature;
                 }
-
-                int srcY = frameHeight - dy - seamTrim;
-                int stripH = dy + seamTrim;
-                Bitmap newStrip = Bitmap.createBitmap(nextFrame, 0, srcY, frameWidth, stripH);
-                strips.add(newStrip);
-                totalHeight += dy;
-                stitchedCount++;
-
-                prevFrame.recycle();
-                prevFrame = nextFrame;
-                prevFeature = nextFeature;
 
                 final int count = stitchedCount;
                 final int hNow = totalHeight;
                 final int wNow = frameWidth;
-                updateStatus("✅ 已拼接 " + count + "段 (" + wNow + "×" + hNow + ") · 可继续向下滚动", "#86EFAC");
+                String dirTag = goDown ? "↓" : "↑";
+                updateStatus("✅ 已拼接" + dirTag + " " + count + "段 (" + wNow + "×" + hNow + ") · 可继续上下滚动", "#86EFAC");
             }
         } catch (Throwable t) {
             if (!nextFrame.isRecycled()) nextFrame.recycle();
@@ -653,11 +703,16 @@ public class LongScreenshotManager {
                 if (b != null && !b.isRecycled()) b.recycle();
             }
             strips.clear();
-            if (prevFrame != null && !prevFrame.isRecycled()) {
-                prevFrame.recycle();
+            if (topFrame != null && !topFrame.isRecycled()) {
+                topFrame.recycle();
             }
-            prevFrame = null;
-            prevFeature = null;
+            if (bottomFrame != null && bottomFrame != topFrame && !bottomFrame.isRecycled()) {
+                bottomFrame.recycle();
+            }
+            topFrame = null;
+            topFeature = null;
+            bottomFrame = null;
+            bottomFeature = null;
         }
     }
 
@@ -956,10 +1011,10 @@ public class LongScreenshotManager {
     }
 
     /**
-     * 在上一帧底部往上 [4, maxTrim] 范围内寻找最干净的空白行（行内亮度变化最小），
+     * 向下拼接：在上一底帧底部往上 [4, maxTrim] 范围内寻找最干净的空白行，
      * 返回应从上一帧底部裁掉的高度 s，使接缝精准落在两行文字之间的空白处。
      */
-    private static int findBestBlankRowTrim(int[] rowVariance, int h, int dy, int maxTrim) {
+    private static int findBestBlankRowTrimBottom(int[] rowVariance, int h, int dy, int maxTrim) {
         int bestTrim = 0;
         int bestVar = Integer.MAX_VALUE;
         int limit = Math.min(maxTrim, h - dy - 6);
@@ -970,10 +1025,30 @@ public class LongScreenshotManager {
             if (localVar < bestVar) {
                 bestVar = localVar;
                 bestTrim = s;
-                if (bestVar == 0) break; // 找到完全纯白空白行，立即采用
+                if (bestVar == 0) break;
             }
         }
-        // 仅当确实找到了较干净的空白行（平均单行变化 <= 3）时才微调接缝
+        return (bestVar <= 12) ? bestTrim : 0;
+    }
+
+    /**
+     * 向上拼接：在上一顶帧顶部往下 [4, maxTrim] 范围内寻找最干净的空白行，
+     * 返回应从上一顶帧顶部裁掉的高度 s，使接缝落在空白行间。
+     */
+    private static int findBestBlankRowTrimTop(int[] rowVariance, int h, int dy, int maxTrim) {
+        int bestTrim = 0;
+        int bestVar = Integer.MAX_VALUE;
+        int limit = Math.min(maxTrim, h - dy - 6);
+        for (int s = 4; s <= limit; s++) {
+            int y = s;
+            if (y <= 1 || y >= h - 1) continue;
+            int localVar = rowVariance[y - 1] + rowVariance[y] * 2 + rowVariance[y + 1];
+            if (localVar < bestVar) {
+                bestVar = localVar;
+                bestTrim = s;
+                if (bestVar == 0) break;
+            }
+        }
         return (bestVar <= 12) ? bestTrim : 0;
     }
 

@@ -25,12 +25,15 @@ import android.os.Environment;
 import android.provider.MediaStore;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -79,6 +82,7 @@ public class RedactActivity extends Activity {
     private final View[] textColorBtns = new View[TEXT_COLORS.length];
     private final Button[] stampLetterBtns = new Button[4];
     private final Button[] stampSizeBtns = new Button[3];
+    private Button btnPanMode, btnZoomReset;
     private TextView tvHint;
     private AlertDialog exportDialog;
     private volatile boolean isExporting = false;
@@ -215,6 +219,7 @@ public class RedactActivity extends Activity {
         root.addView(tvHint, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        FrameLayout canvasWrap = new FrameLayout(this);
         canvasView = new RedactCanvasView(this, bmp,
                 () -> runOnUiThread(this::refreshStampSubBar),
                 new TextInteractionListener() {
@@ -236,8 +241,64 @@ public class RedactActivity extends Activity {
                             refreshTextSubBar();
                         }
                     }
-                });
-        root.addView(canvasView, new LinearLayout.LayoutParams(
+                },
+                zoomPercent -> runOnUiThread(() -> {
+                    if (btnZoomReset != null) {
+                        btnZoomReset.setText(zoomPercent + "%");
+                    }
+                }));
+        canvasWrap.addView(canvasView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // 右下角悬浮缩放 / 平移预览条（便于放大预览长截图细节）
+        LinearLayout zoomBar = new LinearLayout(this);
+        zoomBar.setOrientation(LinearLayout.HORIZONTAL);
+        zoomBar.setGravity(Gravity.CENTER_VERTICAL);
+        zoomBar.setPadding(dp(6), dp(5), dp(6), dp(5));
+        GradientDrawable zoomBg = new GradientDrawable();
+        zoomBg.setColor(Color.parseColor("#CC0F172A"));
+        zoomBg.setCornerRadius(dp(12));
+        zoomBg.setStroke(dp(1), Color.parseColor("#475569"));
+        zoomBar.setBackground(zoomBg);
+
+        btnPanMode = makeTopBtn("✋移动", "#334155", "#E2E8F0");
+        btnPanMode.setPadding(dp(8), 0, dp(8), 0);
+        btnPanMode.setOnClickListener(v -> {
+            boolean next = !canvasView.isPanMode();
+            canvasView.setPanMode(next);
+            refreshPanModeBtn();
+        });
+        LinearLayout.LayoutParams zLp1 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+        zLp1.rightMargin = dp(5);
+        zoomBar.addView(btnPanMode, zLp1);
+
+        Button btnZoomOut = makeTopBtn("−", "#334155", "#FFFFFF");
+        btnZoomOut.setTextSize(15f);
+        btnZoomOut.setOnClickListener(v -> canvasView.zoomByCenter(0.75f));
+        LinearLayout.LayoutParams zLp2 = new LinearLayout.LayoutParams(dp(32), dp(30));
+        zLp2.rightMargin = dp(4);
+        zoomBar.addView(btnZoomOut, zLp2);
+
+        btnZoomReset = makeTopBtn("100%", "#1E293B", "#E2E8F0");
+        btnZoomReset.setPadding(dp(8), 0, dp(8), 0);
+        btnZoomReset.setOnClickListener(v -> canvasView.toggleFitWidthOrReset());
+        LinearLayout.LayoutParams zLp3 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+        zLp3.rightMargin = dp(4);
+        zoomBar.addView(btnZoomReset, zLp3);
+
+        Button btnZoomIn = makeTopBtn("+", "#334155", "#FFFFFF");
+        btnZoomIn.setTextSize(15f);
+        btnZoomIn.setOnClickListener(v -> canvasView.zoomByCenter(1.35f));
+        zoomBar.addView(btnZoomIn, new LinearLayout.LayoutParams(dp(32), dp(30)));
+
+        FrameLayout.LayoutParams zBarLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        zBarLp.gravity = Gravity.BOTTOM | Gravity.END;
+        zBarLp.rightMargin = dp(10);
+        zBarLp.bottomMargin = dp(10);
+        canvasWrap.addView(zoomBar, zBarLp);
+
+        root.addView(canvasWrap, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         LinearLayout bottomBar = new LinearLayout(this);
@@ -490,6 +551,8 @@ public class RedactActivity extends Activity {
     }
 
     private void selectTool(int tool) {
+        canvasView.setPanMode(false);
+        refreshPanModeBtn();
         canvasView.setTool(tool);
         setBtnStyle(btnRect, tool == TOOL_RECT ? "#3B82F6" : "#334155", tool == TOOL_RECT ? "#FFFFFF" : "#E2E8F0");
         setBtnStyle(btnBrush, tool == TOOL_BRUSH ? "#3B82F6" : "#334155", tool == TOOL_BRUSH ? "#FFFFFF" : "#E2E8F0");
@@ -501,7 +564,7 @@ public class RedactActivity extends Activity {
         stampSubBar.setVisibility(tool == TOOL_STAMP ? View.VISIBLE : View.GONE);
 
         if (tool == TOOL_RECT) {
-            tvHint.setText("当前：自适应遮框（拖拽画框盖住选项圈或答案区，自动匹配周边底色）");
+            tvHint.setText("当前：自适应遮框（支持双指缩放、滚轮/✋移动预览长图）");
         } else if (tool == TOOL_BRUSH) {
             refreshBrushSubBar();
             tvHint.setText("当前：涂鸦画笔（默认白色最粗，可在上方切换粗细和颜色）");
@@ -511,6 +574,15 @@ public class RedactActivity extends Activity {
         } else {
             refreshStampSubBar();
             tvHint.setText("当前：中性印章（点一下直接盖上无颜色暗示的 A/B/C/D 圆章，自动递进）");
+        }
+    }
+
+    private void refreshPanModeBtn() {
+        if (btnPanMode == null || canvasView == null) return;
+        boolean pan = canvasView.isPanMode();
+        setBtnStyle(btnPanMode, pan ? "#2563EB" : "#334155", pan ? "#FFFFFF" : "#E2E8F0");
+        if (pan) {
+            tvHint.setText("当前：移动预览模式（拖拽或滚轮上下浏览长图，Ctrl+滚轮或右下角 +/- 缩放）");
         }
     }
 
@@ -701,6 +773,10 @@ public class RedactActivity extends Activity {
         void onSelectedTextChanged(MaskAction selected);
     }
 
+    private interface ZoomChangeListener {
+        void onZoomChanged(int zoomPercent);
+    }
+
     private static class MaskAction {
         static final int TYPE_RECT = 0;
         static final int TYPE_BRUSH = 1;
@@ -777,10 +853,23 @@ public class RedactActivity extends Activity {
         private Bitmap originalBmp;
         private final Runnable onStampAdvanced;
         private final TextInteractionListener textListener;
+        private final ZoomChangeListener zoomListener;
 
         private int currentTool = TOOL_RECT;
+        private boolean panMode = false;
         private int stampIndex = 0;
         private int stampSizeLevel = 1;
+
+        // 缩放与平移状态
+        private float baseScale = 1f;
+        private float zoomFactor = 1f;
+        private float panX = 0f;
+        private float panY = 0f;
+        private final ScaleGestureDetector scaleDetector;
+        private boolean multiTouchPanning = false;
+        private boolean singlePanning = false;
+        private float lastPanX = 0f;
+        private float lastPanY = 0f;
 
         // 涂鸦默认：白色 + 最粗（index 3）
         private int brushColor = Color.WHITE;
@@ -816,11 +905,21 @@ public class RedactActivity extends Activity {
         private int activeBrushColor = Color.WHITE;
         private float activeBrushWidth = 36f;
 
-        RedactCanvasView(Context context, Bitmap bitmap, Runnable onStampAdvanced, TextInteractionListener textListener) {
+        RedactCanvasView(Context context, Bitmap bitmap, Runnable onStampAdvanced,
+                         TextInteractionListener textListener, ZoomChangeListener zoomListener) {
             super(context);
             this.originalBmp = bitmap;
             this.onStampAdvanced = onStampAdvanced;
             this.textListener = textListener;
+            this.zoomListener = zoomListener;
+
+            this.scaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                @Override
+                public boolean onScale(ScaleGestureDetector detector) {
+                    applyZoomAt(detector.getScaleFactor(), detector.getFocusX(), detector.getFocusY());
+                    return true;
+                }
+            });
 
             fillPaint.setColor(Color.WHITE);
             fillPaint.setStyle(Paint.Style.FILL);
@@ -856,6 +955,79 @@ public class RedactActivity extends Activity {
             if (tool != TOOL_TEXT && selectedTextAction != null) {
                 selectedTextAction = null;
                 invalidate();
+            }
+        }
+
+        boolean isPanMode() { return panMode; }
+        void setPanMode(boolean panMode) { this.panMode = panMode; }
+
+        private float getMaxZoom() {
+            if (originalBmp == null || originalBmp.isRecycled()) return 8f;
+            float aspect = (float) originalBmp.getHeight() / Math.max(1f, originalBmp.getWidth());
+            return Math.max(8f, Math.min(18f, aspect * 2.5f));
+        }
+
+        void zoomByCenter(float factor) {
+            applyZoomAt(factor, getWidth() * 0.5f, getHeight() * 0.5f);
+        }
+
+        void toggleFitWidthOrReset() {
+            if (originalBmp == null || originalBmp.isRecycled() || getWidth() <= 0 || getHeight() <= 0) return;
+            if (zoomFactor > 1.05f) {
+                zoomFactor = 1f;
+                panX = 0f;
+                panY = 0f;
+                computeImageRect(getWidth(), getHeight());
+                notifyZoom();
+                invalidate();
+            } else {
+                int pad = MainActivity.dp(getContext(), 8);
+                float availW = Math.max(1f, getWidth() - pad * 2);
+                float fitWidthScale = availW / originalBmp.getWidth();
+                float targetZoom = (baseScale > 0f) ? (fitWidthScale / baseScale) : 2f;
+                if (targetZoom < 1.25f) targetZoom = 2f;
+                zoomFactor = Math.max(1f, Math.min(getMaxZoom(), targetZoom));
+                // 适宽放大时自动定位到图片顶部，方便从头预览长截图
+                float drawH = originalBmp.getHeight() * baseScale * zoomFactor;
+                panX = 0f;
+                panY = Math.max(0f, (drawH - (getHeight() - pad * 2)) * 0.5f);
+                computeImageRect(getWidth(), getHeight());
+                notifyZoom();
+                invalidate();
+            }
+        }
+
+        private void applyZoomAt(float factor, float focusX, float focusY) {
+            if (originalBmp == null || originalBmp.isRecycled() || getWidth() <= 0 || getHeight() <= 0) return;
+            if (imageRect.isEmpty()) computeImageRect(getWidth(), getHeight());
+            float oldScale = scale;
+            float newZoom = Math.max(1f, Math.min(getMaxZoom(), zoomFactor * factor));
+            if (Math.abs(newZoom - zoomFactor) < 0.001f) return;
+
+            // 保持缩放焦点对应的图片坐标不动
+            float bmpFocusX = (focusX - imageRect.left) / Math.max(0.0001f, oldScale);
+            float bmpFocusY = (focusY - imageRect.top) / Math.max(0.0001f, oldScale);
+
+            zoomFactor = newZoom;
+            float newScale = baseScale * zoomFactor;
+            float drawW = originalBmp.getWidth() * newScale;
+            float drawH = originalBmp.getHeight() * newScale;
+            float newLeft = focusX - bmpFocusX * newScale;
+            float newTop = focusY - bmpFocusY * newScale;
+
+            float centeredLeft = (getWidth() - drawW) * 0.5f;
+            float centeredTop = (getHeight() - drawH) * 0.5f;
+            panX = newLeft - centeredLeft;
+            panY = newTop - centeredTop;
+
+            computeImageRect(getWidth(), getHeight());
+            notifyZoom();
+            invalidate();
+        }
+
+        private void notifyZoom() {
+            if (zoomListener != null) {
+                zoomListener.onZoomChanged(Math.round(zoomFactor * 100f));
             }
         }
 
@@ -1160,11 +1332,18 @@ public class RedactActivity extends Activity {
             float availH = Math.max(1f, vh - pad * 2);
             float bw = originalBmp.getWidth();
             float bh = originalBmp.getHeight();
-            scale = Math.min(availW / bw, availH / bh);
+            baseScale = Math.min(availW / bw, availH / bh);
+            scale = baseScale * zoomFactor;
             float drawW = bw * scale;
             float drawH = bh * scale;
-            float left = (vw - drawW) / 2f;
-            float top = (vh - drawH) / 2f;
+
+            float maxPanX = Math.max(0f, (drawW - availW) * 0.5f);
+            float maxPanY = Math.max(0f, (drawH - availH) * 0.5f);
+            panX = Math.max(-maxPanX, Math.min(maxPanX, panX));
+            panY = Math.max(-maxPanY, Math.min(maxPanY, panY));
+
+            float left = (vw - drawW) / 2f + panX;
+            float top = (vh - drawH) / 2f + panY;
             imageRect.set(left, top, left + drawW, top + drawH);
         }
 
@@ -1212,8 +1391,100 @@ public class RedactActivity extends Activity {
         }
 
         @Override
+        public boolean onGenericMotionEvent(MotionEvent event) {
+            if (released || originalBmp == null || originalBmp.isRecycled()) return false;
+            if (event.getAction() == MotionEvent.ACTION_SCROLL) {
+                float vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
+                if (Math.abs(vScroll) > 0f) {
+                    boolean ctrlPressed = (event.getMetaState() & KeyEvent.META_CTRL_ON) != 0;
+                    if (ctrlPressed || (zoomFactor <= 1.01f && vScroll > 0f)) {
+                        float factor = vScroll > 0f ? 1.22f : 0.82f;
+                        applyZoomAt(factor, event.getX(), event.getY());
+                    } else if (zoomFactor > 1.01f) {
+                        // 放大状态下直接滑动鼠标滚轮即可上下浏览长截图
+                        panY += vScroll * MainActivity.dp(getContext(), 90);
+                        computeImageRect(getWidth(), getHeight());
+                        invalidate();
+                    }
+                    return true;
+                }
+            }
+            return super.onGenericMotionEvent(event);
+        }
+
+        private void cancelInProgressDraw() {
+            activeRect = null;
+            activePath = null;
+            draggingTextAction = null;
+        }
+
+        @Override
         public boolean onTouchEvent(MotionEvent event) {
             if (released || originalBmp == null || originalBmp.isRecycled()) return false;
+
+            // 双指捏合缩放 + 双指平移
+            scaleDetector.onTouchEvent(event);
+            int actionMasked = event.getActionMasked();
+            if (event.getPointerCount() >= 2) {
+                cancelInProgressDraw();
+                float fx = 0f, fy = 0f;
+                int cnt = event.getPointerCount();
+                for (int i = 0; i < cnt; i++) {
+                    fx += event.getX(i);
+                    fy += event.getY(i);
+                }
+                fx /= cnt;
+                fy /= cnt;
+                if (!multiTouchPanning || actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                    multiTouchPanning = true;
+                    lastPanX = fx;
+                    lastPanY = fy;
+                } else if (actionMasked == MotionEvent.ACTION_MOVE) {
+                    panX += (fx - lastPanX);
+                    panY += (fy - lastPanY);
+                    lastPanX = fx;
+                    lastPanY = fy;
+                    computeImageRect(getWidth(), getHeight());
+                    invalidate();
+                }
+                return true;
+            }
+            if (multiTouchPanning) {
+                if (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_CANCEL) {
+                    multiTouchPanning = false;
+                }
+                return true;
+            }
+
+            // 鼠标右键 / 中键拖动，或开启“✋移动”模式时，单指/左键拖动平移图片
+            int btnState = event.getButtonState();
+            boolean isMousePanBtn = (btnState & (MotionEvent.BUTTON_SECONDARY | MotionEvent.BUTTON_TERTIARY)) != 0;
+            if (panMode || singlePanning || isMousePanBtn) {
+                switch (actionMasked) {
+                    case MotionEvent.ACTION_DOWN:
+                        singlePanning = true;
+                        lastPanX = event.getX();
+                        lastPanY = event.getY();
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        if (singlePanning) {
+                            panX += (event.getX() - lastPanX);
+                            panY += (event.getY() - lastPanY);
+                            lastPanX = event.getX();
+                            lastPanY = event.getY();
+                            computeImageRect(getWidth(), getHeight());
+                            invalidate();
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        singlePanning = false;
+                        return true;
+                    default:
+                        return true;
+                }
+            }
+
             float bx = toBmpX(event.getX());
             float by = toBmpY(event.getY());
 

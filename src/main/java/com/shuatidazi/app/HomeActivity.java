@@ -24,6 +24,7 @@ public class HomeActivity extends Activity {
     private CheckBox cbAltA;
     private CheckBox cbPhraseDock;
     private boolean syncingUi = false;
+    private boolean autoReboundTried = false;
     private int a11yPollCount = 0;
     private final Runnable a11yRefreshTask = () -> {
         if (!isFinishing() && !isDestroyed()) {
@@ -145,10 +146,16 @@ public class HomeActivity extends Activity {
                 v -> PermissionHelper.openOverlaySettings(this)), UiKit.matchWrap(this, 10));
 
         if (!a11yRunning && a11ySettingOn) {
+            if (!autoReboundTried && PermissionHelper.canSelfEnable(this)) {
+                autoReboundTried = true;
+                PermissionHelper.restartA11yService(this);
+            }
             // 覆盖安装后系统列表仍为“已开启”，但系统可能延迟几秒或需重开才会重新绑定服务
             card.addView(permRow(
                     "无障碍服务（等待系统重连）",
-                    "覆盖安装后系统通常几秒内自动重连；若未恢复，请重开无障碍开关",
+                    PermissionHelper.canSelfEnable(this)
+                            ? "正在自动重连无障碍服务，请稍候..."
+                            : "覆盖安装后请先关闭再重开无障碍开关（授权 ADB 后可自动重连）",
                     false,
                     PermissionHelper.canSelfEnable(this) ? "一键重连" : "去重开",
                     v -> onA11yReconnectClick()), UiKit.matchWrap(this, 8));

@@ -9,6 +9,8 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.widget.Toast;
 
@@ -103,13 +105,14 @@ public final class PermissionHelper {
         }
     }
 
-    /** 覆盖安装后系统列表已开启但服务未绑定时，通过开关一次触发系统立即重连（需 WRITE_SECURE_SETTINGS）。 */
+    /** 覆盖安装后系统列表已开启但服务未绑定时，通过间隔 200ms 开关一次触发系统立即重连（需 WRITE_SECURE_SETTINGS）。 */
     public static boolean restartA11yService(Context ctx) {
         if (!canSelfEnable(ctx)) return false;
         try {
-            String id = serviceId(ctx);
+            final Context app = ctx.getApplicationContext();
+            final String id = serviceId(app);
             String cur = Settings.Secure.getString(
-                    ctx.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+                    app.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
             if (cur == null) cur = "";
             StringBuilder without = new StringBuilder();
             for (String s : cur.split(":")) {
@@ -117,12 +120,19 @@ public final class PermissionHelper {
                 if (without.length() > 0) without.append(":");
                 without.append(s);
             }
-            Settings.Secure.putString(ctx.getContentResolver(),
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, without.toString());
-            String restored = without.length() == 0 ? id : without + ":" + id;
-            Settings.Secure.putString(ctx.getContentResolver(),
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, restored);
-            Settings.Secure.putInt(ctx.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 1);
+            final String withoutStr = without.toString();
+            final String restored = withoutStr.isEmpty() ? id : withoutStr + ":" + id;
+            Settings.Secure.putString(app.getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, withoutStr);
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                try {
+                    Settings.Secure.putString(app.getContentResolver(),
+                            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, restored);
+                    Settings.Secure.putInt(app.getContentResolver(),
+                            Settings.Secure.ACCESSIBILITY_ENABLED, 1);
+                } catch (Throwable ignored) {
+                }
+            }, 200L);
             return true;
         } catch (Throwable t) {
             return false;

@@ -191,7 +191,7 @@ public class CropActivity extends Activity {
                 && cropView != null
                 && cropView.hasValidSelection()) {
             float vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
-            if (vScroll < 0f) {
+            if (Math.abs(vScroll) > 0f) {
                 startLongScreenshot();
                 return true;
             }
