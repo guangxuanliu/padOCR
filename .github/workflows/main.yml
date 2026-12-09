@@ -23,12 +23,13 @@ jobs:
           gradle-version: '8.7'
 
       - name: Restore Signing Keystore
-        if: ${{ secrets.SIGNING_KEYSTORE_BASE64 != '' }}
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
         run: |
-          mkdir -p signing
-          echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > signing/shuatibuddy.jks
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
+            mkdir -p signing
+            printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > signing/shuatibuddy.jks
+          fi
 
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
