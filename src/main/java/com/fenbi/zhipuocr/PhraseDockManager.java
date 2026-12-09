@@ -42,6 +42,17 @@ public class PhraseDockManager {
     private static int collapsedX = 0;
     private static int collapsedY = 0;
 
+    // ---- 健康提醒联动 ----
+    private static LinearLayout pillView;
+    private static GradientDrawable pillBg;
+    private static TextView badgeView;
+    private static LinearLayout healthRow;
+    private static TextView healthStatusTv;
+    private static android.animation.ObjectAnimator breathAnim;
+    private static String lastBadge = null;
+    private static int lastLevel = 0;
+    private static String lastStatus = null;
+
     private static final Runnable hoverExpandRunnable = () -> {
         if (dockAppCtx != null && activeDockView != null && !isExpanded) {
             expand(dockAppCtx);
@@ -145,6 +156,8 @@ public class PhraseDockManager {
             activeDockWm = wm;
             activeDockLp = lp;
             renderPhraseItems(app);
+            applyHealth();
+            HealthReminder.pushDockNow();
         } catch (Exception ignored) {
             activeDockView = null;
             activeDockWm = null;
@@ -168,7 +181,70 @@ public class PhraseDockManager {
             collapsedView = null;
             expandedView = null;
             phrasesContainer = null;
+            stopBreath();
+            pillView = null;
+            pillBg = null;
+            badgeView = null;
+            healthRow = null;
+            healthStatusTv = null;
             isExpanded = false;
+        }
+    }
+
+    /** level: 0 正常 1 预警(橙) 2 到点(红) 3 暂停(灰) 4 休息中(绿)；badge==null 隐藏角标。 */
+    public static void updateHealth(final String badge, final int level, final String status) {
+        lastBadge = badge;
+        lastLevel = level;
+        lastStatus = status;
+        mainHandler.post(PhraseDockManager::applyHealth);
+    }
+
+    private static void stopBreath() {
+        if (breathAnim != null) {
+            breathAnim.cancel();
+            breathAnim = null;
+        }
+        if (pillView != null) pillView.setAlpha(1f);
+    }
+
+    private static void applyHealth() {
+        if (pillView == null || badgeView == null || pillBg == null || dockAppCtx == null) return;
+        Context ctx = dockAppCtx;
+        if (lastBadge == null) {
+            badgeView.setVisibility(View.GONE);
+            stopBreath();
+            pillBg.setColor(Color.parseColor("#E61E293B"));
+            pillBg.setStroke(MainActivity.dp(ctx, 1), Color.parseColor("#60A5FA"));
+        } else {
+            badgeView.setText(lastBadge);
+            badgeView.setVisibility(View.VISIBLE);
+            String bg = "#E61E293B";
+            String stroke = "#60A5FA";
+            boolean breath = false;
+            switch (lastLevel) {
+                case 1: bg = "#E6EA580C"; stroke = "#FDBA74"; breath = true; break;
+                case 2: bg = "#E6DC2626"; stroke = "#FCA5A5"; breath = true; break;
+                case 3: bg = "#E6475569"; stroke = "#94A3B8"; break;
+                case 4: bg = "#E6047857"; stroke = "#6EE7B7"; break;
+                default: break;
+            }
+            pillBg.setColor(Color.parseColor(bg));
+            pillBg.setStroke(MainActivity.dp(ctx, 1), Color.parseColor(stroke));
+            if (breath) {
+                if (breathAnim == null) {
+                    breathAnim = android.animation.ObjectAnimator.ofFloat(pillView, "alpha", 1f, 0.55f);
+                    breathAnim.setDuration(900);
+                    breathAnim.setRepeatCount(android.animation.ObjectAnimator.INFINITE);
+                    breathAnim.setRepeatMode(android.animation.ObjectAnimator.REVERSE);
+                    breathAnim.start();
+                }
+            } else {
+                stopBreath();
+            }
+        }
+        if (healthRow != null) {
+            healthRow.setVisibility(lastStatus == null ? View.GONE : View.VISIBLE);
+            if (lastStatus != null && healthStatusTv != null) healthStatusTv.setText("⏱ " + lastStatus);
         }
     }
 
@@ -208,6 +284,16 @@ public class PhraseDockManager {
         tv.setTextSize(12.5f);
         tv.setTypeface(null, Typeface.BOLD);
         pill.addView(tv);
+
+        badgeView = new TextView(ctx);
+        badgeView.setTextColor(Color.parseColor("#FDE68A"));
+        badgeView.setTextSize(10.5f);
+        badgeView.setTypeface(null, Typeface.BOLD);
+        badgeView.setPadding(MainActivity.dp(ctx, 6), 0, 0, 0);
+        badgeView.setVisibility(View.GONE);
+        pill.addView(badgeView);
+        pillView = pill;
+        pillBg = bg;
 
         final int touchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
         pill.setOnTouchListener(new View.OnTouchListener() {
@@ -332,6 +418,42 @@ public class PhraseDockManager {
         scroll.addView(phrasesContainer);
 
         card.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        healthRow = new LinearLayout(ctx);
+        healthRow.setOrientation(LinearLayout.VERTICAL);
+        healthRow.setPadding(MainActivity.dp(ctx, 10), MainActivity.dp(ctx, 6), MainActivity.dp(ctx, 10), MainActivity.dp(ctx, 8));
+        healthRow.setBackgroundColor(Color.parseColor("#FFF7ED"));
+        healthStatusTv = new TextView(ctx);
+        healthStatusTv.setTextColor(Color.parseColor("#9A3412"));
+        healthStatusTv.setTextSize(12);
+        healthRow.addView(healthStatusTv);
+        LinearLayout btns = new LinearLayout(ctx);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        String[] names = {"立即休息", "重置计时", "切换坐/站"};
+        for (int i = 0; i < names.length; i++) {
+            final int idx = i;
+            Button b = MainActivity.createActionButton(ctx, names[i], "#FED7AA", "#9A3412");
+            b.setTextSize(11.5f);
+            b.setMinWidth(0);
+            b.setMinimumWidth(0);
+            if (i == 2) b.setTag("posture");
+            b.setOnClickListener(v -> {
+                collapse(ctx);
+                if (idx == 0) HealthReminder.manualRest();
+                else if (idx == 1) HealthReminder.resetTimer();
+                else HealthReminder.togglePosture(ctx);
+            });
+            LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 30), 1f);
+            if (i > 0) bl.leftMargin = MainActivity.dp(ctx, 5);
+            btns.addView(b, bl);
+        }
+        LinearLayout.LayoutParams btnsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        btnsLp.topMargin = MainActivity.dp(ctx, 5);
+        healthRow.addView(btns, btnsLp);
+        healthRow.setVisibility(View.GONE);
+        card.addView(healthRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return card;
     }

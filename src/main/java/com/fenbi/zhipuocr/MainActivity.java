@@ -554,6 +554,9 @@ public class MainActivity extends Activity {
         btnManagePhrases.setOnClickListener(v -> startActivity(new Intent(this, PhraseManagerActivity.class)));
         layout.addView(btnManagePhrases, phParams);
 
+        final HealthSettingsUi healthUi = new HealthSettingsUi(this);
+        layout.addView(healthUi.getView());
+
         btnA11yPerm = new Button(this);
         btnA11yPerm.setAllCaps(false);
         btnA11yPerm.setTextSize(12.5f);
@@ -608,6 +611,7 @@ public class MainActivity extends Activity {
                             .putBoolean(KEY_ENABLE_PHRASE_DOCK, cbPhraseDock.isChecked())
                             .apply();
 
+                    healthUi.save();
                     PhraseDockManager.syncWithPreference(getApplicationContext());
                     OcrRouter.Config savedCfg = OcrRouter.loadConfig(this);
                     if (cbPhraseDock.isChecked() && !Settings.canDrawOverlays(this)) {

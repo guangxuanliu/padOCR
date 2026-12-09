@@ -105,10 +105,26 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         super.onServiceConnected();
         instance = this;
         mainHandler.post(() -> PhraseDockManager.syncWithPreference(getApplicationContext()));
+        mainHandler.post(() -> HealthReminder.start(getApplicationContext()));
     }
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
+        // 久坐提醒：任何触摸 / 点击 / 滚动 / 输入都视为"有操作"
+        if (event == null) return;
+        switch (event.getEventType()) {
+            case AccessibilityEvent.TYPE_TOUCH_INTERACTION_START:
+            case AccessibilityEvent.TYPE_TOUCH_INTERACTION_END:
+            case AccessibilityEvent.TYPE_VIEW_CLICKED:
+            case AccessibilityEvent.TYPE_VIEW_LONG_CLICKED:
+            case AccessibilityEvent.TYPE_VIEW_SCROLLED:
+            case AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED:
+            case AccessibilityEvent.TYPE_VIEW_FOCUSED:
+                HealthReminder.onInteraction();
+                break;
+            default:
+                break;
+        }
     }
 
     @Override
@@ -118,12 +134,14 @@ public class ShortcutAccessibilityService extends AccessibilityService {
     @Override
     public boolean onUnbind(Intent intent) {
         instance = null;
+        HealthReminder.stop();
         return super.onUnbind(intent);
     }
 
     @Override
     public void onDestroy() {
         instance = null;
+        HealthReminder.stop();
         super.onDestroy();
     }
 
@@ -131,6 +149,7 @@ public class ShortcutAccessibilityService extends AccessibilityService {
     protected boolean onKeyEvent(KeyEvent event) {
         int keyCode = event.getKeyCode();
         int action = event.getAction();
+        if (action == KeyEvent.ACTION_DOWN) HealthReminder.onInteraction();
         SharedPreferences sp = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
 
         // 1. Alt + A 全局区域截屏

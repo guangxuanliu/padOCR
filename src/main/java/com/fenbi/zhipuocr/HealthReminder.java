@@ -1,0 +1,812 @@
+package com.fenbi.zhipuocr;
+
+import android.app.KeyguardManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.provider.Settings;
+import android.view.ContextThemeWrapper;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+/**
+ * 久坐 / 健康护脊提醒。
+ *
+ * 设计要点：
+ * 1. 所有"已学时长 / 离开时长 / 休息倒计时"都由时间点（System.currentTimeMillis）差值推算，
+ *    不依赖 Handler 持续运行，锁屏冻结后唤醒依然准确。
+ * 2. 状态在每次迁移和心跳时写入 SharedPreferences，服务被杀重启后可恢复。
+ * 3. 仅使用已有权限：无障碍服务（交互事件）+ 悬浮窗（遮罩）。屏幕开关用动态广播，无需新增权限。
+ * 所有公开方法都应在主线程调用（无障碍回调 / 广播 / 点击均在主线程）。
+ */
+public final class HealthReminder {
+    // ---- 配置 key ----
+    private static final String K_ENABLED = "hr_enabled";
+    private static final String K_FOCUS = "hr_focus_min";
+    private static final String K_WARN = "hr_warn_min";
+    private static final String K_REST = "hr_rest_min";
+    private static final String K_IDLE = "hr_idle_min";
+    private static final String K_SNOOZE_MIN = "hr_snooze_min";
+    private static final String K_SNOOZE_MAX = "hr_snooze_max";
+    private static final String K_DOCK = "hr_dock_link";
+    private static final String K_ALT = "hr_posture_alt";
+    private static final String K_STRETCH = "hr_stretch_text";
+
+    // ---- 运行状态 key ----
+    private static final String S_STATE = "hr_s_state";
+    private static final String S_ACC = "hr_s_acc";
+    private static final String S_SEG = "hr_s_seg";
+    private static final String S_ACTIVE = "hr_s_active";
+    private static final String S_AWAY = "hr_s_away";
+    private static final String S_EXTRA = "hr_s_extra";
+    private static final String S_USED = "hr_s_used";
+    private static final String S_POSTURE = "hr_s_posture";
+    private static final String S_REST_END = "hr_s_rest_end";
+    private static final String S_TICK = "hr_s_tick";
+
+    private static final int ST_LEARNING = 0;
+    private static final int ST_AWAY = 1;
+    private static final int ST_PROMPT = 2;
+    private static final int ST_RESTING = 3;
+
+    public static final String DEFAULT_STRETCH =
+            "1. 离开座位走动、远眺放松眼睛\n2. 拇指顶风池转眼\n3. 麦肯基收下巴\n4. 坐姿神经滑动术\n5. 站姿叉腰微后仰";
+
+    public static class Config {
+        public boolean enabled;
+        public int focusMin, warnMin, restMin, idleMin, snoozeMin, snoozeMax;
+        public boolean dockLink, postureAlt;
+        public String stretch;
+
+        long focusMs() { return focusMin * 60000L; }
+        long warnMs() { return warnMin * 60000L; }
+        long restMs() { return restMin * 60000L; }
+        long idleMs() { return idleMin * 60000L; }
+        long snoozeMs() { return snoozeMin * 60000L; }
+    }
+
+    public static Config loadConfig(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        Config c = new Config();
+        c.enabled = sp.getBoolean(K_ENABLED, false);
+        c.focusMin = Math.max(1, sp.getInt(K_FOCUS, 35));
+        c.warnMin = Math.max(0, sp.getInt(K_WARN, 3));
+        c.restMin = Math.max(1, sp.getInt(K_REST, 5));
+        c.idleMin = Math.max(0, sp.getInt(K_IDLE, 10));
+        c.snoozeMin = Math.max(1, sp.getInt(K_SNOOZE_MIN, 5));
+        c.snoozeMax = Math.max(0, sp.getInt(K_SNOOZE_MAX, 2));
+        c.dockLink = sp.getBoolean(K_DOCK, true);
+        c.postureAlt = sp.getBoolean(K_ALT, false);
+        c.stretch = sp.getString(K_STRETCH, DEFAULT_STRETCH);
+        return c;
+    }
+
+    public static void saveConfig(Context ctx, Config c) {
+        ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(K_ENABLED, c.enabled)
+                .putInt(K_FOCUS, c.focusMin)
+                .putInt(K_WARN, c.warnMin)
+                .putInt(K_REST, c.restMin)
+                .putInt(K_IDLE, c.idleMin)
+                .putInt(K_SNOOZE_MIN, c.snoozeMin)
+                .putInt(K_SNOOZE_MAX, c.snoozeMax)
+                .putBoolean(K_DOCK, c.dockLink)
+                .putBoolean(K_ALT, c.postureAlt)
+                .putString(K_STRETCH, c.stretch == null ? "" : c.stretch)
+                .apply();
+        onConfigChanged(ctx);
+    }
+
+    // ---- 运行时字段（主线程访问） ----
+    private static final Handler handler = new Handler(Looper.getMainLooper());
+    private static Context app;
+    private static boolean started = false;
+    private static Config cfg;
+    private static BroadcastReceiver receiver;
+
+    private static int state = ST_LEARNING;
+    private static long accMs = 0;        // 已结算的学习时长
+    private static long segStart = 0;     // 当前累加段起点
+    private static long lastActive = 0;   // 最后一次操作
+    private static long awayStart = 0;    // 离开开始时间
+    private static long extraMs = 0;      // 推迟累计延长
+    private static int snoozeUsed = 0;
+    private static int posture = 0;       // 0 坐姿 1 站姿
+    private static long restEnd = 0;
+
+    private static WindowManager overlayWm;
+    private static View overlayView;
+    private static TextView restCountdownTv;
+
+    private static final Runnable tickRunnable = HealthReminder::tick;
+
+    private static long now() { return System.currentTimeMillis(); }
+
+    // ================= 生命周期 =================
+
+    public static void start(Context ctx) {
+        if (ctx == null) return;
+        app = new ContextThemeWrapper(ctx.getApplicationContext(), android.R.style.Theme_DeviceDefault_Light);
+        cfg = loadConfig(app);
+        if (!started) {
+            started = true;
+            loadState();
+            registerReceiver();
+            recoverAfterRestart();
+        }
+        applyConfig();
+    }
+
+    public static void stop() {
+        handler.removeCallbacks(tickRunnable);
+        if (started && app != null && receiver != null) {
+            try { app.unregisterReceiver(receiver); } catch (Throwable ignored) { }
+        }
+        receiver = null;
+        removeOverlay();
+        PhraseDockManager.updateHealth(null, 0, null);
+        started = false;
+    }
+
+    public static void onConfigChanged(Context ctx) {
+        if (!started) return;
+        cfg = loadConfig(ctx);
+        applyConfig();
+    }
+
+    private static void applyConfig() {
+        handler.removeCallbacks(tickRunnable);
+        if (!cfg.enabled) {
+            state = ST_LEARNING; accMs = 0; segStart = 0; lastActive = 0;
+            awayStart = 0; extraMs = 0; snoozeUsed = 0; restEnd = 0;
+            persist();
+            removeOverlay();
+            PhraseDockManager.updateHealth(null, 0, null);
+            return;
+        }
+        // 重新启用时若处于无意义的旧状态，从当前时间重新开始
+        long t = now();
+        if (state == ST_AWAY && awayStart == 0) awayStart = t;
+        if (state == ST_LEARNING && segStart == 0) { segStart = t; lastActive = t; }
+        if (isScreenOn()) {
+            if (state == ST_PROMPT && overlayView == null) showOverlay(false);
+            if (state == ST_RESTING && overlayView == null) showOverlay(true);
+            tick();
+        } else {
+            refreshDock();
+        }
+    }
+
+    // ================= 状态持久化 =================
+
+    private static SharedPreferences prefs() {
+        return app.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+    }
+
+    private static void loadState() {
+        SharedPreferences sp = prefs();
+        state = sp.getInt(S_STATE, ST_LEARNING);
+        accMs = sp.getLong(S_ACC, 0);
+        segStart = sp.getLong(S_SEG, 0);
+        lastActive = sp.getLong(S_ACTIVE, 0);
+        awayStart = sp.getLong(S_AWAY, 0);
+        extraMs = sp.getLong(S_EXTRA, 0);
+        snoozeUsed = sp.getInt(S_USED, 0);
+        posture = sp.getInt(S_POSTURE, 0);
+        restEnd = sp.getLong(S_REST_END, 0);
+    }
+
+    private static void persist() {
+        prefs().edit()
+                .putInt(S_STATE, state)
+                .putLong(S_ACC, accMs)
+                .putLong(S_SEG, segStart)
+                .putLong(S_ACTIVE, lastActive)
+                .putLong(S_AWAY, awayStart)
+                .putLong(S_EXTRA, extraMs)
+                .putInt(S_USED, snoozeUsed)
+                .putInt(S_POSTURE, posture)
+                .putLong(S_REST_END, restEnd)
+                .putLong(S_TICK, now())
+                .apply();
+    }
+
+    /** 服务/进程被杀后恢复：把"失联期间"当作离开。 */
+    private static void recoverAfterRestart() {
+        long t = now();
+        long lastTick = prefs().getLong(S_TICK, 0);
+        if (lastTick == 0 || !cfg.enabled || (state == ST_LEARNING && segStart == 0)) {
+            segStart = t; lastActive = t; state = ST_LEARNING;
+            return;
+        }
+        if (state == ST_LEARNING) {
+            long end = Math.min(lastTick, t);
+            if (end > segStart) accMs += end - segStart;
+            state = ST_AWAY;
+            awayStart = end;
+        } else if ((state == ST_PROMPT) && awayStart == 0) {
+            awayStart = lastTick;
+        }
+        if (isScreenOn() && !isLocked()) onWake();
+        persist();
+    }
+
+    // ================= 外部事件入口 =================
+
+    /** 屏幕/键盘/触摸交互（由无障碍服务转发）。 */
+    public static void onInteraction() {
+        if (!started || cfg == null || !cfg.enabled) return;
+        long t = now();
+        if (state == ST_LEARNING) {
+            settleIdle(t);
+            if (state == ST_LEARNING) {
+                lastActive = t;
+                return;
+            }
+        }
+        if (state == ST_AWAY && isScreenOn() && !isLocked()) {
+            resumeFromAway(t);
+        }
+    }
+
+    private static void onScreenOff() {
+        if (!started || cfg == null || !cfg.enabled) return;
+        long t = now();
+        handler.removeCallbacks(tickRunnable);
+        if (state == ST_LEARNING) {
+            settleIdle(t);
+            if (state == ST_LEARNING) {
+                accMs += Math.max(0, t - segStart);
+                state = ST_AWAY;
+                awayStart = t;
+            }
+        } else if (state == ST_PROMPT) {
+            awayStart = t;
+        }
+        persist();
+    }
+
+    /** 亮屏 / 解锁。 */
+    private static void onWake() {
+        if (!started || cfg == null || !cfg.enabled) return;
+        if (!isScreenOn() || isLocked()) return;
+        long t = now();
+        switch (state) {
+            case ST_AWAY:
+                resumeFromAway(t);
+                break;
+            case ST_PROMPT:
+                if (awayStart > 0 && t - awayStart >= cfg.restMs()) {
+                    completeRest(t);
+                } else {
+                    awayStart = 0;
+                    if (overlayView == null) showOverlay(false);
+                    persist();
+                }
+                break;
+            case ST_RESTING:
+                if (t >= restEnd) completeRest(t);
+                else if (overlayView == null) showOverlay(true);
+                break;
+            default:
+                // 学习中（极少见：亮屏事件重复），保持
+                lastActive = t;
+                break;
+        }
+        handler.removeCallbacks(tickRunnable);
+        tick();
+    }
+
+    // ================= 核心状态机 =================
+
+    /** 情况 B：亮屏无操作达到阈值 → 暂停并回溯到最后一次操作时刻。 */
+    private static void settleIdle(long t) {
+        if (state != ST_LEARNING || cfg.idleMs() <= 0) return;
+        if (t - lastActive >= cfg.idleMs()) {
+            accMs += Math.max(0, lastActive - segStart);
+            state = ST_AWAY;
+            awayStart = lastActive;
+            persist();
+        }
+    }
+
+    private static void resumeFromAway(long t) {
+        long away = t - awayStart;
+        if (away >= cfg.restMs()) {
+            completeRest(t);
+        } else {
+            state = ST_LEARNING;
+            segStart = t;
+            lastActive = t;
+            awayStart = 0;
+            persist();
+        }
+        handler.removeCallbacks(tickRunnable);
+        tick();
+    }
+
+    /** 完成有效休息：清零 / 重置推迟 / 交替姿势 / 开始新一轮。 */
+    private static void completeRest(long t) {
+        boolean hadRound = accMs > 0;
+        if (cfg.postureAlt && hadRound) posture = 1 - posture;
+        startNewRound(t);
+        Toast.makeText(app, doneMessage(), Toast.LENGTH_LONG).show();
+    }
+
+    private static void startNewRound(long t) {
+        removeOverlay();
+        state = ST_LEARNING;
+        accMs = 0;
+        extraMs = 0;
+        snoozeUsed = 0;
+        segStart = t;
+        lastActive = t;
+        awayStart = 0;
+        restEnd = 0;
+        persist();
+        refreshDock();
+    }
+
+    private static String doneMessage() {
+        if (cfg.postureAlt) {
+            return "休息完成，本轮建议：" + postureName(posture) + " " + cfg.focusMin + " 分钟";
+        }
+        return "休息完成，开始新一轮专注 " + cfg.focusMin + " 分钟";
+    }
+
+    private static String postureName(int p) { return p == 0 ? "坐姿学习" : "站立学习"; }
+
+    private static long elapsed(long t) {
+        if (state == ST_LEARNING) return accMs + Math.max(0, t - segStart);
+        return accMs;
+    }
+
+    private static long target() { return cfg.focusMs() + extraMs; }
+
+    private static void tick() {
+        handler.removeCallbacks(tickRunnable);
+        if (!started || cfg == null || !cfg.enabled || app == null) return;
+        if (!isScreenOn()) return;
+        long t = now();
+        long next = 15000;
+
+        if (state == ST_LEARNING) {
+            settleIdle(t);
+        }
+        if (state == ST_LEARNING) {
+            long el = elapsed(t);
+            long tg = target();
+            if (el >= tg) {
+                enterPrompt(t, el);
+            } else {
+                long toTarget = tg - el;
+                next = Math.min(next, toTarget);
+                long warnAt = tg - cfg.warnMs();
+                if (cfg.warnMs() > 0 && el < warnAt) next = Math.min(next, warnAt - el);
+                if (cfg.idleMs() > 0) {
+                    long toIdle = lastActive + cfg.idleMs() - t;
+                    if (toIdle > 0) next = Math.min(next, toIdle);
+                }
+                prefs().edit().putLong(S_TICK, t).putLong(S_ACTIVE, lastActive).apply();
+            }
+        } else if (state == ST_RESTING) {
+            if (t >= restEnd) {
+                completeRest(t);
+            } else {
+                updateRestCountdown(t);
+                next = 1000 - (t % 1000);
+            }
+        }
+        refreshDock();
+        handler.postDelayed(tickRunnable, Math.max(300, next));
+    }
+
+    private static void enterPrompt(long t, long el) {
+        if (!Settings.canDrawOverlays(app)) {
+            // 无悬浮窗权限无法弹遮罩：提示并顺延 5 分钟，避免死循环
+            Toast.makeText(app, "久坐提醒需要悬浮窗权限才能弹出休息遮罩", Toast.LENGTH_LONG).show();
+            extraMs += 5 * 60000L;
+            persist();
+            return;
+        }
+        accMs = el;
+        state = ST_PROMPT;
+        awayStart = 0;
+        persist();
+        showOverlay(false);
+    }
+
+    // ================= 手动操作（悬浮球菜单 / 设置页） =================
+
+    public static void manualRest() {
+        if (!started || cfg == null || !cfg.enabled) return;
+        if (!Settings.canDrawOverlays(app)) {
+            Toast.makeText(app, "需要悬浮窗权限", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        long t = now();
+        if (state == ST_LEARNING) { accMs = elapsed(t); }
+        startRest(t);
+    }
+
+    public static void resetTimer() {
+        if (!started || cfg == null || !cfg.enabled) return;
+        startNewRound(now());
+        Toast.makeText(app, "已重置本轮计时", Toast.LENGTH_SHORT).show();
+        handler.removeCallbacks(tickRunnable);
+        tick();
+    }
+
+    public static void togglePosture(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        int p = 1 - (started ? posture : sp.getInt(S_POSTURE, 0));
+        if (started) {
+            posture = p;
+            persist();
+            refreshDock();
+        } else {
+            sp.edit().putInt(S_POSTURE, p).apply();
+        }
+        Toast.makeText(ctx, "当前姿势：" + postureName(p), Toast.LENGTH_SHORT).show();
+    }
+
+    public static String currentPostureName(Context ctx) {
+        int p = started ? posture : ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE).getInt(S_POSTURE, 0);
+        return postureName(p);
+    }
+
+    // ================= 悬浮球联动 =================
+
+    private static void refreshDock() {
+        if (!started || cfg == null) return;
+        if (!cfg.enabled || !cfg.dockLink) {
+            PhraseDockManager.updateHealth(null, 0, null);
+            return;
+        }
+        long t = now();
+        long el = elapsed(t);
+        long min = el / 60000L;
+        String pre = cfg.postureAlt ? (posture == 0 ? "🪑" : "🧍") : "";
+        String badge;
+        int level;
+        String status;
+        switch (state) {
+            case ST_AWAY:
+                badge = "⏸" + min + "m";
+                level = 3;
+                status = "已暂停（离开中） 已学 " + min + " 分钟";
+                break;
+            case ST_PROMPT:
+                badge = pre + min + "m";
+                level = 2;
+                status = "已到点，等待休息";
+                break;
+            case ST_RESTING:
+                long left = Math.max(0, restEnd - t);
+                badge = "休息 " + fmt(left);
+                level = 4;
+                status = "休息中，剩余 " + fmt(left);
+                break;
+            default:
+                long remain = target() - el;
+                badge = pre + min + "m";
+                if (remain <= 0) level = 2;
+                else if (cfg.warnMs() > 0 && remain <= cfg.warnMs()) level = 1;
+                else level = 0;
+                status = "已学 " + min + " / " + (target() / 60000L) + " 分钟"
+                        + (cfg.postureAlt ? "  · " + postureName(posture) : "");
+                break;
+        }
+        PhraseDockManager.updateHealth(badge, level, status);
+    }
+
+    /** PhraseDockManager 刚创建后调用，补推一次状态。 */
+    public static void pushDockNow() {
+        refreshDock();
+    }
+
+    public static boolean isPostureAltEnabled() {
+        return cfg != null && cfg.enabled && cfg.postureAlt;
+    }
+
+    private static String fmt(long ms) {
+        long s = (ms + 999) / 1000;
+        return String.format("%02d:%02d", s / 60, s % 60);
+    }
+
+    // ================= 系统状态判断 =================
+
+    private static boolean isScreenOn() {
+        try {
+            PowerManager pm = (PowerManager) app.getSystemService(Context.POWER_SERVICE);
+            return pm == null || pm.isInteractive();
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    private static boolean isLocked() {
+        try {
+            KeyguardManager km = (KeyguardManager) app.getSystemService(Context.KEYGUARD_SERVICE);
+            return km != null && km.isKeyguardLocked();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void registerReceiver() {
+        receiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                String a = intent == null ? null : intent.getAction();
+                if (a == null) return;
+                if (Intent.ACTION_SCREEN_OFF.equals(a)) {
+                    onScreenOff();
+                } else if (Intent.ACTION_SCREEN_ON.equals(a) || Intent.ACTION_USER_PRESENT.equals(a)) {
+                    onWake();
+                }
+            }
+        };
+        IntentFilter f = new IntentFilter();
+        f.addAction(Intent.ACTION_SCREEN_OFF);
+        f.addAction(Intent.ACTION_SCREEN_ON);
+        f.addAction(Intent.ACTION_USER_PRESENT);
+        if (Build.VERSION.SDK_INT >= 33) {
+            app.registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            app.registerReceiver(receiver, f);
+        }
+    }
+
+    // ================= 遮罩界面 =================
+
+    private static void removeOverlay() {
+        if (overlayView != null && overlayWm != null) {
+            try { overlayWm.removeView(overlayView); } catch (Throwable ignored) { }
+        }
+        overlayView = null;
+        overlayWm = null;
+        restCountdownTv = null;
+    }
+
+    private static int dp(int v) { return MainActivity.dp(app, v); }
+
+    private static void showOverlay(boolean resting) {
+        removeOverlay();
+        if (app == null || !Settings.canDrawOverlays(app)) return;
+        WindowManager wm = (WindowManager) app.getSystemService(Context.WINDOW_SERVICE);
+        if (wm == null) return;
+
+        FrameLayout root = new FrameLayout(app);
+        root.setBackgroundColor(Color.parseColor("#E60F172A"));
+        root.setClickable(true);
+
+        LinearLayout card = new LinearLayout(app);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(dp(24), dp(22), dp(24), dp(14));
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(Color.WHITE);
+        cardBg.setCornerRadius(dp(18));
+        card.setBackground(cardBg);
+        card.setElevation(dp(12));
+
+        long t = now();
+        int shownMin = (int) (accMs / 60000L);
+
+        TextView title = new TextView(app);
+        title.setTextColor(Color.parseColor("#0F172A"));
+        title.setTextSize(resting ? 18 : 20);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setGravity(Gravity.CENTER);
+        if (resting) {
+            title.setText("正在休息，请起身活动");
+        } else {
+            String s = "本轮已连续学习 " + shownMin + " 分钟";
+            if (cfg.postureAlt) s += "\n本轮已完成，休息后建议：" + postureName(1 - posture);
+            title.setText(s);
+        }
+        card.addView(title, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        if (resting) {
+            restCountdownTv = new TextView(app);
+            restCountdownTv.setTextColor(Color.parseColor("#EA580C"));
+            restCountdownTv.setTextSize(64);
+            restCountdownTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            restCountdownTv.setGravity(Gravity.CENTER);
+            restCountdownTv.setText(fmt(Math.max(0, restEnd - t)));
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            cp.topMargin = dp(8);
+            card.addView(restCountdownTv, cp);
+        }
+
+        String stretch = cfg.stretch == null ? "" : cfg.stretch.trim();
+        if (!stretch.isEmpty()) {
+            ScrollView sv = new ScrollView(app);
+            TextView tv = new TextView(app);
+            tv.setText(stretch);
+            tv.setTextColor(Color.parseColor("#1E293B"));
+            tv.setTextSize(resting ? 22 : 19);
+            tv.setLineSpacing(dp(6), 1f);
+            tv.setPadding(dp(8), dp(4), dp(8), dp(4));
+            sv.addView(tv);
+            int maxH = (int) (app.getResources().getDisplayMetrics().heightPixels * (resting ? 0.5f : 0.38f));
+            LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            sp.topMargin = dp(12);
+            card.addView(new CappedScroll(app, sv, maxH), sp);
+        }
+
+        if (!resting) {
+            Button primary = MainActivity.createActionButton(app,
+                    "立即起身休息（" + cfg.restMin + " 分钟）", "#EA580C", "#FFFFFF");
+            primary.setTextSize(18);
+            primary.setOnClickListener(v -> startRest(now()));
+            LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
+            pp.topMargin = dp(16);
+            card.addView(primary, pp);
+
+            int remaining = Math.max(0, cfg.snoozeMax - snoozeUsed);
+            Button snooze = MainActivity.createActionButton(app,
+                    "写完这题（推迟 " + cfg.snoozeMin + " 分钟，剩余 " + remaining + " 次）", "#E2E8F0", "#334155");
+            snooze.setTextSize(14);
+            boolean can = remaining > 0;
+            snooze.setEnabled(can);
+            snooze.setAlpha(can ? 1f : 0.4f);
+            snooze.setOnClickListener(v -> snooze());
+            LinearLayout.LayoutParams sp2 = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+            sp2.topMargin = dp(10);
+            card.addView(snooze, sp2);
+        }
+
+        card.addView(buildSkipHatch(), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        int cardW = Math.min(dp(560), (int) (app.getResources().getDisplayMetrics().widthPixels * 0.92f));
+        FrameLayout.LayoutParams fl = new FrameLayout.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fl.gravity = Gravity.CENTER;
+        root.addView(card, fl);
+
+        int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, type,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        if (Build.VERSION.SDK_INT >= 31) {
+            lp.flags |= WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
+            lp.setBlurBehindRadius(40);
+        }
+        lp.gravity = Gravity.TOP | Gravity.START;
+        try {
+            wm.addView(root, lp);
+            overlayWm = wm;
+            overlayView = root;
+        } catch (Throwable th) {
+            Toast.makeText(app, "休息遮罩显示失败: " + th.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private static void startRest(long t) {
+        state = ST_RESTING;
+        restEnd = t + cfg.restMs();
+        awayStart = 0;
+        persist();
+        showOverlay(true);
+        handler.removeCallbacks(tickRunnable);
+        tick();
+    }
+
+    private static void snooze() {
+        if (snoozeUsed >= cfg.snoozeMax) return;
+        long t = now();
+        snoozeUsed++;
+        extraMs = Math.max(extraMs, accMs - cfg.focusMs()) + cfg.snoozeMs();
+        state = ST_LEARNING;
+        segStart = t;
+        lastActive = t;
+        awayStart = 0;
+        persist();
+        removeOverlay();
+        handler.removeCallbacks(tickRunnable);
+        tick();
+    }
+
+    private static void forceSkip() {
+        startNewRound(now());
+        handler.removeCallbacks(tickRunnable);
+        tick();
+    }
+
+    private static void updateRestCountdown(long t) {
+        if (restCountdownTv != null) restCountdownTv.setText(fmt(Math.max(0, restEnd - t)));
+    }
+
+    /** 逃生口：长按 3 秒带进度反馈。 */
+    private static View buildSkipHatch() {
+        final TextView tv = new TextView(app);
+        final String idle = "长按 3 秒强制跳过本次";
+        tv.setText(idle);
+        tv.setTextSize(11);
+        tv.setTextColor(Color.parseColor("#94A3B8"));
+        tv.setPadding(dp(12), dp(12), dp(12), dp(6));
+        final long[] downAt = {0};
+        final Runnable[] progress = new Runnable[1];
+        progress[0] = new Runnable() {
+            @Override
+            public void run() {
+                long held = System.currentTimeMillis() - downAt[0];
+                if (held >= 3000) {
+                    downAt[0] = 0;
+                    forceSkip();
+                    return;
+                }
+                int pct = (int) (held / 30);
+                tv.setText("跳过中… " + pct + "%  " + String.format("%.1f", held / 1000f) + "/3.0s");
+                tv.setTextColor(Color.parseColor("#DC2626"));
+                handler.postDelayed(this, 50);
+            }
+        };
+        tv.setOnTouchListener((v, e) -> {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downAt[0] = System.currentTimeMillis();
+                    handler.post(progress[0]);
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    handler.removeCallbacks(progress[0]);
+                    downAt[0] = 0;
+                    tv.setText(idle);
+                    tv.setTextColor(Color.parseColor("#94A3B8"));
+                    return true;
+                default:
+                    return true;
+            }
+        });
+        return tv;
+    }
+
+    /** 限制最大高度的 ScrollView 包装。 */
+    private static class CappedScroll extends FrameLayout {
+        private final int maxH;
+
+        CappedScroll(Context c, ScrollView inner, int maxH) {
+            super(c);
+            this.maxH = maxH;
+            addView(inner, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        @Override
+        protected void onMeasure(int w, int h) {
+            super.onMeasure(w, MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST));
+        }
+    }
+}
