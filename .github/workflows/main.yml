@@ -28,7 +28,7 @@ jobs:
         run: |
           if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
             mkdir -p signing
-            printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > signing/shuatibuddy.jks
+            printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > signing/shuatibuddy.jks
           fi
 
       - name: Build Debug APK
