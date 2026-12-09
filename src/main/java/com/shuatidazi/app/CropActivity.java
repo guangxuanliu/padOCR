@@ -144,7 +144,10 @@ public class CropActivity extends Activity {
         Button btnCancel = MainActivity.createActionButton(this, "取消 (Esc)", "#475569", "#F8FAFC");
         btnCancel.setTextSize(13.5f);
         btnCancel.setPadding(dp(14), 0, dp(14), 0);
-        btnCancel.setOnClickListener(v -> finish());
+        btnCancel.setOnClickListener(v -> {
+            finishAndRemoveTask();
+            overridePendingTransition(0, 0);
+        });
         actionBar.addView(btnCancel, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)));
 
@@ -160,7 +163,8 @@ public class CropActivity extends Activity {
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
-            finish();
+            finishAndRemoveTask();
+            overridePendingTransition(0, 0);
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
@@ -213,7 +217,7 @@ public class CropActivity extends Activity {
         boolean started = LongScreenshotManager.start(
                 this, initialCrop, pixelRect, fullScreenBmp.getWidth(), fullScreenBmp.getHeight());
         if (started) {
-            finish();
+            finishAndRemoveTask();
             overridePendingTransition(0, 0);
         }
     }

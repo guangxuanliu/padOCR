@@ -46,6 +46,7 @@ import java.util.Arrays;
 import java.util.List;
 
 public class RedactActivity extends Activity {
+    private static final int TOOL_NONE = -1;
     private static final int TOOL_RECT = 0;
     private static final int TOOL_BRUSH = 1;
     private static final int TOOL_TEXT = 2;
@@ -175,7 +176,7 @@ public class RedactActivity extends Activity {
         topBar.setBackgroundColor(Color.parseColor("#1E293B"));
         topBar.setPadding(dp(6), dp(8), dp(6), dp(8));
 
-        btnRect = makeTopBtn("⬜遮框", "#3B82F6", "#FFFFFF");
+        btnRect = makeTopBtn("⬜遮框", "#334155", "#E2E8F0");
         btnBrush = makeTopBtn("🖌️涂鸦", "#334155", "#E2E8F0");
         btnText = makeTopBtn("📝文字", "#334155", "#E2E8F0");
         btnStamp = makeTopBtn("🔤印章", "#334155", "#E2E8F0");
@@ -211,7 +212,7 @@ public class RedactActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         tvHint = new TextView(this);
-        tvHint.setText("拖拽画框遮挡红绿圆圈（自动适配深浅底色），或切换涂鸦、文字、印章");
+        tvHint.setText("当前：预览/移动模式（可拖拽平移、滚轮或双指缩放；点击上方工具开始编辑，再点取消）");
         tvHint.setTextColor(Color.parseColor("#CBD5E1"));
         tvHint.setTextSize(12);
         tvHint.setGravity(Gravity.CENTER);
@@ -261,13 +262,9 @@ public class RedactActivity extends Activity {
         zoomBg.setStroke(dp(1), Color.parseColor("#475569"));
         zoomBar.setBackground(zoomBg);
 
-        btnPanMode = makeTopBtn("✋移动", "#334155", "#E2E8F0");
+        btnPanMode = makeTopBtn("✋移动", "#2563EB", "#FFFFFF");
         btnPanMode.setPadding(dp(8), 0, dp(8), 0);
-        btnPanMode.setOnClickListener(v -> {
-            boolean next = !canvasView.isPanMode();
-            canvasView.setPanMode(next);
-            refreshPanModeBtn();
-        });
+        btnPanMode.setOnClickListener(v -> selectTool(TOOL_NONE));
         LinearLayout.LayoutParams zLp1 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
         zLp1.rightMargin = dp(5);
         zoomBar.addView(btnPanMode, zLp1);
@@ -335,11 +332,12 @@ public class RedactActivity extends Activity {
         refreshBrushSubBar();
         refreshTextSubBar();
         refreshStampSubBar();
+        selectTool(TOOL_NONE);
 
-        btnRect.setOnClickListener(v -> selectTool(TOOL_RECT));
-        btnBrush.setOnClickListener(v -> selectTool(TOOL_BRUSH));
-        btnText.setOnClickListener(v -> selectTool(TOOL_TEXT));
-        btnStamp.setOnClickListener(v -> selectTool(TOOL_STAMP));
+        btnRect.setOnClickListener(v -> toggleTool(TOOL_RECT));
+        btnBrush.setOnClickListener(v -> toggleTool(TOOL_BRUSH));
+        btnText.setOnClickListener(v -> toggleTool(TOOL_TEXT));
+        btnStamp.setOnClickListener(v -> toggleTool(TOOL_STAMP));
 
         btnUndo.setOnClickListener(v -> canvasView.undo());
         btnReset.setOnClickListener(v -> {
@@ -550,30 +548,40 @@ public class RedactActivity extends Activity {
         input.requestFocus();
     }
 
+    private void toggleTool(int tool) {
+        if (canvasView.getTool() == tool) {
+            selectTool(TOOL_NONE);
+        } else {
+            selectTool(tool);
+        }
+    }
+
     private void selectTool(int tool) {
-        canvasView.setPanMode(false);
-        refreshPanModeBtn();
         canvasView.setTool(tool);
+        canvasView.setPanMode(tool == TOOL_NONE);
         setBtnStyle(btnRect, tool == TOOL_RECT ? "#3B82F6" : "#334155", tool == TOOL_RECT ? "#FFFFFF" : "#E2E8F0");
         setBtnStyle(btnBrush, tool == TOOL_BRUSH ? "#3B82F6" : "#334155", tool == TOOL_BRUSH ? "#FFFFFF" : "#E2E8F0");
         setBtnStyle(btnText, tool == TOOL_TEXT ? "#3B82F6" : "#334155", tool == TOOL_TEXT ? "#FFFFFF" : "#E2E8F0");
         setBtnStyle(btnStamp, tool == TOOL_STAMP ? "#3B82F6" : "#334155", tool == TOOL_STAMP ? "#FFFFFF" : "#E2E8F0");
+        refreshPanModeBtn();
 
         brushSubBar.setVisibility(tool == TOOL_BRUSH ? View.VISIBLE : View.GONE);
         textSubBar.setVisibility(tool == TOOL_TEXT ? View.VISIBLE : View.GONE);
         stampSubBar.setVisibility(tool == TOOL_STAMP ? View.VISIBLE : View.GONE);
 
-        if (tool == TOOL_RECT) {
-            tvHint.setText("当前：自适应遮框（支持双指缩放、滚轮/✋移动预览长图）");
+        if (tool == TOOL_NONE) {
+            tvHint.setText("当前：预览/移动模式（可拖拽平移、滚轮或双指缩放；点击上方工具开始编辑，再点取消）");
+        } else if (tool == TOOL_RECT) {
+            tvHint.setText("当前：自适应遮框（再次点击「⬜遮框」切回移动缩放）");
         } else if (tool == TOOL_BRUSH) {
             refreshBrushSubBar();
-            tvHint.setText("当前：涂鸦画笔（默认白色最粗，可在上方切换粗细和颜色）");
+            tvHint.setText("当前：涂鸦画笔（默认白色最粗，再次点击「🖌️涂鸦」切回移动缩放）");
         } else if (tool == TOOL_TEXT) {
             refreshTextSubBar();
-            tvHint.setText("当前：文本框（点击图片输入文字，拖动可移动位置，再次点击可编辑或调整字号/颜色）");
+            tvHint.setText("当前：文本框（点击输入文字，拖动移动位置；再次点击「📝文字」切回移动缩放）");
         } else {
             refreshStampSubBar();
-            tvHint.setText("当前：中性印章（点一下直接盖上无颜色暗示的 A/B/C/D 圆章，自动递进）");
+            tvHint.setText("当前：中性印章（点一下盖上 A/B/C/D 圆章，再次点击「🔤印章」切回移动缩放）");
         }
     }
 
@@ -581,9 +589,6 @@ public class RedactActivity extends Activity {
         if (btnPanMode == null || canvasView == null) return;
         boolean pan = canvasView.isPanMode();
         setBtnStyle(btnPanMode, pan ? "#2563EB" : "#334155", pan ? "#FFFFFF" : "#E2E8F0");
-        if (pan) {
-            tvHint.setText("当前：移动预览模式（拖拽或滚轮上下浏览长图，Ctrl+滚轮或右下角 +/- 缩放）");
-        }
     }
 
     private void refreshBrushSubBar() {
@@ -855,8 +860,8 @@ public class RedactActivity extends Activity {
         private final TextInteractionListener textListener;
         private final ZoomChangeListener zoomListener;
 
-        private int currentTool = TOOL_RECT;
-        private boolean panMode = false;
+        private int currentTool = TOOL_NONE;
+        private boolean panMode = true;
         private int stampIndex = 0;
         private int stampSizeLevel = 1;
 
@@ -949,6 +954,8 @@ public class RedactActivity extends Activity {
             textSelBorderPaint.setStyle(Paint.Style.STROKE);
             textSelBorderPaint.setPathEffect(new DashPathEffect(new float[]{10f, 6f}, 0f));
         }
+
+        int getTool() { return currentTool; }
 
         void setTool(int tool) {
             this.currentTool = tool;
