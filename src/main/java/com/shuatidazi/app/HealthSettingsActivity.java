@@ -186,7 +186,7 @@ public class HealthSettingsActivity extends Activity {
                 .setTitle("导出拉伸清单")
                 .setItems(options, (d, which) -> {
                     if (which == 0) {
-                        UiKit.pickExportFile(this, "刷题搭子_拉伸清单.txt", "text/plain", REQ_EXPORT);
+                        UiKit.pickExportFile(this, "ShuatiBuddy_拉伸清单.txt", "text/plain", REQ_EXPORT);
                     } else {
                         MainActivity.copyText(this, text, "✅ 已复制拉伸清单");
                     }

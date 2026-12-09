@@ -412,7 +412,7 @@ public class PhraseManagerActivity extends Activity {
                 .setTitle("导出常用语 (" + phrases.size() + " 条)")
                 .setItems(options, (d, which) -> {
                     if (which == 0) {
-                        UiKit.pickExportFile(this, "刷题搭子_常用语.json", "application/json", REQ_EXPORT_JSON);
+                        UiKit.pickExportFile(this, "ShuatiBuddy_常用语.json", "application/json", REQ_EXPORT_JSON);
                     } else {
                         String json = PhraseStore.exportJson(phrases);
                         MainActivity.copyText(this, json, "✅ 已复制常用语 JSON 到剪贴板");

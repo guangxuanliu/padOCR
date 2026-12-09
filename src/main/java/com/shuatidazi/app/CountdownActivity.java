@@ -2,7 +2,6 @@ package com.shuatidazi.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.DatePickerDialog;
 import android.appwidget.AppWidgetManager;
 import android.content.ComponentName;
 import android.graphics.Color;
@@ -48,19 +47,10 @@ public class CountdownActivity extends Activity {
         sv.addView(body);
         root.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // 桌面小部件入口
-        LinearLayout widgetCard = UiKit.card(this);
-        widgetCard.addView(UiKit.text(this, "🖥 桌面小部件", 15, UiKit.TEXT_MAIN, true));
-        widgetCard.addView(UiKit.text(this,
-                "在桌面显示最近一个考试的剩余天数，每天零点自动更新。", 12.5f, UiKit.TEXT_SUB, false),
-                UiKit.matchWrap(this, 4));
-        Button btnWidget = UiKit.button(this, "添加到桌面", "#DBEAFE", "#1D4ED8");
-        btnWidget.setOnClickListener(v -> requestPinWidget());
-        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 40));
-        wlp.topMargin = UiKit.dp(this, 10);
-        widgetCard.addView(btnWidget, wlp);
-        body.addView(widgetCard, UiKit.matchWrap(this, 0));
+        TextView hint = UiKit.text(this,
+                "🖥 每个倒数日下方都有「添加到桌面」，可分别做成桌面小部件，并可在桌面自由调整大小，每天零点自动更新。",
+                12.5f, UiKit.TEXT_SUB, false);
+        body.addView(hint, UiKit.matchWrap(this, 0));
 
         listContainer = new LinearLayout(this);
         listContainer.setOrientation(LinearLayout.VERTICAL);
@@ -77,7 +67,8 @@ public class CountdownActivity extends Activity {
         render();
     }
 
-    private void requestPinWidget() {
+    private void requestPinWidget(CountdownStore.Event e) {
+        CountdownWidgetProvider.setPending(this, e.id);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 AppWidgetManager mgr = getSystemService(AppWidgetManager.class);
@@ -88,7 +79,7 @@ public class CountdownActivity extends Activity {
             }
         } catch (Throwable ignored) {
         }
-        Toast.makeText(this, "请在桌面长按空白处 → 小部件 → 刷题搭子，添加倒数日", Toast.LENGTH_LONG).show();
+        Toast.makeText(this, "请在桌面长按空白处 → 小部件 → ShuatiBuddy，添加倒数日", Toast.LENGTH_LONG).show();
     }
 
     private void render() {
@@ -105,25 +96,38 @@ public class CountdownActivity extends Activity {
             boolean past = d < 0;
 
             LinearLayout card = UiKit.card(this);
-            card.setOrientation(LinearLayout.HORIZONTAL);
-            card.setGravity(Gravity.CENTER_VERTICAL);
+            card.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout top = new LinearLayout(this);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.CENTER_VERTICAL);
 
             LinearLayout left = new LinearLayout(this);
             left.setOrientation(LinearLayout.VERTICAL);
             left.addView(UiKit.text(this, e.name, 16, past ? "#94A3B8" : UiKit.TEXT_MAIN, true));
-            left.addView(UiKit.text(this, e.dateText() + " · " + CountdownStore.daysLabel(e),
+            left.addView(UiKit.text(this, e.dateWithWeekday() + " · " + CountdownStore.daysLabel(e),
                     12.5f, past ? "#94A3B8" : UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 3));
-            card.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            top.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             TextView big = UiKit.text(this, d == 0 ? "今天" : String.valueOf(Math.abs(d)), 26,
                     past ? "#94A3B8" : UiKit.BLUE, true);
             big.setPadding(UiKit.dp(this, 8), 0, UiKit.dp(this, 10), 0);
-            card.addView(big);
+            top.addView(big);
 
             TextView del = UiKit.text(this, "🗑", 18, UiKit.TEXT_SUB, false);
             del.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 6), UiKit.dp(this, 4), UiKit.dp(this, 6));
             del.setOnClickListener(v -> confirmDelete(e));
-            card.addView(del);
+            top.addView(del);
+            card.addView(top);
+
+            TextView pin = UiKit.text(this, "🖥 添加到桌面", 13, "#1D4ED8", true);
+            pin.setGravity(Gravity.CENTER);
+            pin.setBackground(UiKit.rounded(this, "#DBEAFE", 8, null));
+            pin.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 6), UiKit.dp(this, 12), UiKit.dp(this, 6));
+            pin.setOnClickListener(v -> requestPinWidget(e));
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            plp.topMargin = UiKit.dp(this, 8);
+            card.addView(pin, plp);
 
             card.setOnClickListener(v -> showEditDialog(e));
 
@@ -159,35 +163,28 @@ public class CountdownActivity extends Activity {
         if (existing != null) etName.setText(existing.name);
         box.addView(etName);
 
-        final Calendar picked = Calendar.getInstance();
+        final Calendar picked = Calendar.getInstance(); // 默认今天
         if (existing != null) {
+            picked.clear();
             picked.set(existing.year, existing.month - 1, existing.day);
-        } else {
-            picked.add(Calendar.DAY_OF_MONTH, 30);
         }
-        final int[] ymd = {picked.get(Calendar.YEAR), picked.get(Calendar.MONTH) + 1, picked.get(Calendar.DAY_OF_MONTH)};
+        final CalendarPicker cal = new CalendarPicker(this, picked.get(Calendar.YEAR),
+                picked.get(Calendar.MONTH) + 1, picked.get(Calendar.DAY_OF_MONTH));
+        box.addView(cal, UiKit.matchWrap(this, 12));
 
-        final Button btnDate = UiKit.button(this, dateLabel(ymd), "#E2E8F0", "#1E293B");
-        btnDate.setOnClickListener(v -> new DatePickerDialog(this, (view, y, m, d) -> {
-            ymd[0] = y;
-            ymd[1] = m + 1;
-            ymd[2] = d;
-            btnDate.setText(dateLabel(ymd));
-        }, ymd[0], ymd[1] - 1, ymd[2]).show());
-        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 42));
-        bp.topMargin = UiKit.dp(this, 12);
-        box.addView(btnDate, bp);
+        ScrollView dialogScroll = new ScrollView(this);
+        dialogScroll.addView(box);
 
         new AlertDialog.Builder(this)
                 .setTitle(existing == null ? "添加倒数日" : "修改倒数日")
-                .setView(box)
+                .setView(dialogScroll)
                 .setPositiveButton("保存", (d, w) -> {
                     String name = etName.getText().toString().trim();
                     if (name.isEmpty()) {
                         Toast.makeText(this, "名称不能为空", Toast.LENGTH_SHORT).show();
                         return;
                     }
+                    int[] ymd = cal.getYmd();
                     if (existing == null) {
                         events.add(new CountdownStore.Event(System.currentTimeMillis(), name, ymd[0], ymd[1], ymd[2]));
                     } else {
@@ -202,9 +199,5 @@ public class CountdownActivity extends Activity {
                 })
                 .setNegativeButton("取消", null)
                 .show();
-    }
-
-    private static String dateLabel(int[] ymd) {
-        return "📅 考试日期：" + ymd[0] + "-" + ymd[1] + "-" + ymd[2] + "（点击修改）";
     }
 }

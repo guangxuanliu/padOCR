@@ -96,7 +96,7 @@ public final class PermissionHelper {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             ctx.startActivity(intent);
         } catch (Exception e) {
-            Toast.makeText(ctx, "请手动前往 系统设置 - 应用 - 刷题搭子", Toast.LENGTH_LONG).show();
+            Toast.makeText(ctx, "请手动前往 系统设置 - 应用 - ShuatiBuddy", Toast.LENGTH_LONG).show();
         }
     }
 }

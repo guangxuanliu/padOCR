@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">刷题搭子</string>
-    <string name="a11y_service_label">刷题搭子快捷键</string>
+    <string name="app_name">ShuatiBuddy</string>
+    <string name="a11y_service_label">ShuatiBuddy快捷键</string>
     <string name="a11y_service_desc">监听外接键盘 Alt+A 区域截屏直达软件，并支持悬浮常用语直接插入当前输入框。</string>
-    <string name="widget_desc">桌面显示最近一个考试倒数日</string>
+    <string name="widget_desc">桌面倒数日，可自由调整大小</string>
 </resources>

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 一个人伏案刷题，旁边一支笔 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 身体（坐姿前倾） -->
+    <path android:fillColor="#FFFFFF" android:pathData="M31,50 Q31,46 36,46 L46,46 Q52,46 53,52 L55,70 L30,70 Z" />
+    <!-- 头 -->
+    <path android:fillColor="#FDE68A" android:pathData="M40,30 m-8,0 a8,8 0 1,0 16,0 a8,8 0 1,0 -16,0" />
+    <!-- 头发 -->
+    <path android:fillColor="#1E3A8A" android:pathData="M32,29 Q32,20 40,20 Q48,20 48,28 Q42,26 32,29 Z" />
+    <!-- 手臂伸向书本 -->
+    <path android:strokeColor="#FDE68A" android:strokeWidth="4" android:strokeLineCap="round" android:pathData="M46,54 L58,66" />
+    <!-- 书本 -->
+    <path android:fillColor="#FDE68A" android:pathData="M48,62 L70,62 L72,68 L50,68 Z" />
+    <!-- 桌面 -->
+    <path android:fillColor="#E2E8F0" android:pathData="M24,68 L84,68 L84,73 L24,73 Z" />
+    <!-- 桌腿 -->
+    <path android:fillColor="#CBD5E1" android:pathData="M30,73 L34,73 L34,84 L30,84 Z M74,73 L78,73 L78,84 L74,84 Z" />
+    <!-- 笔：笔身 -->
+    <path android:strokeColor="#FBBF24" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M82,32 L72,58" />
+    <!-- 笔尖 -->
+    <path android:fillColor="#0F172A" android:pathData="M69.5,57 L74.5,59 L71,66 Z" />
+</vector>

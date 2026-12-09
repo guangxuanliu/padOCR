@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageInfo;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
@@ -21,7 +20,6 @@ import android.widget.Toast;
 /** 应用首页：权限向导 + 倒数日概览 + 各功能入口。取代原先塞满所有配置的主对话框。 */
 public class HomeActivity extends Activity {
     private LinearLayout permContainer;
-    private LinearLayout countdownCard;
     private SharedPreferences sp;
 
     @Override
@@ -39,15 +37,7 @@ public class HomeActivity extends Activity {
         sv.addView(body);
 
         // 标题
-        body.addView(UiKit.text(this, "刷题搭子", 26, UiKit.TEXT_MAIN, true));
-        body.addView(UiKit.text(this,
-                "截图提字 · 选项遮挡 · 常用语 · 久坐提醒 · 倒数日    v" + versionName(), 12, UiKit.TEXT_SUB, false),
-                UiKit.matchWrap(this, 2));
-
-        // 倒数日概览
-        countdownCard = new LinearLayout(this);
-        countdownCard.setOrientation(LinearLayout.VERTICAL);
-        body.addView(countdownCard, UiKit.matchWrap(this, 16));
+        body.addView(UiKit.text(this, "ShuatiBuddy", 26, UiKit.TEXT_MAIN, true));
 
         // 权限向导
         permContainer = new LinearLayout(this);
@@ -71,14 +61,9 @@ public class HomeActivity extends Activity {
         menu.addView(menuRow("🧘", "久坐提醒", "定时休息 · 拉伸清单 · 一键复位", HealthSettingsActivity.class));
         menu.addView(divider());
         menu.addView(menuRow("⏳", "倒数日", "考试日期倒计时 · 桌面小部件", CountdownActivity.class));
+        menu.addView(divider());
+        menu.addView(menuRow("ℹ️", "关于", "版本信息 · 功能简介 · 使用方法", AboutActivity.class));
         body.addView(menu, UiKit.matchWrap(this, 12));
-
-        // 使用提示
-        TextView tip = UiKit.text(this,
-                "使用方法：在刷题 App 截图后，从系统截图预览点「分享」选择「刷题搭子」；或在外接键盘上按 Alt + A 直接框选题目区域。",
-                12, UiKit.TEXT_SUB, false);
-        tip.setPadding(UiKit.dp(this, 4), 0, UiKit.dp(this, 4), 0);
-        body.addView(tip, UiKit.matchWrap(this, 14));
 
         setContentView(sv);
         MainActivity.showLastCrashIfAny(this);
@@ -87,54 +72,8 @@ public class HomeActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        renderCountdown();
         renderPermissions();
         PhraseDockManager.syncWithPreference(getApplicationContext());
-    }
-
-    private String versionName() {
-        try {
-            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
-            if (pi != null && pi.versionName != null) return pi.versionName;
-        } catch (Exception ignored) {
-        }
-        return "2.0";
-    }
-
-    // ---------------- 倒数日概览 ----------------
-
-    private void renderCountdown() {
-        countdownCard.removeAllViews();
-        CountdownStore.Event e = CountdownStore.nextUpcoming(this);
-
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.HORIZONTAL);
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setBackground(UiKit.rounded(this, UiKit.BLUE, 16, null));
-        int p = UiKit.dp(this, 18);
-        card.setPadding(p, p, p, p);
-
-        LinearLayout left = new LinearLayout(this);
-        left.setOrientation(LinearLayout.VERTICAL);
-        if (e == null) {
-            left.addView(UiKit.text(this, "⏳ 倒数日", 13, "#DBEAFE", false));
-            left.addView(UiKit.text(this, "添加你的考试日期", 18, "#FFFFFF", true), UiKit.matchWrap(this, 4));
-            card.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            card.addView(UiKit.text(this, "＋", 30, "#FFFFFF", true));
-        } else {
-            left.addView(UiKit.text(this, "距离 " + e.name, 14, "#DBEAFE", false));
-            left.addView(UiKit.text(this, e.dateText(), 12, "#BFDBFE", false), UiKit.matchWrap(this, 4));
-            card.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            int d = e.daysLeft();
-            card.addView(UiKit.text(this, d == 0 ? "就是今天" : String.valueOf(d), d == 0 ? 24 : 38, "#FFFFFF", true));
-            if (d > 0) {
-                TextView unit = UiKit.text(this, " 天", 14, "#DBEAFE", false);
-                unit.setPadding(0, UiKit.dp(this, 14), 0, 0);
-                card.addView(unit);
-            }
-        }
-        card.setOnClickListener(v -> startActivity(new Intent(this, CountdownActivity.class)));
-        countdownCard.addView(card);
     }
 
     // ---------------- 权限向导 ----------------
@@ -204,14 +143,14 @@ public class HomeActivity extends Activity {
             box.addView(UiKit.text(this,
                     "Android 13+ 对手动安装的应用默认限制无障碍，需要先「允许受限制的设置」，请依次操作：",
                     13, "#334155", false));
-            addStep(box, "① 先打开无障碍设置，点一下「刷题搭子」（会提示受限，点确定即可）",
+            addStep(box, "① 先打开无障碍设置，点一下「ShuatiBuddy」（会提示受限，点确定即可）",
                     "打开无障碍设置", v -> PermissionHelper.openAccessibilitySettings(this));
             addStep(box, "② 打开应用信息页，点右上角 ⋮ →「允许受限制的设置」（需验证锁屏密码）",
                     "打开应用信息", v -> PermissionHelper.openAppInfo(this));
-            addStep(box, "③ 回到无障碍设置，打开「刷题搭子快捷键」开关并允许",
+            addStep(box, "③ 回到无障碍设置，打开「ShuatiBuddy快捷键」开关并允许",
                     "再次打开无障碍设置", v -> PermissionHelper.openAccessibilitySettings(this));
         } else {
-            box.addView(UiKit.text(this, "在无障碍设置中找到「刷题搭子快捷键」并开启即可。", 13, "#334155", false));
+            box.addView(UiKit.text(this, "在无障碍设置中找到「ShuatiBuddy快捷键」并开启即可。", 13, "#334155", false));
             addStep(box, "打开无障碍设置", "前往开启", v -> PermissionHelper.openAccessibilitySettings(this));
         }
 

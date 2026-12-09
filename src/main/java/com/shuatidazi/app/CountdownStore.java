@@ -49,6 +49,16 @@ public final class CountdownStore {
             return (int) Math.round(diff / 86400000.0);
         }
 
+        public String weekdayText() {
+            String[] w = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+            return w[midnight().get(Calendar.DAY_OF_WEEK) - 1];
+        }
+
+        /** 如 2026-12-09 周三 */
+        public String dateWithWeekday() {
+            return dateText() + " " + weekdayText();
+        }
+
         public String dateText() {
             return String.format(java.util.Locale.US, "%04d-%02d-%02d", year, month, day);
         }
@@ -109,6 +119,13 @@ public final class CountdownStore {
     public static Event nextUpcoming(Context ctx) {
         for (Event e : load(ctx)) {
             if (e.daysLeft() >= 0) return e;
+        }
+        return null;
+    }
+
+    public static Event findById(Context ctx, long id) {
+        for (Event e : load(ctx)) {
+            if (e.id == id) return e;
         }
         return null;
     }
