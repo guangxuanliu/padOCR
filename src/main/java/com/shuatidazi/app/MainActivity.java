@@ -1,4 +1,4 @@
-package com.fenbi.zhipuocr;
+package com.shuatidazi.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -60,18 +60,17 @@ public class MainActivity extends Activity {
     public static final String EXTRA_DIRECT_OCR = "direct_ocr";
     public static final String AI_STUDIO_URL = "https://aistudio.google.com/prompts/new_chat";
 
-    private static final String KEY_SHOW_VERIFY = "show_verify_dialog";
-    private static final String KEY_AUTO_FALLBACK = "auto_fallback_model";
-    private static final int REQ_MANAGE_MODELS = 3001;
+    public static final String KEY_SHOW_VERIFY = "show_verify_dialog";
+    public static final String KEY_AUTO_FALLBACK = "auto_fallback_model";
+    private static final int REQ_CONFIGURE = 3001;
 
     private static View activeOverlayView;
     private static WindowManager activeOverlayWm;
 
     private volatile boolean isCancelled = false;
     private final AtomicReference<HttpURLConnection> activeConnRef = new AtomicReference<>();
-    private Button btnOverlayPerm;
-    private Button btnA11yPerm;
-    private Runnable refreshConfigDialogCallback;
+    private Uri pendingImageUri;
+    private String pendingLocalPath;
     private static volatile boolean crashHandlerInstalled = false;
     private static final String KEY_LAST_CRASH = "last_crash_log";
 
@@ -106,16 +105,27 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        refreshPermissionButtons();
         PhraseDockManager.syncWithPreference(getApplicationContext());
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_MANAGE_MODELS && refreshConfigDialogCallback != null) {
-            refreshConfigDialogCallback.run();
+        if (requestCode != REQ_CONFIGURE) return;
+        OcrRouter.Config cfg = OcrRouter.loadConfig(this);
+        if ((pendingImageUri != null || pendingLocalPath != null) && cfg.hasAnyConfiguredProvider()) {
+            startOcr(pendingImageUri, pendingLocalPath, cfg);
+        } else {
+            finish();
         }
+    }
+
+    /** 尚未配置 API Key：跳转到「文字识别设置」，配置完成返回后自动继续识别。 */
+    private void openConfigThenContinue(Uri imageUri, String localPath) {
+        pendingImageUri = imageUri;
+        pendingLocalPath = localPath;
+        Toast.makeText(this, "请先填写至少一个平台的 API Key", Toast.LENGTH_LONG).show();
+        startActivityForResult(new Intent(this, OcrSettingsActivity.class), REQ_CONFIGURE);
     }
 
     @Override
@@ -173,32 +183,6 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private String getAppVersionName() {
-        try {
-            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
-            if (pi != null && pi.versionName != null) return pi.versionName;
-        } catch (Exception ignored) {
-        }
-        return "1.7";
-    }
-
-    private void refreshPermissionButtons() {
-        if (btnOverlayPerm != null) {
-            if (Settings.canDrawOverlays(this)) {
-                btnOverlayPerm.setText("✅ 悬浮窗权限已开启（非模态浮窗 + 常用语悬浮球）");
-            } else {
-                btnOverlayPerm.setText("🔓 开启悬浮窗权限（非模态浮窗 + 常用语悬浮球）");
-            }
-        }
-        if (btnA11yPerm != null) {
-            if (ShortcutAccessibilityService.isRunning()) {
-                btnA11yPerm.setText("✅ 无障碍快捷键已运行（Alt+A 区域截屏）");
-            } else {
-                btnA11yPerm.setText("♿ 开启无障碍服务（启用 Alt+A 全局区域截屏）");
-            }
-        }
-    }
-
     private void handleIntent(Intent intent) {
         OcrRouter.Config cfg = OcrRouter.loadConfig(this);
 
@@ -213,7 +197,7 @@ public class MainActivity extends Activity {
             }
             if (directOcr) {
                 if (!cfg.hasAnyConfiguredProvider()) {
-                    showConfigDialog(null, localPath);
+                    openConfigThenContinue(null, localPath);
                 } else {
                     startOcr(null, localPath, cfg);
                 }
@@ -237,7 +221,9 @@ public class MainActivity extends Activity {
             }
             showModeChooserDialog(imageUri, cfg);
         } else {
-            showConfigDialog(null, null);
+            // 从桌面图标进入：交给首页
+            startActivity(new Intent(this, HomeActivity.class));
+            finish();
         }
     }
 
@@ -277,7 +263,7 @@ public class MainActivity extends Activity {
         btnOcr.setOnClickListener(v -> {
             dialog.dismiss();
             if (!cfg.hasAnyConfiguredProvider()) {
-                showConfigDialog(imageUri, null);
+                openConfigThenContinue(imageUri, null);
             } else {
                 startOcr(imageUri, null, cfg);
             }
@@ -354,285 +340,6 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private void showConfigDialog(final Uri pendingImageUri, final String pendingLocalPath) {
-        final SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
-        final OcrRouter.Config initCfg = OcrRouter.loadConfig(this);
-
-        ScrollView scrollView = new ScrollView(this);
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(this, 18);
-        layout.setPadding(pad, pad, pad, pad);
-
-        TextView tvRoute = new TextView(this);
-        tvRoute.setText("1. 首选识别渠道 / 模型（未配置 Key 的平台自动跳过）:");
-        tvRoute.setTypeface(null, Typeface.BOLD);
-        layout.addView(tvRoute);
-
-        final List<String> routeKeys = new ArrayList<>();
-        final List<String> routeLabels = new ArrayList<>();
-        final Spinner spModel = new Spinner(this);
-        final ArrayAdapter<String> adapter = new ArrayAdapter<>(
-                this, android.R.layout.simple_spinner_item, routeLabels);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spModel.setAdapter(adapter);
-        layout.addView(spModel);
-
-        Button btnManageModels = createActionButton(this, "🤖 模型与渠道管理（排序 / 增删 / API 导入导出）", "#2563EB", "#FFFFFF");
-        btnManageModels.setTextSize(13.5f);
-        LinearLayout.LayoutParams mmParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(this, 42));
-        mmParams.topMargin = dp(this, 8);
-        layout.addView(btnManageModels, mmParams);
-
-        TextView tvKeysHeader = new TextView(this);
-        tvKeysHeader.setText("\n2. 免费视觉平台 API Key（快速填写，留空则自动跳过该平台）:");
-        tvKeysHeader.setTypeface(null, Typeface.BOLD);
-        layout.addView(tvKeysHeader);
-
-        TextView tvMs = new TextView(this);
-        tvMs.setText("\n• 魔搭社区 (ModelScope) 访问令牌:");
-        layout.addView(tvMs);
-        final EditText etMsKey = new EditText(this);
-        etMsKey.setSingleLine(true);
-        etMsKey.setHint("ms-...（需在 modelscope.cn 绑定阿里云并完成个人实名）");
-        layout.addView(etMsKey);
-
-        TextView tvSf = new TextView(this);
-        tvSf.setText("\n• 硅基流动 (SiliconFlow) API Key:");
-        layout.addView(tvSf);
-        final EditText etSfKey = new EditText(this);
-        etSfKey.setSingleLine(true);
-        etSfKey.setHint("sk-...（cloud.siliconflow.cn 实名后解锁全部免费模型）");
-        layout.addView(etSfKey);
-
-        TextView tvZp = new TextView(this);
-        tvZp.setText("\n• 智谱开放平台 (BigModel) API Key:");
-        layout.addView(tvZp);
-        final EditText etZpKey = new EditText(this);
-        etZpKey.setSingleLine(true);
-        etZpKey.setHint("粘贴 open.bigmodel.cn 获取的 API Key");
-        layout.addView(etZpKey);
-
-        // 自定义 OpenAI 兼容渠道（可折叠）
-        ModelStore.ProviderConfig initCustom = initCfg.getProvider(ModelStore.PROVIDER_CUSTOM);
-        final boolean hasCustomInit = (initCustom != null && (!initCustom.baseUrl.isEmpty() || !initCustom.apiKey.isEmpty()))
-                || initCfg.selectedRouteKey.startsWith(OcrRouter.PROVIDER_CUSTOM + ":");
-        final TextView tvCustomToggle = new TextView(this);
-        tvCustomToggle.setText((hasCustomInit ? "\n▼ " : "\n▶ ") + "3. 自定义 OpenAI 兼容渠道（可选，如 Gemini 代理）");
-        tvCustomToggle.setTextColor(Color.parseColor("#1D4ED8"));
-        tvCustomToggle.setTypeface(null, Typeface.BOLD);
-        tvCustomToggle.setPadding(0, dp(this, 6), 0, dp(this, 4));
-        layout.addView(tvCustomToggle);
-
-        final LinearLayout customBox = new LinearLayout(this);
-        customBox.setOrientation(LinearLayout.VERTICAL);
-        customBox.setVisibility(hasCustomInit ? View.VISIBLE : View.GONE);
-
-        final EditText etCustomUrl = new EditText(this);
-        etCustomUrl.setSingleLine(true);
-        etCustomUrl.setHint("Base URL 或完整地址，如 https://api.example.com/v1");
-        customBox.addView(etCustomUrl);
-
-        final EditText etCustomModel = new EditText(this);
-        etCustomModel.setSingleLine(true);
-        etCustomModel.setHint("模型 ID（可在「模型与渠道管理」中添加更多）");
-        customBox.addView(etCustomModel);
-
-        final EditText etCustomKey = new EditText(this);
-        etCustomKey.setSingleLine(true);
-        etCustomKey.setHint("自定义渠道 API Key");
-        customBox.addView(etCustomKey);
-
-        layout.addView(customBox);
-
-        tvCustomToggle.setOnClickListener(v -> {
-            boolean show = customBox.getVisibility() != View.VISIBLE;
-            customBox.setVisibility(show ? View.VISIBLE : View.GONE);
-            tvCustomToggle.setText((show ? "\n▼ " : "\n▶ ") + "3. 自定义 OpenAI 兼容渠道（可选，如 Gemini 代理）");
-        });
-
-        final Runnable applyKeysToStore = () -> {
-            List<ModelStore.ProviderConfig> list = ModelStore.loadProviders(MainActivity.this);
-            ModelStore.ProviderConfig msP = ModelStore.findProvider(list, ModelStore.PROVIDER_MODELSCOPE);
-            ModelStore.ProviderConfig sfP = ModelStore.findProvider(list, ModelStore.PROVIDER_SILICONFLOW);
-            ModelStore.ProviderConfig zpP = ModelStore.findProvider(list, ModelStore.PROVIDER_ZHIPU);
-            ModelStore.ProviderConfig cuP = ModelStore.findProvider(list, ModelStore.PROVIDER_CUSTOM);
-            if (msP != null) msP.apiKey = etMsKey.getText().toString().trim();
-            if (sfP != null) sfP.apiKey = etSfKey.getText().toString().trim();
-            if (zpP != null) zpP.apiKey = etZpKey.getText().toString().trim();
-            if (cuP != null) {
-                cuP.baseUrl = etCustomUrl.getText().toString().trim();
-                cuP.apiKey = etCustomKey.getText().toString().trim();
-            }
-            ModelStore.saveProviders(MainActivity.this, list);
-
-            String cm = etCustomModel.getText().toString().trim();
-            if (!cm.isEmpty()) {
-                sp.edit().putString(OcrRouter.KEY_CUSTOM_MODEL, cm).apply();
-                List<ModelStore.ModelItem> curModels = ModelStore.loadModels(MainActivity.this);
-                String rKey = ModelStore.PROVIDER_CUSTOM + ":" + cm;
-                if (ModelStore.findModelByRouteKey(curModels, rKey) == null) {
-                    curModels.add(new ModelStore.ModelItem(
-                            ModelStore.PROVIDER_CUSTOM, cm, cm, "自定义模型",
-                            false, false, true, false));
-                    ModelStore.saveModels(MainActivity.this, curModels);
-                }
-            }
-        };
-
-        final Runnable bindConfigUi = () -> {
-            OcrRouter.Config freshCfg = OcrRouter.loadConfig(MainActivity.this);
-            routeKeys.clear();
-            routeLabels.clear();
-            routeKeys.add(OcrRouter.ROUTE_AUTO);
-            routeLabels.add("自动按优先级调度（按「模型与渠道管理」顺序）");
-            for (OcrRouter.Route r : OcrRouter.getAllConfiguredRoutes(freshCfg)) {
-                routeKeys.add(r.routeKey);
-                routeLabels.add(r.displayLabel);
-            }
-            adapter.notifyDataSetChanged();
-
-            int selIdx = 0;
-            for (int i = 0; i < routeKeys.size(); i++) {
-                if (routeKeys.get(i).equalsIgnoreCase(freshCfg.selectedRouteKey)) {
-                    selIdx = i;
-                    break;
-                }
-            }
-            spModel.setSelection(selIdx);
-
-            etMsKey.setText(freshCfg.getApiKeyForProvider(ModelStore.PROVIDER_MODELSCOPE));
-            etSfKey.setText(freshCfg.getApiKeyForProvider(ModelStore.PROVIDER_SILICONFLOW));
-            etZpKey.setText(freshCfg.getApiKeyForProvider(ModelStore.PROVIDER_ZHIPU));
-            ModelStore.ProviderConfig cuP = freshCfg.getProvider(ModelStore.PROVIDER_CUSTOM);
-            etCustomUrl.setText(cuP != null ? cuP.baseUrl : "");
-            etCustomKey.setText(cuP != null ? cuP.apiKey : "");
-            List<OcrRouter.Route> customRoutes = OcrRouter.getRoutesForProvider(freshCfg, ModelStore.PROVIDER_CUSTOM);
-            etCustomModel.setText(!customRoutes.isEmpty() ? customRoutes.get(0).modelId : sp.getString(OcrRouter.KEY_CUSTOM_MODEL, ""));
-        };
-
-        bindConfigUi.run();
-        refreshConfigDialogCallback = bindConfigUi;
-
-        btnManageModels.setOnClickListener(v -> {
-            applyKeysToStore.run();
-            int pos = spModel.getSelectedItemPosition();
-            String selKey = (pos >= 0 && pos < routeKeys.size()) ? routeKeys.get(pos) : OcrRouter.ROUTE_AUTO;
-            sp.edit().putString(OcrRouter.KEY_SELECTED_ROUTE, selKey).apply();
-            startActivityForResult(new Intent(this, ModelManagerActivity.class), REQ_MANAGE_MODELS);
-        });
-
-        final CheckBox cbAutoFallback = new CheckBox(this);
-        cbAutoFallback.setText("遇限流/报错自动按优先级切换备用渠道与模型重试");
-        cbAutoFallback.setChecked(sp.getBoolean(KEY_AUTO_FALLBACK, true));
-        LinearLayout.LayoutParams fbLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        fbLp.topMargin = dp(this, 8);
-        layout.addView(cbAutoFallback, fbLp);
-
-        final CheckBox cbVerify = new CheckBox(this);
-        cbVerify.setText("识别后弹出可拖动/缩放核对浮窗 (推荐)");
-        cbVerify.setChecked(sp.getBoolean(KEY_SHOW_VERIFY, true));
-        layout.addView(cbVerify);
-
-        final CheckBox cbAltA = new CheckBox(this);
-        cbAltA.setText("键盘 Alt + A 全局区域截屏直达软件");
-        cbAltA.setChecked(sp.getBoolean(KEY_ENABLE_ALT_A, true));
-        layout.addView(cbAltA);
-
-        final CheckBox cbPhraseDock = new CheckBox(this);
-        cbPhraseDock.setText("桌面悬浮常用语球（悬停/点击展开，直接插入光标）");
-        cbPhraseDock.setChecked(sp.getBoolean(KEY_ENABLE_PHRASE_DOCK, true));
-        layout.addView(cbPhraseDock);
-
-        Button btnManagePhrases = createActionButton(this, "💬 管理常用语（编辑 / 排序 / 导入导出）", "#0F766E", "#FFFFFF");
-        btnManagePhrases.setTextSize(13.5f);
-        LinearLayout.LayoutParams phParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(this, 42));
-        phParams.topMargin = dp(this, 10);
-        btnManagePhrases.setOnClickListener(v -> startActivity(new Intent(this, PhraseManagerActivity.class)));
-        layout.addView(btnManagePhrases, phParams);
-
-        final HealthSettingsUi healthUi = new HealthSettingsUi(this);
-        layout.addView(healthUi.getView());
-
-        btnA11yPerm = new Button(this);
-        btnA11yPerm.setAllCaps(false);
-        btnA11yPerm.setTextSize(12.5f);
-        LinearLayout.LayoutParams a11yParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        a11yParams.topMargin = dp(this, 8);
-        btnA11yPerm.setOnClickListener(v -> {
-            try {
-                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-                Toast.makeText(this, "请找到「行测提字快捷键」并开启", Toast.LENGTH_LONG).show();
-            } catch (Exception e) {
-                Toast.makeText(this, "请手动前往 系统设置 - 无障碍 开启", Toast.LENGTH_LONG).show();
-            }
-        });
-        layout.addView(btnA11yPerm, a11yParams);
-
-        btnOverlayPerm = new Button(this);
-        btnOverlayPerm.setAllCaps(false);
-        btnOverlayPerm.setTextSize(12.5f);
-        LinearLayout.LayoutParams permParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        permParams.topMargin = dp(this, 6);
-        btnOverlayPerm.setOnClickListener(v -> {
-            try {
-                Intent intent = new Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:" + getPackageName()));
-                startActivity(intent);
-            } catch (Exception e) {
-                Toast.makeText(this, "请在系统设置中手动开启悬浮窗权限", Toast.LENGTH_LONG).show();
-            }
-        });
-        layout.addView(btnOverlayPerm, permParams);
-
-        refreshPermissionButtons();
-        scrollView.addView(layout);
-
-        new AlertDialog.Builder(this)
-                .setTitle("行测提字配置 (v" + getAppVersionName() + ")")
-                .setView(scrollView)
-                .setCancelable(false)
-                .setPositiveButton("保存配置", (d, w) -> {
-                    refreshConfigDialogCallback = null;
-                    applyKeysToStore.run();
-                    int pos = spModel.getSelectedItemPosition();
-                    String selKey = (pos >= 0 && pos < routeKeys.size()) ? routeKeys.get(pos) : OcrRouter.ROUTE_AUTO;
-                    sp.edit()
-                            .putString(OcrRouter.KEY_SELECTED_ROUTE, selKey)
-                            .putBoolean(KEY_SHOW_VERIFY, cbVerify.isChecked())
-                            .putBoolean(KEY_AUTO_FALLBACK, cbAutoFallback.isChecked())
-                            .putBoolean(KEY_ENABLE_ALT_A, cbAltA.isChecked())
-                            .putBoolean(KEY_ENABLE_PHRASE_DOCK, cbPhraseDock.isChecked())
-                            .apply();
-
-                    healthUi.save();
-                    PhraseDockManager.syncWithPreference(getApplicationContext());
-                    OcrRouter.Config savedCfg = OcrRouter.loadConfig(this);
-                    if (cbPhraseDock.isChecked() && !Settings.canDrawOverlays(this)) {
-                        Toast.makeText(this, "请先开启悬浮窗权限以显示桌面常用语球", Toast.LENGTH_LONG).show();
-                    } else {
-                        Toast.makeText(this, "✅ 配置已保存", Toast.LENGTH_SHORT).show();
-                    }
-                    if ((pendingImageUri != null || pendingLocalPath != null) && savedCfg.hasAnyConfiguredProvider()) {
-                        startOcr(pendingImageUri, pendingLocalPath, savedCfg);
-                    } else {
-                        finish();
-                    }
-                })
-                .setNegativeButton("关闭", (d, w) -> {
-                    refreshConfigDialogCallback = null;
-                    finish();
-                })
-                .show();
-        showLastCrashIfAny(this);
-    }
-
     private EncodedImage loadAndCompressImage(Uri imageUri, String localPath) throws Exception {
         Bitmap raw;
         try {
@@ -693,7 +400,7 @@ public class MainActivity extends Activity {
         final List<OcrRouter.Route> candidates = OcrRouter.buildCandidateRoutes(cfg, autoFallback);
         if (candidates.isEmpty()) {
             Toast.makeText(this, "请先配置所选渠道的 API Key", Toast.LENGTH_LONG).show();
-            showConfigDialog(imageUri, localPath);
+            openConfigThenContinue(imageUri, localPath);
             return;
         }
 
@@ -1417,20 +1124,7 @@ public class MainActivity extends Activity {
     }
 
     public static Button createActionButton(Context ctx, String text, String bgColor, String textColor) {
-        Button btn = new Button(ctx);
-        btn.setText(text);
-        btn.setTextColor(Color.parseColor(textColor));
-        btn.setTextSize(14);
-        btn.setAllCaps(false);
-        btn.setTypeface(null, Typeface.BOLD);
-        btn.setPadding(dp(ctx, 5), 0, dp(ctx, 5), 0);
-        btn.setMinHeight(0);
-        btn.setMinimumHeight(0);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor(bgColor));
-        bg.setCornerRadius(dp(ctx, 8));
-        btn.setBackground(bg);
-        return btn;
+        return UiKit.button(ctx, text, bgColor, textColor);
     }
 
     private static void removeActiveOverlay() {
@@ -1480,7 +1174,7 @@ public class MainActivity extends Activity {
         try {
             ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm != null) {
-                cm.setPrimaryClip(ClipData.newPlainText("FenbiZhipuOCR", text));
+                cm.setPrimaryClip(ClipData.newPlainText("ShuatiBuddy", text));
             }
         } catch (Throwable ignored) {
         }
@@ -1490,7 +1184,7 @@ public class MainActivity extends Activity {
     }
 
     public static int dp(Context ctx, int value) {
-        return Math.round(value * ctx.getResources().getDisplayMetrics().density);
+        return UiKit.dp(ctx, value);
     }
 
     public static int clamp(int val, int min, int max) {

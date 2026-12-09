@@ -1,4 +1,4 @@
-package com.fenbi.zhipuocr;
+package com.shuatidazi.app;
 
 import android.app.Activity;
 import android.content.Context;

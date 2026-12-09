@@ -1,4 +1,4 @@
-name: Build Fenbi ZhipuOCR APK
+name: Build ShuatiBuddy APK
 
 on:
   push:
@@ -28,5 +28,5 @@ jobs:
       - name: Upload Compiled APK
         uses: actions/upload-artifact@v4
         with:
-          name: Fenbi-ZhipuOCR-APK
+          name: ShuatiBuddy-APK
           path: build/outputs/apk/debug/*.apk

@@ -1,0 +1,102 @@
+package com.shuatidazi.app;
+
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.provider.Settings;
+import android.widget.Toast;
+
+/** 权限状态检测与跳转的统一入口（悬浮窗 / 无障碍）。 */
+public final class PermissionHelper {
+    private PermissionHelper() {}
+
+    private static final String WRITE_SECURE = "android.permission.WRITE_SECURE_SETTINGS";
+
+    public static boolean isOverlayGranted(Context ctx) {
+        return Settings.canDrawOverlays(ctx);
+    }
+
+    private static String serviceId(Context ctx) {
+        return new ComponentName(ctx, ShortcutAccessibilityService.class).flattenToString();
+    }
+
+    /** 无障碍服务是否已开启（运行中，或已写入系统「已启用」列表）。 */
+    public static boolean isA11yEnabled(Context ctx) {
+        if (ShortcutAccessibilityService.isRunning()) return true;
+        try {
+            String enabled = Settings.Secure.getString(
+                    ctx.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (enabled == null) return false;
+            String id = serviceId(ctx);
+            for (String s : enabled.split(":")) {
+                if (s.equalsIgnoreCase(id)) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /** 是否已通过 ADB 授予 WRITE_SECURE_SETTINGS（授予后可在应用内一键开启无障碍）。 */
+    public static boolean canSelfEnable(Context ctx) {
+        return ctx.checkSelfPermission(WRITE_SECURE) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    public static String adbGrantCommand(Context ctx) {
+        return "adb shell pm grant " + ctx.getPackageName() + " " + WRITE_SECURE;
+    }
+
+    /** 在已获得 WRITE_SECURE_SETTINGS 时，直接把本服务写入系统无障碍列表。 */
+    public static boolean selfEnableA11y(Context ctx) {
+        try {
+            String id = serviceId(ctx);
+            String cur = Settings.Secure.getString(
+                    ctx.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (cur == null) cur = "";
+            boolean has = false;
+            for (String s : cur.split(":")) {
+                if (s.equalsIgnoreCase(id)) has = true;
+            }
+            String next = has ? cur : (cur.isEmpty() ? id : cur + ":" + id);
+            Settings.Secure.putString(ctx.getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, next);
+            Settings.Secure.putInt(ctx.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 1);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    public static void openOverlaySettings(Context ctx) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + ctx.getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+        } catch (Exception e) {
+            Toast.makeText(ctx, "请在 系统设置 - 应用 中手动开启悬浮窗权限", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    public static void openAccessibilitySettings(Context ctx) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+        } catch (Exception e) {
+            Toast.makeText(ctx, "请手动前往 系统设置 - 无障碍", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    public static void openAppInfo(Context ctx) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + ctx.getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+        } catch (Exception e) {
+            Toast.makeText(ctx, "请手动前往 系统设置 - 应用 - 刷题搭子", Toast.LENGTH_LONG).show();
+        }
+    }
+}

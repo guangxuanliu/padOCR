@@ -1,4 +1,4 @@
-package com.fenbi.zhipuocr;
+package com.shuatidazi.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -412,15 +412,7 @@ public class PhraseManagerActivity extends Activity {
                 .setTitle("导出常用语 (" + phrases.size() + " 条)")
                 .setItems(options, (d, which) -> {
                     if (which == 0) {
-                        try {
-                            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                            intent.addCategory(Intent.CATEGORY_OPENABLE);
-                            intent.setType("application/json");
-                            intent.putExtra(Intent.EXTRA_TITLE, "padOCR_phrases.json");
-                            startActivityForResult(intent, REQ_EXPORT_JSON);
-                        } catch (Exception e) {
-                            Toast.makeText(this, "❌ 无法打开文件选择器: " + e.getMessage(), Toast.LENGTH_LONG).show();
-                        }
+                        UiKit.pickExportFile(this, "刷题搭子_常用语.json", "application/json", REQ_EXPORT_JSON);
                     } else {
                         String json = PhraseStore.exportJson(phrases);
                         MainActivity.copyText(this, json, "✅ 已复制常用语 JSON 到剪贴板");
@@ -436,15 +428,7 @@ public class PhraseManagerActivity extends Activity {
                 .setTitle("导入常用语")
                 .setItems(options, (d, which) -> {
                     if (which == 0) {
-                        try {
-                            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                            intent.addCategory(Intent.CATEGORY_OPENABLE);
-                            intent.setType("*/*");
-                            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain", "*/*"});
-                            startActivityForResult(intent, REQ_IMPORT_JSON);
-                        } catch (Exception e) {
-                            Toast.makeText(this, "❌ 无法打开文件选择器: " + e.getMessage(), Toast.LENGTH_LONG).show();
-                        }
+                        UiKit.pickImportFile(this, REQ_IMPORT_JSON);
                     } else {
                         showPasteImportDialog();
                     }
@@ -525,25 +509,15 @@ public class PhraseManagerActivity extends Activity {
         Uri uri = data.getData();
 
         if (requestCode == REQ_EXPORT_JSON) {
-            try (OutputStream os = getContentResolver().openOutputStream(uri)) {
-                if (os == null) throw new Exception("无法写入文件");
-                String json = PhraseStore.exportJson(phrases);
-                os.write(json.getBytes(StandardCharsets.UTF_8));
-                os.flush();
+            try {
+                UiKit.writeText(this, uri, PhraseStore.exportJson(phrases));
                 Toast.makeText(this, "✅ 已导出 " + phrases.size() + " 条常用语到本地文件", Toast.LENGTH_LONG).show();
             } catch (Exception e) {
                 Toast.makeText(this, "❌ 导出失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
             }
         } else if (requestCode == REQ_IMPORT_JSON) {
-            try (InputStream is = getContentResolver().openInputStream(uri)) {
-                if (is == null) throw new Exception("无法读取文件");
-                BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
-                StringBuilder sb = new StringBuilder();
-                String line;
-                while ((line = br.readLine()) != null) {
-                    sb.append(line).append("\n");
-                }
-                handleImportedJson(sb.toString());
+            try {
+                handleImportedJson(UiKit.readText(this, uri));
             } catch (Exception e) {
                 Toast.makeText(this, "❌ 读取文件失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
             }

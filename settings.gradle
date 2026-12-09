@@ -12,4 +12,4 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "FenbiZhipuOCR"
+rootProject.name = "ShuatiBuddy"

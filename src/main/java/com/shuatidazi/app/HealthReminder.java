@@ -1,4 +1,4 @@
-package com.fenbi.zhipuocr;
+package com.shuatidazi.app;
 
 import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
@@ -84,19 +84,36 @@ public final class HealthReminder {
         long snoozeMs() { return snoozeMin * 60000L; }
     }
 
+    /** 出厂默认配置（「一键复位」使用；默认关闭提醒）。 */
+    public static Config defaultConfig() {
+        Config c = new Config();
+        c.enabled = false;
+        c.focusMin = 35;
+        c.warnMin = 3;
+        c.restMin = 5;
+        c.idleMin = 10;
+        c.snoozeMin = 5;
+        c.snoozeMax = 2;
+        c.dockLink = true;
+        c.postureAlt = false;
+        c.stretch = DEFAULT_STRETCH;
+        return c;
+    }
+
     public static Config loadConfig(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        Config d = defaultConfig();
         Config c = new Config();
-        c.enabled = sp.getBoolean(K_ENABLED, false);
-        c.focusMin = Math.max(1, sp.getInt(K_FOCUS, 35));
-        c.warnMin = Math.max(0, sp.getInt(K_WARN, 3));
-        c.restMin = Math.max(1, sp.getInt(K_REST, 5));
-        c.idleMin = Math.max(0, sp.getInt(K_IDLE, 10));
-        c.snoozeMin = Math.max(1, sp.getInt(K_SNOOZE_MIN, 5));
-        c.snoozeMax = Math.max(0, sp.getInt(K_SNOOZE_MAX, 2));
-        c.dockLink = sp.getBoolean(K_DOCK, true);
-        c.postureAlt = sp.getBoolean(K_ALT, false);
-        c.stretch = sp.getString(K_STRETCH, DEFAULT_STRETCH);
+        c.enabled = sp.getBoolean(K_ENABLED, d.enabled);
+        c.focusMin = Math.max(1, sp.getInt(K_FOCUS, d.focusMin));
+        c.warnMin = Math.max(0, sp.getInt(K_WARN, d.warnMin));
+        c.restMin = Math.max(1, sp.getInt(K_REST, d.restMin));
+        c.idleMin = Math.max(0, sp.getInt(K_IDLE, d.idleMin));
+        c.snoozeMin = Math.max(1, sp.getInt(K_SNOOZE_MIN, d.snoozeMin));
+        c.snoozeMax = Math.max(0, sp.getInt(K_SNOOZE_MAX, d.snoozeMax));
+        c.dockLink = sp.getBoolean(K_DOCK, d.dockLink);
+        c.postureAlt = sp.getBoolean(K_ALT, d.postureAlt);
+        c.stretch = sp.getString(K_STRETCH, d.stretch);
         return c;
     }
 

@@ -1,4 +1,4 @@
-package com.fenbi.zhipuocr;
+package com.shuatidazi.app;
 
 import android.accessibilityservice.AccessibilityService;
 import android.content.ClipData;

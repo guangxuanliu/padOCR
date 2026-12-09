@@ -1,4 +1,4 @@
-package com.fenbi.zhipuocr;
+package com.shuatidazi.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -386,7 +386,7 @@ public class RedactActivity extends Activity {
                     Intent share = new Intent(Intent.ACTION_SEND);
                     share.setType("image/png");
                     share.putExtra(Intent.EXTRA_STREAM, resultUri);
-                    share.setClipData(ClipData.newUri(getContentResolver(), "FenbiClean", resultUri));
+                    share.setClipData(ClipData.newUri(getContentResolver(), "ShuatiBuddy", resultUri));
                     share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     Toast.makeText(RedactActivity.this, "✅ 已保存图片", Toast.LENGTH_SHORT).show();
                     startActivity(Intent.createChooser(share, "分享处理后图片到 Gemini / DeepSeek"));
@@ -394,7 +394,7 @@ public class RedactActivity extends Activity {
                 } else {
                     ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                     if (cm != null) {
-                        cm.setPrimaryClip(ClipData.newUri(getContentResolver(), "FenbiClean", resultUri));
+                        cm.setPrimaryClip(ClipData.newUri(getContentResolver(), "ShuatiBuddy", resultUri));
                     }
                     if (openAiStudio) {
                         Toast.makeText(RedactActivity.this, "✅ 图片已复制，去 AI Studio 粘贴即可！", Toast.LENGTH_LONG).show();
@@ -411,12 +411,12 @@ public class RedactActivity extends Activity {
 
     private Uri saveBitmapToGallery(Bitmap bitmap) throws Exception {
         ContentResolver resolver = getContentResolver();
-        String fileName = "FenbiClean_" + System.currentTimeMillis() + ".png";
+        String fileName = "ShuatiBuddy_" + System.currentTimeMillis() + ".png";
         ContentValues values = new ContentValues();
         values.put(MediaStore.Images.Media.DISPLAY_NAME, fileName);
         values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/FenbiClean");
+            values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/ShuatiBuddy");
             values.put(MediaStore.Images.Media.IS_PENDING, 1);
         }
 
