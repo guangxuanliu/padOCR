@@ -407,69 +407,23 @@ public class PhraseManagerActivity extends Activity {
             Toast.makeText(this, "当前没有可导出的常用语", Toast.LENGTH_SHORT).show();
             return;
         }
-        String[] options = {"💾 导出为本地 JSON 文件（卸载/更新不丢失）", "📋 复制 JSON 到剪贴板"};
-        new AlertDialog.Builder(this)
-                .setTitle("导出常用语 (" + phrases.size() + " 条)")
-                .setItems(options, (d, which) -> {
-                    if (which == 0) {
-                        UiKit.pickExportFile(this, "ShuatiBuddy_常用语.json", "application/json", REQ_EXPORT_JSON);
-                    } else {
-                        String json = PhraseStore.exportJson(phrases);
-                        MainActivity.copyText(this, json, "✅ 已复制常用语 JSON 到剪贴板");
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        UiKit.showExportMenu(
+                this,
+                "导出常用语 (" + phrases.size() + " 条)",
+                "刷题搭子_常用语.json",
+                PhraseStore.exportJson(phrases),
+                "✅ 已复制常用语 JSON 到剪贴板",
+                REQ_EXPORT_JSON);
     }
 
     private void showImportMenu() {
-        String[] options = {"📂 从本地 JSON 文件导入", "📋 从剪贴板 / 文本粘贴 JSON 导入"};
-        new AlertDialog.Builder(this)
-                .setTitle("导入常用语")
-                .setItems(options, (d, which) -> {
-                    if (which == 0) {
-                        UiKit.pickImportFile(this, REQ_IMPORT_JSON);
-                    } else {
-                        showPasteImportDialog();
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    private void showPasteImportDialog() {
-        final EditText etJson = new EditText(this);
-        etJson.setMinLines(6);
-        etJson.setMaxLines(12);
-        etJson.setGravity(Gravity.TOP | Gravity.START);
-        etJson.setHint("粘贴导出的 JSON 内容...");
-
-        try {
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null && cm.hasPrimaryClip()) {
-                ClipData clip = cm.getPrimaryClip();
-                if (clip != null && clip.getItemCount() > 0 && clip.getItemAt(0).getText() != null) {
-                    String clipText = clip.getItemAt(0).getText().toString().trim();
-                    if (clipText.startsWith("{") || clipText.startsWith("[")) {
-                        etJson.setText(clipText);
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        box.setPadding(pad, pad, pad, pad);
-        box.addView(etJson);
-
-        new AlertDialog.Builder(this)
-                .setTitle("粘贴 JSON 导入")
-                .setView(box)
-                .setPositiveButton("解析导入", (d, w) -> handleImportedJson(etJson.getText().toString()))
-                .setNegativeButton("取消", null)
-                .show();
+        UiKit.showImportMenu(
+                this,
+                "导入常用语",
+                REQ_IMPORT_JSON,
+                "粘贴导出的常用语 JSON...",
+                true,
+                this::handleImportedJson);
     }
 
     private void handleImportedJson(String rawJson) {
@@ -479,24 +433,25 @@ public class PhraseManagerActivity extends Activity {
                 Toast.makeText(this, "未解析到有效常用语", Toast.LENGTH_SHORT).show();
                 return;
             }
-            new AlertDialog.Builder(this)
-                    .setTitle("确认导入 " + imported.size() + " 条常用语")
-                    .setMessage("选择导入方式：\n• 追加合并：保留现有常用语并去重添加\n• 覆盖替换：清空现有列表后替换为导入内容")
-                    .setPositiveButton("追加合并", (d, w) -> {
-                        int added = PhraseStore.mergePhrases(phrases, imported);
-                        persistAndSync();
-                        renderList();
-                        Toast.makeText(this, "✅ 已新增 " + added + " 条常用语（共 " + phrases.size() + " 条）", Toast.LENGTH_LONG).show();
-                    })
-                    .setNeutralButton("覆盖替换", (d, w) -> {
+            UiKit.showImportConfirm(
+                    this,
+                    "确认导入 " + imported.size() + " 条常用语",
+                    "解析到 " + imported.size() + " 条常用语。",
+                    "清空现有列表后替换为导入内容",
+                    "保留现有常用语并去重追加",
+                    () -> {
                         phrases.clear();
                         phrases.addAll(imported);
                         persistAndSync();
                         renderList();
                         Toast.makeText(this, "✅ 已覆盖导入 " + phrases.size() + " 条常用语", Toast.LENGTH_LONG).show();
-                    })
-                    .setNegativeButton("取消", null)
-                    .show();
+                    },
+                    () -> {
+                        int added = PhraseStore.mergePhrases(phrases, imported);
+                        persistAndSync();
+                        renderList();
+                        Toast.makeText(this, "✅ 已新增 " + added + " 条常用语（共 " + phrases.size() + " 条）", Toast.LENGTH_LONG).show();
+                    });
         } catch (Exception e) {
             Toast.makeText(this, "❌ JSON 解析失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }

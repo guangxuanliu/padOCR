@@ -8,8 +8,27 @@ android {
         applicationId "com.shuatidazi.app"
         minSdk 24
         targetSdk 34
-        versionCode 12
-        versionName "2.1"
+        versionCode 13
+        versionName "2.2"
+    }
+    def fixedKeystore = file("signing/shuatibuddy.jks")
+    if (fixedKeystore.exists()) {
+        signingConfigs {
+            fixed {
+                storeFile fixedKeystore
+                storePassword System.getenv("SIGNING_STORE_PASSWORD") ?: "shuatibuddy123"
+                keyAlias System.getenv("SIGNING_KEY_ALIAS") ?: "shuatibuddy"
+                keyPassword System.getenv("SIGNING_KEY_PASSWORD") ?: "shuatibuddy123"
+            }
+        }
+        buildTypes {
+            debug {
+                signingConfig signingConfigs.fixed
+            }
+            release {
+                signingConfig signingConfigs.fixed
+            }
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

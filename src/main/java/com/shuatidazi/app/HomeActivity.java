@@ -37,7 +37,7 @@ public class HomeActivity extends Activity {
         sv.addView(body);
 
         // 标题
-        body.addView(UiKit.text(this, "ShuatiBuddy", 26, UiKit.TEXT_MAIN, true));
+        body.addView(UiKit.text(this, "刷题搭子", 26, UiKit.TEXT_MAIN, true));
 
         // 权限向导
         permContainer = new LinearLayout(this);
@@ -143,14 +143,14 @@ public class HomeActivity extends Activity {
             box.addView(UiKit.text(this,
                     "Android 13+ 对手动安装的应用默认限制无障碍，需要先「允许受限制的设置」，请依次操作：",
                     13, "#334155", false));
-            addStep(box, "① 先打开无障碍设置，点一下「ShuatiBuddy」（会提示受限，点确定即可）",
+            addStep(box, "① 先打开无障碍设置，点一下「刷题搭子」（会提示受限，点确定即可）",
                     "打开无障碍设置", v -> PermissionHelper.openAccessibilitySettings(this));
             addStep(box, "② 打开应用信息页，点右上角 ⋮ →「允许受限制的设置」（需验证锁屏密码）",
                     "打开应用信息", v -> PermissionHelper.openAppInfo(this));
-            addStep(box, "③ 回到无障碍设置，打开「ShuatiBuddy快捷键」开关并允许",
+            addStep(box, "③ 回到无障碍设置，打开「刷题搭子快捷键」开关并允许",
                     "再次打开无障碍设置", v -> PermissionHelper.openAccessibilitySettings(this));
         } else {
-            box.addView(UiKit.text(this, "在无障碍设置中找到「ShuatiBuddy快捷键」并开启即可。", 13, "#334155", false));
+            box.addView(UiKit.text(this, "在无障碍设置中找到「刷题搭子快捷键」并开启即可。", 13, "#334155", false));
             addStep(box, "打开无障碍设置", "前往开启", v -> PermissionHelper.openAccessibilitySettings(this));
         }
 

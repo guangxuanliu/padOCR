@@ -48,7 +48,7 @@ public class CountdownActivity extends Activity {
         root.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         TextView hint = UiKit.text(this,
-                "🖥 每个倒数日下方都有「添加到桌面」，可分别做成桌面小部件，并可在桌面自由调整大小，每天零点自动更新。",
+                "🖥 每个倒数日下方都有「添加到桌面」，可选 4×2 / 2×2 / 2×1 卡片尺寸（桌面也支持长按调整大小），每天零点自动更新。",
                 12.5f, UiKit.TEXT_SUB, false);
         body.addView(hint, UiKit.matchWrap(this, 0));
 
@@ -67,19 +67,37 @@ public class CountdownActivity extends Activity {
         render();
     }
 
-    private void requestPinWidget(CountdownStore.Event e) {
+    private void requestPinWidget(final CountdownStore.Event e) {
+        final String[] sizes = {
+                "宽卡片（4×2 · 推荐）",
+                "方卡片（2×2 · 标准）",
+                "小卡片（2×1 · 紧凑）"
+        };
+        final Class<?>[] providers = {
+                CountdownWidgetWideProvider.class,
+                CountdownWidgetProvider.class,
+                CountdownWidgetSmallProvider.class
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("选择桌面卡片大小")
+                .setItems(sizes, (d, which) -> pinWidgetWithProvider(e, providers[which]))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void pinWidgetWithProvider(CountdownStore.Event e, Class<?> providerClass) {
         CountdownWidgetProvider.setPending(this, e.id);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 AppWidgetManager mgr = getSystemService(AppWidgetManager.class);
                 if (mgr != null && mgr.isRequestPinAppWidgetSupported()) {
-                    mgr.requestPinAppWidget(new ComponentName(this, CountdownWidgetProvider.class), null, null);
+                    mgr.requestPinAppWidget(new ComponentName(this, providerClass), null, null);
                     return;
                 }
             }
         } catch (Throwable ignored) {
         }
-        Toast.makeText(this, "请在桌面长按空白处 → 小部件 → ShuatiBuddy，添加倒数日", Toast.LENGTH_LONG).show();
+        Toast.makeText(this, "请在桌面长按空白处 → 小部件 → 刷题搭子，选择合适尺寸添加", Toast.LENGTH_LONG).show();
     }
 
     private void render() {

@@ -1,6 +1,9 @@
 package com.shuatidazi.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
@@ -11,6 +14,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -170,5 +174,99 @@ public final class UiKit {
             os.write(content.getBytes(StandardCharsets.UTF_8));
             os.flush();
         }
+    }
+
+    // ---------------- 统一导入导出弹窗 ----------------
+
+    public interface TextCallback {
+        void onText(String text);
+    }
+
+    /** 统一导出菜单：本地 JSON 文件 / 复制 JSON 到剪贴板。 */
+    public static void showExportMenu(final Activity act, String title, final String fileName,
+                                      final String jsonContent, final String copyToast, final int reqCode) {
+        String[] options = {"💾 导出为本地 JSON 文件", "📋 复制 JSON 到剪贴板"};
+        new AlertDialog.Builder(act)
+                .setTitle(title)
+                .setItems(options, (d, which) -> {
+                    if (which == 0) {
+                        pickExportFile(act, fileName, "application/json", reqCode);
+                    } else {
+                        MainActivity.copyText(act, jsonContent, copyToast);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 统一导入菜单：本地 JSON 文件 / 剪贴板粘贴导入。 */
+    public static void showImportMenu(final Activity act, String title, final int reqCode,
+                                      final String pasteHint, final boolean jsonOnlyPrefill,
+                                      final TextCallback onText) {
+        String[] options = {"📂 从本地 JSON 文件导入", "📋 从剪贴板 / 文本粘贴导入"};
+        new AlertDialog.Builder(act)
+                .setTitle(title)
+                .setItems(options, (d, which) -> {
+                    if (which == 0) {
+                        pickImportFile(act, reqCode);
+                    } else {
+                        showPasteImportDialog(act, pasteHint, jsonOnlyPrefill, onText);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private static void showPasteImportDialog(final Activity act, String hint,
+                                              boolean jsonOnlyPrefill, final TextCallback onText) {
+        final EditText et = new EditText(act);
+        et.setMinLines(6);
+        et.setMaxLines(12);
+        et.setGravity(Gravity.TOP | Gravity.START);
+        et.setHint(hint);
+
+        try {
+            ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip()) {
+                ClipData clip = cm.getPrimaryClip();
+                if (clip != null && clip.getItemCount() > 0 && clip.getItemAt(0).getText() != null) {
+                    String clipText = clip.getItemAt(0).getText().toString().trim();
+                    if (!clipText.isEmpty() && (!jsonOnlyPrefill || clipText.startsWith("{") || clipText.startsWith("["))) {
+                        et.setText(clipText);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(act, 16);
+        box.setPadding(pad, pad, pad, pad);
+        box.addView(et, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        new AlertDialog.Builder(act)
+                .setTitle("粘贴内容导入")
+                .setView(box)
+                .setPositiveButton("解析导入", (d, w) -> onText.onText(et.getText().toString()))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 统一导入确认弹窗：右侧「覆盖替换」，左侧「追加合并」，统一交互与位置。 */
+    public static void showImportConfirm(Activity act, String title, String summary,
+                                         String overwriteDesc, String mergeDesc,
+                                         final Runnable onOverwrite, final Runnable onMerge) {
+        String msg = (summary == null || summary.isEmpty() ? "" : summary + "\n\n")
+                + "• 覆盖替换：" + overwriteDesc + "\n"
+                + "• 追加合并：" + mergeDesc;
+        new AlertDialog.Builder(act)
+                .setTitle(title)
+                .setMessage(msg)
+                .setPositiveButton("覆盖替换", (d, w) -> onOverwrite.run())
+                .setNeutralButton("追加合并", (d, w) -> onMerge.run())
+                .setNegativeButton("取消", null)
+                .show();
     }
 }

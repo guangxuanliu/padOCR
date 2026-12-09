@@ -14,42 +14,27 @@
         android:ellipsize="end"
         android:gravity="center"
         android:maxLines="1"
-        android:paddingStart="10dp"
-        android:paddingEnd="10dp"
-        android:paddingTop="6dp"
-        android:paddingBottom="6dp"
-        android:text="倒数日"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp"
+        android:text="考试还有"
         android:textColor="#FFFFFF"
-        android:textSize="13sp"
+        android:textSize="15sp"
         android:textStyle="bold" />
 
-    <LinearLayout
+    <TextView
+        android:id="@+id/widget_days"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
         android:gravity="center"
-        android:orientation="horizontal">
-
-        <TextView
-            android:id="@+id/widget_days"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:maxLines="1"
-            android:text="--"
-            android:textColor="#2F6FE4"
-            android:textSize="44sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/widget_unit"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:paddingStart="4dp"
-            android:paddingTop="14dp"
-            android:text="天"
-            android:textColor="#64748B"
-            android:textSize="14sp" />
-    </LinearLayout>
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:text="6"
+        android:textColor="#3A3A3A"
+        android:textSize="54sp"
+        android:fontFamily="sans-serif" />
 
     <TextView
         android:id="@+id/widget_date"
@@ -58,9 +43,10 @@
         android:ellipsize="end"
         android:gravity="center"
         android:maxLines="1"
-        android:paddingStart="8dp"
-        android:paddingEnd="8dp"
-        android:paddingBottom="8dp"
-        android:textColor="#94A3B8"
-        android:textSize="11sp" />
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="10dp"
+        android:text="目标日: 2026-12-13 星期日"
+        android:textColor="#808080"
+        android:textSize="12sp" />
 </LinearLayout>

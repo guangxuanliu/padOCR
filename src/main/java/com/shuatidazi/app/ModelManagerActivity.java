@@ -719,115 +719,47 @@ public class ModelManagerActivity extends Activity {
     }
 
     private void showExportMenu() {
-        String[] options = {
-                "💾 导出配置为本地 JSON 文件（含 API Key 与排序）",
-                "📋 复制配置 JSON 到剪贴板"
-        };
-        new AlertDialog.Builder(this)
-                .setTitle("导出模型与 API 配置")
-                .setItems(options, (d, which) -> {
-                    if (which == 0) {
-                        try {
-                            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                            intent.addCategory(Intent.CATEGORY_OPENABLE);
-                            intent.setType("application/json");
-                            intent.putExtra(Intent.EXTRA_TITLE, "padOCR_models_config.json");
-                            startActivityForResult(intent, REQ_EXPORT_MODELS);
-                        } catch (Exception e) {
-                            Toast.makeText(this, "❌ 无法打开文件选择器: " + e.getMessage(), Toast.LENGTH_LONG).show();
-                        }
-                    } else {
-                        String json = ModelStore.exportConfigJson(this);
-                        MainActivity.copyText(this, json, "✅ 已复制配置 JSON（含 API Key，请注意保管）");
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        String json = ModelStore.exportConfigJson(this);
+        UiKit.showExportMenu(
+                this,
+                "导出模型与 API 配置",
+                "刷题搭子_模型配置.json",
+                json,
+                "✅ 已复制配置 JSON（含 API Key，请注意保管）",
+                REQ_EXPORT_MODELS);
     }
 
     private void showImportMenu() {
-        String[] options = {
-                "📂 从本地 JSON 文件导入",
-                "📋 从剪贴板 / 文本粘贴 JSON 导入"
-        };
-        new AlertDialog.Builder(this)
-                .setTitle("导入模型与 API 配置")
-                .setItems(options, (d, which) -> {
-                    if (which == 0) {
-                        try {
-                            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                            intent.addCategory(Intent.CATEGORY_OPENABLE);
-                            intent.setType("*/*");
-                            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain", "*/*"});
-                            startActivityForResult(intent, REQ_IMPORT_MODELS);
-                        } catch (Exception e) {
-                            Toast.makeText(this, "❌ 无法打开文件选择器: " + e.getMessage(), Toast.LENGTH_LONG).show();
-                        }
-                    } else {
-                        showPasteImportDialog();
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    private void showPasteImportDialog() {
-        final EditText etJson = new EditText(this);
-        etJson.setMinLines(6);
-        etJson.setMaxLines(12);
-        etJson.setGravity(Gravity.TOP | Gravity.START);
-        etJson.setHint("粘贴导出的模型配置 JSON...");
-
-        try {
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null && cm.hasPrimaryClip()) {
-                ClipData clip = cm.getPrimaryClip();
-                if (clip != null && clip.getItemCount() > 0 && clip.getItemAt(0).getText() != null) {
-                    String clipText = clip.getItemAt(0).getText().toString().trim();
-                    if (clipText.startsWith("{")) {
-                        etJson.setText(clipText);
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        box.setPadding(pad, pad, pad, pad);
-        box.addView(etJson);
-
-        new AlertDialog.Builder(this)
-                .setTitle("粘贴 JSON 导入")
-                .setView(box)
-                .setPositiveButton("解析导入", (d, w) -> handleImportedJson(etJson.getText().toString()))
-                .setNegativeButton("取消", null)
-                .show();
+        UiKit.showImportMenu(
+                this,
+                "导入模型与 API 配置",
+                REQ_IMPORT_MODELS,
+                "粘贴导出的模型配置 JSON...",
+                true,
+                this::handleImportedJson);
     }
 
     private void handleImportedJson(String rawJson) {
         try {
             final ModelStore.ParsedImport parsed = ModelStore.parseConfigJson(rawJson);
-            new AlertDialog.Builder(this)
-                    .setTitle("确认导入配置")
-                    .setMessage("解析到 " + parsed.providers.size() + " 个渠道、" + parsed.models.size() + " 个模型。\n\n"
-                            + "• 覆盖导入：完全恢复备份的渠道顺序、API Key 与模型顺序\n"
-                            + "• 合并补全：仅补充当前空白的 Key 并追加缺失模型")
-                    .setPositiveButton("覆盖导入", (d, w) -> {
+            UiKit.showImportConfirm(
+                    this,
+                    "确认导入配置",
+                    "解析到 " + parsed.providers.size() + " 个渠道、" + parsed.models.size() + " 个模型。",
+                    "完全恢复备份的渠道顺序、API Key 与模型顺序",
+                    "仅补充当前空白的 Key 并追加缺失模型",
+                    () -> {
                         ModelStore.applyImportOverwrite(this, parsed);
                         reloadData();
                         renderCurrentList();
                         Toast.makeText(this, "✅ 已覆盖导入模型与 API 配置", Toast.LENGTH_LONG).show();
-                    })
-                    .setNeutralButton("合并补全", (d, w) -> {
+                    },
+                    () -> {
                         ModelStore.applyImportMerge(this, parsed);
                         reloadData();
                         renderCurrentList();
-                        Toast.makeText(this, "✅ 已合并导入配置", Toast.LENGTH_LONG).show();
-                    })
-                    .setNegativeButton("取消", null)
-                    .show();
+                        Toast.makeText(this, "✅ 已合并导入模型与 API 配置", Toast.LENGTH_LONG).show();
+                    });
         } catch (Exception e) {
             Toast.makeText(this, "❌ JSON 解析失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
@@ -840,25 +772,15 @@ public class ModelManagerActivity extends Activity {
         Uri uri = data.getData();
 
         if (requestCode == REQ_EXPORT_MODELS) {
-            try (OutputStream os = getContentResolver().openOutputStream(uri)) {
-                if (os == null) throw new Exception("无法写入文件");
-                String json = ModelStore.exportConfigJson(this);
-                os.write(json.getBytes(StandardCharsets.UTF_8));
-                os.flush();
+            try {
+                UiKit.writeText(this, uri, ModelStore.exportConfigJson(this));
                 Toast.makeText(this, "✅ 已导出模型与 API 配置到本地文件", Toast.LENGTH_LONG).show();
             } catch (Exception e) {
                 Toast.makeText(this, "❌ 导出失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
             }
         } else if (requestCode == REQ_IMPORT_MODELS) {
-            try (InputStream is = getContentResolver().openInputStream(uri)) {
-                if (is == null) throw new Exception("无法读取文件");
-                BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
-                StringBuilder sb = new StringBuilder();
-                String line;
-                while ((line = br.readLine()) != null) {
-                    sb.append(line).append("\n");
-                }
-                handleImportedJson(sb.toString());
+            try {
+                handleImportedJson(UiKit.readText(this, uri));
             } catch (Exception e) {
                 Toast.makeText(this, "❌ 读取文件失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
             }

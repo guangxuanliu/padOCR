@@ -29,7 +29,7 @@ public class AboutActivity extends Activity {
         root.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         LinearLayout info = UiKit.card(this);
-        info.addView(UiKit.text(this, "ShuatiBuddy", 24, UiKit.TEXT_MAIN, true));
+        info.addView(UiKit.text(this, "刷题搭子", 24, UiKit.TEXT_MAIN, true));
         info.addView(UiKit.text(this, "版本 v" + versionName(), 13, UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 2));
         info.addView(UiKit.text(this,
                 "截图提字 · 选项遮挡 · 常用语 · 久坐提醒 · 倒数日", 13.5f, UiKit.TEXT_MAIN, false),
@@ -39,7 +39,7 @@ public class AboutActivity extends Activity {
         LinearLayout usage = UiKit.card(this);
         usage.addView(UiKit.text(this, "使用方法", 15, UiKit.TEXT_MAIN, true));
         usage.addView(UiKit.text(this,
-                "在刷题 App 截图后，从系统截图预览点「分享」选择「ShuatiBuddy」；或在外接键盘上按 Alt + A 直接框选题目区域。",
+                "在刷题 App 截图后，从系统截图预览点「分享」选择「刷题搭子」；或在外接键盘上按 Alt + A 直接框选题目区域。",
                 13, UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 6));
         body.addView(usage, UiKit.matchWrap(this, 12));
 

@@ -54,9 +54,19 @@ public final class CountdownStore {
             return w[midnight().get(Calendar.DAY_OF_WEEK) - 1];
         }
 
+        public String fullWeekdayText() {
+            String[] w = {"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"};
+            return w[midnight().get(Calendar.DAY_OF_WEEK) - 1];
+        }
+
         /** 如 2026-12-09 周三 */
         public String dateWithWeekday() {
             return dateText() + " " + weekdayText();
+        }
+
+        /** 如 2026-12-13 星期日（桌面卡片样式） */
+        public String dateWithFullWeekday() {
+            return dateText() + " " + fullWeekdayText();
         }
 
         public String dateText() {
