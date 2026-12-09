@@ -24,6 +24,12 @@ public class HomeActivity extends Activity {
     private CheckBox cbAltA;
     private CheckBox cbPhraseDock;
     private boolean syncingUi = false;
+    private int a11yPollCount = 0;
+    private final Runnable a11yRefreshTask = () -> {
+        if (!isFinishing() && !isDestroyed()) {
+            renderPermissions();
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -77,12 +83,19 @@ public class HomeActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        a11yPollCount = 0;
         if (LocalDataStore.syncOnStartup(this)) {
             refreshToggleStates();
             Toast.makeText(this, "✅ 已从本地持久化文件自动恢复数据", Toast.LENGTH_LONG).show();
         }
         renderPermissions();
         PhraseDockManager.syncWithPreference(getApplicationContext());
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (permContainer != null) permContainer.removeCallbacks(a11yRefreshTask);
     }
 
     @Override
@@ -107,13 +120,15 @@ public class HomeActivity extends Activity {
     // ---------------- 权限向导 ----------------
 
     private void renderPermissions() {
+        permContainer.removeCallbacks(a11yRefreshTask);
         permContainer.removeAllViews();
         final boolean overlayOk = PermissionHelper.isOverlayGranted(this);
-        final boolean a11yOk = PermissionHelper.isA11yEnabled(this);
+        final boolean a11yRunning = ShortcutAccessibilityService.isRunning();
+        final boolean a11ySettingOn = PermissionHelper.isA11yEnabled(this);
         final boolean storageOk = PermissionHelper.isStorageGranted(this);
 
         LinearLayout card = UiKit.card(this);
-        if (overlayOk && a11yOk && storageOk) {
+        if (overlayOk && a11yRunning && storageOk) {
             card.addView(UiKit.text(this, "✅ 权限已全部就绪", 14, UiKit.GREEN, true));
             card.addView(UiKit.text(this,
                     "💾 本地持久化已开启（" + LocalDataStore.getDisplayPath() + "），卸载重装后自动恢复",
@@ -121,19 +136,45 @@ public class HomeActivity extends Activity {
             permContainer.addView(card);
             return;
         }
-        int readyCount = (overlayOk ? 1 : 0) + (a11yOk ? 1 : 0) + (storageOk ? 1 : 0);
+        int readyCount = (overlayOk ? 1 : 0) + (a11yRunning ? 1 : 0) + (storageOk ? 1 : 0);
         card.addView(UiKit.text(this, "🔐 权限设置（" + readyCount + "/3）", 14.5f, UiKit.TEXT_MAIN, true));
         card.addView(UiKit.text(this, "完成下面步骤后，核对浮窗、常用语球、截屏、久坐提醒与跨卸载数据持久化才能正常工作。",
                 12, UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 2));
 
         card.addView(permRow("悬浮窗权限", "核对浮窗 / 常用语悬浮球", overlayOk, "去开启",
                 v -> PermissionHelper.openOverlaySettings(this)), UiKit.matchWrap(this, 10));
-        card.addView(permRow("无障碍服务", "Alt+A 截屏 / 直接插入文字 / 久坐计时", a11yOk,
-                PermissionHelper.canSelfEnable(this) ? "一键开启" : "开启向导",
-                v -> onA11yClick()), UiKit.matchWrap(this, 8));
+
+        if (!a11yRunning && a11ySettingOn) {
+            // 覆盖安装后系统列表仍为“已开启”，但系统可能延迟几秒或需重开才会重新绑定服务
+            card.addView(permRow(
+                    "无障碍服务（等待系统重连）",
+                    "覆盖安装后系统通常几秒内自动重连；若未恢复，请重开无障碍开关",
+                    false,
+                    PermissionHelper.canSelfEnable(this) ? "一键重连" : "去重开",
+                    v -> onA11yReconnectClick()), UiKit.matchWrap(this, 8));
+            if (a11yPollCount < 8) {
+                a11yPollCount++;
+                permContainer.postDelayed(a11yRefreshTask, 1200);
+            }
+        } else {
+            card.addView(permRow("无障碍服务", "Alt+A 截屏 / 直接插入文字 / 久坐计时", a11yRunning,
+                    PermissionHelper.canSelfEnable(this) ? "一键开启" : "开启向导",
+                    v -> onA11yClick()), UiKit.matchWrap(this, 8));
+        }
         card.addView(permRow("本地数据持久化", "卸载重装自动恢复配置、常用语与倒数日", storageOk, "去开启",
                 v -> PermissionHelper.requestStoragePermission(this)), UiKit.matchWrap(this, 8));
         permContainer.addView(card);
+    }
+
+    private void onA11yReconnectClick() {
+        if (PermissionHelper.canSelfEnable(this) && PermissionHelper.restartA11yService(this)) {
+            Toast.makeText(this, "⏳ 正在重新连接无障碍服务...", Toast.LENGTH_SHORT).show();
+            a11yPollCount = 0;
+            permContainer.postDelayed(a11yRefreshTask, 600);
+        } else {
+            Toast.makeText(this, "请在无障碍设置中关闭再重新开启「刷题搭子快捷键」", Toast.LENGTH_LONG).show();
+            PermissionHelper.openAccessibilitySettings(this);
+        }
     }
 
     private View permRow(String title, String sub, boolean ok, String btnText, View.OnClickListener l) {

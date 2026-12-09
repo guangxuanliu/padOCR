@@ -40,6 +40,7 @@ public class LongScreenshotManager {
     private static final long SCROLL_SETTLE_MS = 280L;
     private static final int MAX_TOTAL_HEIGHT = 16000;
     private static final int SAMPLE_COLS = 64;
+    private static final int BANDS = 8;
 
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
     private static volatile LongScreenshotManager activeInstance;
@@ -55,7 +56,7 @@ public class LongScreenshotManager {
     private final Object stitchLock = new Object();
     private final List<Bitmap> strips = new ArrayList<>();
     private Bitmap prevFrame;
-    private int[] prevSamples;
+    private FrameFeature prevFeature;
     private int totalHeight = 0;
     private int frameWidth = 0;
     private int frameHeight = 0;
@@ -163,7 +164,7 @@ public class LongScreenshotManager {
             this.totalHeight = this.frameHeight;
             this.strips.add(initialCrop);
             this.prevFrame = initialCrop.copy(Bitmap.Config.ARGB_8888, false);
-            this.prevSamples = extractRowSamples(this.prevFrame);
+            this.prevFeature = extractFrameFeature(this.prevFrame);
             this.stitchedCount = 1;
         }
     }
@@ -449,15 +450,16 @@ public class LongScreenshotManager {
             }
             synchronized (stitchLock) {
                 if (prevFrame == null || prevFrame.isRecycled()
+                        || prevFeature == null
                         || nextFrame.getWidth() != frameWidth
                         || nextFrame.getHeight() != frameHeight) {
                     nextFrame.recycle();
                     return;
                 }
 
-                int[] nextSamples = extractRowSamples(nextFrame);
-                float sameMad = computeFrameMad(prevSamples, nextSamples, frameHeight);
-                if (sameMad < 1.8f) {
+                FrameFeature nextFeature = extractFrameFeature(nextFrame);
+                float sameMad = computeFrameMad(prevFeature.lumaGrid, nextFeature.lumaGrid, frameHeight);
+                if (sameMad < 1.5f) {
                     nextFrame.recycle();
                     if (manual) {
                         updateStatus("📜 画面未变化 · " + stitchedCount + "段 (" + frameWidth + "×" + totalHeight + ")", "#CBD5E1");
@@ -465,10 +467,10 @@ public class LongScreenshotManager {
                     return;
                 }
 
-                StitchMatch match = findVerticalScrollOffset(prevSamples, nextSamples, frameHeight);
+                StitchMatch match = findVerticalScrollOffset(prevFeature, nextFeature);
                 if (match == null) {
                     nextFrame.recycle();
-                    updateStatus("⚠️ 未找到重叠区（请慢一点向下滚动，或稍回滚一点）", "#FBBF24");
+                    updateStatus("⚠️ 未对齐重叠区（请稍慢向下滚动，或略回滚一点）", "#FBBF24");
                     return;
                 }
 
@@ -482,14 +484,33 @@ public class LongScreenshotManager {
                     return;
                 }
 
-                Bitmap newStrip = Bitmap.createBitmap(nextFrame, 0, frameHeight - dy, frameWidth, dy);
+                // 智能空白行接缝：尽量在上一帧底部附近的空白行间切断，避免把文字行劈开或挤在一起
+                int seamTrim = 0;
+                if (!strips.isEmpty() && dy == match.dy) {
+                    Bitmap lastStrip = strips.get(strips.size() - 1);
+                    int maxTrim = Math.min(lastStrip.getHeight() - 6, Math.min(140, (frameHeight - dy) / 2));
+                    if (maxTrim > 6) {
+                        seamTrim = findBestBlankRowTrim(prevFeature.rowVariance, frameHeight, dy, maxTrim);
+                    }
+                    if (seamTrim > 0 && seamTrim < lastStrip.getHeight() - 4) {
+                        Bitmap trimmedLast = Bitmap.createBitmap(lastStrip, 0, 0, frameWidth, lastStrip.getHeight() - seamTrim);
+                        strips.set(strips.size() - 1, trimmedLast);
+                        lastStrip.recycle();
+                    } else {
+                        seamTrim = 0;
+                    }
+                }
+
+                int srcY = frameHeight - dy - seamTrim;
+                int stripH = dy + seamTrim;
+                Bitmap newStrip = Bitmap.createBitmap(nextFrame, 0, srcY, frameWidth, stripH);
                 strips.add(newStrip);
                 totalHeight += dy;
                 stitchedCount++;
 
                 prevFrame.recycle();
                 prevFrame = nextFrame;
-                prevSamples = nextSamples;
+                prevFeature = nextFeature;
 
                 final int count = stitchedCount;
                 final int hNow = totalHeight;
@@ -636,7 +657,7 @@ public class LongScreenshotManager {
                 prevFrame.recycle();
             }
             prevFrame = null;
-            prevSamples = null;
+            prevFeature = null;
         }
     }
 
@@ -652,9 +673,23 @@ public class LongScreenshotManager {
         return MainActivity.dp(appCtx, v);
     }
 
-    // ---- 图像垂直拼接算法 ----
+    // ---- 高精度图像垂直拼接算法（8分带全行粗搜 + NCC/内容行2D精配 + 空白行智能接缝） ----
 
-    private static int[] extractRowSamples(Bitmap bmp) {
+    private static class FrameFeature {
+        final int height;
+        final int[] lumaGrid;     // height * SAMPLE_COLS (0..255)
+        final int[] bandProfile;  // height * BANDS (0..255)
+        final int[] rowVariance;  // height: 每行水平相邻亮度差均值（用于区分文字行与空白行）
+
+        FrameFeature(int height, int[] lumaGrid, int[] bandProfile, int[] rowVariance) {
+            this.height = height;
+            this.lumaGrid = lumaGrid;
+            this.bandProfile = bandProfile;
+            this.rowVariance = rowVariance;
+        }
+    }
+
+    private static FrameFeature extractFrameFeature(Bitmap bmp) {
         int w = bmp.getWidth();
         int h = bmp.getHeight();
         int[] pixels = new int[w * h];
@@ -669,30 +704,51 @@ public class LongScreenshotManager {
             xs[c] = Math.min(w - 1, xStart + (int) ((c + 0.5f) * span / SAMPLE_COLS));
         }
 
-        int[] samples = new int[h * SAMPLE_COLS];
+        int[] lumaGrid = new int[h * SAMPLE_COLS];
+        int[] bandProfile = new int[h * BANDS];
+        int[] rowVariance = new int[h];
+        int colsPerBand = SAMPLE_COLS / BANDS;
+
         for (int y = 0; y < h; y++) {
             int rowOff = y * w;
             int outOff = y * SAMPLE_COLS;
-            for (int c = 0; c < SAMPLE_COLS; c++) {
-                samples[outOff + c] = pixels[rowOff + xs[c]];
+            int bandOff = y * BANDS;
+            int prevL = -1;
+            int varSum = 0;
+
+            for (int b = 0; b < BANDS; b++) {
+                int bandSum = 0;
+                int cBase = b * colsPerBand;
+                for (int k = 0; k < colsPerBand; k++) {
+                    int c = cBase + k;
+                    int p = pixels[rowOff + xs[c]];
+                    int r = (p >> 16) & 0xFF;
+                    int g = (p >> 8) & 0xFF;
+                    int bl = p & 0xFF;
+                    int lum = (r * 77 + g * 150 + bl * 29) >> 8;
+                    lumaGrid[outOff + c] = lum;
+                    bandSum += lum;
+                    if (prevL >= 0) {
+                        varSum += Math.abs(lum - prevL);
+                    }
+                    prevL = lum;
+                }
+                bandProfile[bandOff + b] = bandSum / colsPerBand;
             }
+            rowVariance[y] = varSum / Math.max(1, SAMPLE_COLS - 1);
         }
-        return samples;
+        return new FrameFeature(h, lumaGrid, bandProfile, rowVariance);
     }
 
     private static float computeFrameMad(int[] a, int[] b, int h) {
-        int rowStep = Math.max(1, h / 32);
+        int rowStep = Math.max(1, h / 48);
         long diffSum = 0;
         long count = 0;
         for (int y = 0; y < h; y += rowStep) {
             int off = y * SAMPLE_COLS;
             for (int c = 0; c < SAMPLE_COLS; c++) {
-                int p1 = a[off + c];
-                int p2 = b[off + c];
-                diffSum += Math.abs(((p1 >> 16) & 0xFF) - ((p2 >> 16) & 0xFF));
-                diffSum += Math.abs(((p1 >> 8) & 0xFF) - ((p2 >> 8) & 0xFF));
-                diffSum += Math.abs((p1 & 0xFF) - (p2 & 0xFF));
-                count += 3;
+                diffSum += Math.abs(a[off + c] - b[off + c]);
+                count++;
             }
         }
         return count == 0 ? 255f : (float) diffSum / count;
@@ -701,21 +757,28 @@ public class LongScreenshotManager {
     private static class StitchMatch {
         final int dy;
         final float mad;
+        final float inkMad;
+        final float ncc;
+        final float score;
 
-        StitchMatch(int dy, float mad) {
+        StitchMatch(int dy, float mad, float inkMad, float ncc, float score) {
             this.dy = dy;
             this.mad = mad;
+            this.inkMad = inkMad;
+            this.ncc = ncc;
+            this.score = score;
         }
     }
 
-    private static StitchMatch findVerticalScrollOffset(int[] prev, int[] next, int h) {
-        int minDy = Math.max(8, h / 45);
-        int minOverlap = Math.max(48, h / 7);
+    private static StitchMatch findVerticalScrollOffset(FrameFeature prev, FrameFeature next) {
+        int h = prev.height;
+        int minDy = Math.max(10, h / 45);
+        int minOverlap = Math.max(64, h / 6);
         int maxDy = h - minOverlap;
         if (maxDy <= minDy) return null;
 
-        // 1. 粗搜索（步长 4px），保留最优 4 个候选偏移
-        int topK = 4;
+        // 1. 全覆盖 8-Band 粗搜索（dy 步长 2px，行步长 2px，绝不漏扫任何一行文字）
+        final int topK = 8;
         int[] bestDys = new int[topK];
         float[] bestScores = new float[topK];
         for (int i = 0; i < topK; i++) {
@@ -723,9 +786,38 @@ public class LongScreenshotManager {
             bestScores[i] = Float.MAX_VALUE;
         }
 
-        for (int dy = minDy; dy <= maxDy; dy += 4) {
-            float score = evaluateOffset(prev, next, h, dy, 32);
-            if (score < bestScores[topK - 1]) {
+        for (int dy = minDy; dy <= maxDy; dy += 2) {
+            float score = evaluateBandOffset(prev.bandProfile, next.bandProfile, h, dy);
+            if (score >= bestScores[topK - 1]) continue;
+
+            // 若与已有候选距离过近（<= 6px），只保留更优者，保证候选多样性
+            int replaceIdx = -1;
+            for (int i = 0; i < topK; i++) {
+                if (bestDys[i] >= 0 && Math.abs(bestDys[i] - dy) <= 6) {
+                    if (score < bestScores[i]) {
+                        replaceIdx = i;
+                    } else {
+                        replaceIdx = -2; // 已有更优邻居
+                    }
+                    break;
+                }
+            }
+            if (replaceIdx == -2) continue;
+
+            if (replaceIdx >= 0) {
+                bestDys[replaceIdx] = dy;
+                bestScores[replaceIdx] = score;
+                // 重新冒泡保持升序
+                while (replaceIdx > 0 && bestScores[replaceIdx] < bestScores[replaceIdx - 1]) {
+                    float ts = bestScores[replaceIdx];
+                    int td = bestDys[replaceIdx];
+                    bestScores[replaceIdx] = bestScores[replaceIdx - 1];
+                    bestDys[replaceIdx] = bestDys[replaceIdx - 1];
+                    bestScores[replaceIdx - 1] = ts;
+                    bestDys[replaceIdx - 1] = td;
+                    replaceIdx--;
+                }
+            } else {
                 int pos = topK - 1;
                 while (pos > 0 && score < bestScores[pos - 1]) {
                     bestScores[pos] = bestScores[pos - 1];
@@ -737,77 +829,152 @@ public class LongScreenshotManager {
             }
         }
 
-        // 2. 精细搜索（围绕最优候选 ±5px，步长 1px）
-        int bestDy = -1;
-        float bestMad = Float.MAX_VALUE;
+        // 2. 像素级 2D 精配（在最优候选 ±3px 范围内逐像素验证 64 列亮度 + NCC + 文字行误差）
+        StitchMatch best = null;
         for (int i = 0; i < topK; i++) {
             int center = bestDys[i];
             if (center < 0) continue;
-            int lo = Math.max(minDy, center - 5);
-            int hi = Math.min(maxDy, center + 5);
+            int lo = Math.max(minDy, center - 3);
+            int hi = Math.min(maxDy, center + 3);
             for (int dy = lo; dy <= hi; dy++) {
-                float mad = evaluateOffset(prev, next, h, dy, 96);
-                if (mad < bestMad) {
-                    bestMad = mad;
-                    bestDy = dy;
+                StitchMatch m = evaluate2DOffset(prev, next, dy);
+                if (m != null && (best == null || m.score < best.score)) {
+                    best = m;
                 }
             }
         }
 
-        if (bestDy < 0 || bestMad > 14.0f) {
+        if (best == null) return null;
+        // 严格验收门槛：拒绝错位或把不同文字行误判为重叠的情况
+        if (best.mad > 10.5f || best.ncc < 0.90f || best.inkMad > 18.0f) {
             return null;
         }
-        return new StitchMatch(bestDy, bestMad);
+        return best;
     }
 
-    private static float evaluateOffset(int[] prev, int[] next, int h, int dy, int maxRows) {
+    private static float evaluateBandOffset(int[] prevBand, int[] nextBand, int h, int dy) {
         int overlap = h - dy;
-        int margin = Math.min(10, overlap / 10);
+        int margin = Math.min(20, overlap / 12);
         int yStart = margin;
         int yEnd = overlap - margin;
-        if (yEnd <= yStart) {
+        if (yEnd - yStart < 24) {
             yStart = 0;
             yEnd = overlap;
         }
-        int span = yEnd - yStart;
-        int step = Math.max(1, span / maxRows);
 
-        long diffSum = 0;
-        long textureSum = 0;
-        long count = 0;
-        int prevRowLum = -1;
+        long sumDiff = 0;
+        long sumA = 0, sumB = 0;
+        long sumAA = 0, sumBB = 0, sumAB = 0;
+        int n = 0;
 
-        for (int y = yStart; y < yEnd; y += step) {
-            int offPrev = (y + dy) * SAMPLE_COLS;
-            int offNext = y * SAMPLE_COLS;
-            int rowLum = 0;
+        for (int y = yStart; y < yEnd; y += 2) {
+            int offP = (y + dy) * BANDS;
+            int offN = y * BANDS;
+            for (int b = 0; b < BANDS; b++) {
+                int a = prevBand[offP + b];
+                int bb = nextBand[offN + b];
+                sumDiff += Math.abs(a - bb);
+                sumA += a;
+                sumB += bb;
+                sumAA += (long) a * a;
+                sumBB += (long) bb * bb;
+                sumAB += (long) a * bb;
+                n++;
+            }
+        }
+        if (n == 0) return 999f;
+
+        float mad = (float) sumDiff / n;
+        double meanA = (double) sumA / n;
+        double meanB = (double) sumB / n;
+        double varA = (double) sumAA / n - meanA * meanA;
+        double varB = (double) sumBB / n - meanB * meanB;
+        if (varA < 4.0 || varB < 4.0) {
+            // 几乎纯白无内容，大幅惩罚避免误匹配
+            return mad + 30f;
+        }
+        double cov = (double) sumAB / n - meanA * meanB;
+        double ncc = cov / Math.sqrt(varA * varB);
+        return mad + (float) (1.0 - ncc) * 45f;
+    }
+
+    private static StitchMatch evaluate2DOffset(FrameFeature prev, FrameFeature next, int dy) {
+        int h = prev.height;
+        int overlap = h - dy;
+        int margin = Math.min(20, overlap / 12);
+        int yStart = margin;
+        int yEnd = overlap - margin;
+        if (yEnd - yStart < 24) {
+            yStart = 0;
+            yEnd = overlap;
+        }
+        int rowStep = (yEnd - yStart > 300) ? 2 : 1;
+
+        long sumDiff = 0;
+        long sumA = 0, sumB = 0;
+        long sumAA = 0, sumBB = 0, sumAB = 0;
+        long inkDiff = 0;
+        int inkCount = 0;
+        int n = 0;
+
+        for (int y = yStart; y < yEnd; y += rowStep) {
+            int offP = (y + dy) * SAMPLE_COLS;
+            int offN = y * SAMPLE_COLS;
+            boolean isContentRow = (prev.rowVariance[y + dy] >= 6 || next.rowVariance[y] >= 6);
             for (int c = 0; c < SAMPLE_COLS; c++) {
-                int p1 = prev[offPrev + c];
-                int p2 = next[offNext + c];
-                int r1 = (p1 >> 16) & 0xFF;
-                int g1 = (p1 >> 8) & 0xFF;
-                int b1 = p1 & 0xFF;
-                int r2 = (p2 >> 16) & 0xFF;
-                int g2 = (p2 >> 8) & 0xFF;
-                int b2 = p2 & 0xFF;
-                diffSum += Math.abs(r1 - r2) + Math.abs(g1 - g2) + Math.abs(b1 - b2);
-                rowLum += (r2 + g2 + b2);
-                count += 3;
+                int a = prev.lumaGrid[offP + c];
+                int b = next.lumaGrid[offN + c];
+                int d = Math.abs(a - b);
+                sumDiff += d;
+                sumA += a;
+                sumB += b;
+                sumAA += (long) a * a;
+                sumBB += (long) b * b;
+                sumAB += (long) a * b;
+                n++;
+                if (isContentRow) {
+                    inkDiff += d;
+                    inkCount++;
+                }
             }
-            if (prevRowLum >= 0) {
-                textureSum += Math.abs(rowLum - prevRowLum);
-            }
-            prevRowLum = rowLum;
         }
+        if (n == 0) return null;
 
-        if (count == 0) return 255f;
-        float mad = (float) diffSum / count;
-        // 若重叠区几乎纯色无纹理（如大块空白），施加惩罚避免误匹配
-        float avgRowTexture = (float) textureSum / Math.max(1, (span / step) * SAMPLE_COLS * 3);
-        if (avgRowTexture < 1.5f) {
-            mad += 8.0f;
+        float mad = (float) sumDiff / n;
+        float inkMad = (inkCount > 0) ? ((float) inkDiff / inkCount) : mad;
+        double meanA = (double) sumA / n;
+        double meanB = (double) sumB / n;
+        double varA = (double) sumAA / n - meanA * meanA;
+        double varB = (double) sumBB / n - meanB * meanB;
+        if (varA < 6.0 || varB < 6.0) {
+            return null;
         }
-        return mad;
+        double cov = (double) sumAB / n - meanA * meanB;
+        float ncc = (float) (cov / Math.sqrt(varA * varB));
+        float score = mad + inkMad * 0.5f + (1f - ncc) * 50f;
+        return new StitchMatch(dy, mad, inkMad, ncc, score);
+    }
+
+    /**
+     * 在上一帧底部往上 [4, maxTrim] 范围内寻找最干净的空白行（行内亮度变化最小），
+     * 返回应从上一帧底部裁掉的高度 s，使接缝精准落在两行文字之间的空白处。
+     */
+    private static int findBestBlankRowTrim(int[] rowVariance, int h, int dy, int maxTrim) {
+        int bestTrim = 0;
+        int bestVar = Integer.MAX_VALUE;
+        int limit = Math.min(maxTrim, h - dy - 6);
+        for (int s = 4; s <= limit; s++) {
+            int y = h - s;
+            if (y <= 1 || y >= h - 1) continue;
+            int localVar = rowVariance[y - 1] + rowVariance[y] * 2 + rowVariance[y + 1];
+            if (localVar < bestVar) {
+                bestVar = localVar;
+                bestTrim = s;
+                if (bestVar == 0) break; // 找到完全纯白空白行，立即采用
+            }
+        }
+        // 仅当确实找到了较干净的空白行（平均单行变化 <= 3）时才微调接缝
+        return (bestVar <= 12) ? bestTrim : 0;
     }
 
     private static class BorderOverlayView extends View {
