@@ -207,7 +207,7 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         int action = event.getAction();
         if (action == KeyEvent.ACTION_DOWN) HealthReminder.onInteraction();
 
-        // 长截图模式下的快捷键：Esc 取消、Enter 提取文字、R 图片处理、Space 手动补截
+        // 长截图模式下的快捷键：与普通截图保持一致（Esc 取消、Enter 提取、R 处理、C/S 保存复制、Space 补截、Z/Ctrl+Z 撤回）
         if (LongScreenshotManager.isActive()) {
             if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
                 if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
@@ -218,14 +218,28 @@ public class ShortcutAccessibilityService extends AccessibilityService {
             if ((keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
                     && !event.isAltPressed() && !event.isCtrlPressed() && !event.isShiftPressed()) {
                 if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-                    LongScreenshotManager.finishFromShortcut(true);
+                    LongScreenshotManager.finishFromShortcut(LongScreenshotManager.EXPORT_OCR);
                 }
                 return true;
             }
             if (keyCode == KeyEvent.KEYCODE_R
                     && !event.isAltPressed() && !event.isCtrlPressed() && !event.isShiftPressed()) {
                 if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-                    LongScreenshotManager.finishFromShortcut(false);
+                    LongScreenshotManager.finishFromShortcut(LongScreenshotManager.EXPORT_EDIT);
+                }
+                return true;
+            }
+            if ((keyCode == KeyEvent.KEYCODE_C || keyCode == KeyEvent.KEYCODE_S)
+                    && !event.isAltPressed() && !event.isShiftPressed()) {
+                if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    LongScreenshotManager.finishFromShortcut(LongScreenshotManager.EXPORT_SAVE_COPY);
+                }
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_Z
+                    && !event.isAltPressed() && !event.isShiftPressed()) {
+                if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    LongScreenshotManager.undoFromShortcut();
                 }
                 return true;
             }

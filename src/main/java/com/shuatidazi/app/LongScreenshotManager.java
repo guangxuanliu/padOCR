@@ -11,6 +11,7 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -22,19 +23,29 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class LongScreenshotManager {
+    public static final int EXPORT_OCR = 0;
+    public static final int EXPORT_EDIT = 1;
+    public static final int EXPORT_SAVE_COPY = 2;
+
+    private static final int DIR_NONE = 0;
+    private static final int DIR_DOWN = 1;
+    private static final int DIR_UP = -1;
+    private static final int MAX_UNDO_STEPS = 8;
+
     private static final long MIN_CAPTURE_INTERVAL_MS = 1080L;
     private static final long PERIODIC_POLL_MS = 1200L;
     private static final long SCROLL_SETTLE_MS = 420L;
@@ -55,6 +66,7 @@ public class LongScreenshotManager {
     private final ExecutorService stitchExecutor = Executors.newSingleThreadExecutor();
     private final Object stitchLock = new Object();
     private final List<Bitmap> strips = new ArrayList<>();
+    private final Deque<UndoStep> undoStack = new ArrayDeque<>();
     private Bitmap topFrame;
     private FrameFeature topFeature;
     private Bitmap bottomFrame;
@@ -63,6 +75,7 @@ public class LongScreenshotManager {
     private int frameWidth = 0;
     private int frameHeight = 0;
     private int stitchedCount = 1;
+    private int lastDirection = DIR_NONE;
 
     private volatile boolean active = true;
     private volatile boolean finishing = false;
@@ -74,6 +87,7 @@ public class LongScreenshotManager {
     private LinearLayout controlBar;
     private WindowManager.LayoutParams controlLp;
     private TextView tvStatus;
+    private CaptureActionButton btnUndo;
 
     private final Runnable scheduledCaptureRunnable = () -> triggerCapture(false);
     private final Runnable periodicPollRunnable = new Runnable() {
@@ -100,10 +114,17 @@ public class LongScreenshotManager {
         }
     }
 
-    public static void finishFromShortcut(boolean directOcr) {
+    public static void finishFromShortcut(int exportMode) {
         LongScreenshotManager inst = activeInstance;
         if (inst != null && inst.active && !inst.finishing) {
-            mainHandler.post(() -> inst.finishAndExport(directOcr));
+            mainHandler.post(() -> inst.finishAndExport(exportMode));
+        }
+    }
+
+    public static void undoFromShortcut() {
+        LongScreenshotManager inst = activeInstance;
+        if (inst != null && inst.active && !inst.finishing) {
+            mainHandler.post(inst::requestUndoLastStep);
         }
     }
 
@@ -253,41 +274,62 @@ public class LongScreenshotManager {
     private void buildControlBar() {
         controlBar = new LinearLayout(appCtx);
         controlBar.setOrientation(LinearLayout.VERTICAL);
-        controlBar.setPadding(dp(12), dp(8), dp(12), dp(8));
+        controlBar.setPadding(dp(8), dp(6), dp(8), dp(6));
+        controlBar.setElevation(dp(8));
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor("#EA0F172A"));
-        bg.setCornerRadius(dp(14));
-        bg.setStroke(dp(1), Color.parseColor("#3B82F6"));
+        bg.setColor(Color.parseColor("#F01E293B"));
+        bg.setCornerRadius(dp(12));
+        bg.setStroke(dp(1), Color.parseColor("#475569"));
         controlBar.setBackground(bg);
 
         tvStatus = new TextView(appCtx);
         tvStatus.setTextColor(Color.parseColor("#E2E8F0"));
-        tvStatus.setTextSize(12.5f);
+        tvStatus.setTextSize(12f);
         tvStatus.setTypeface(null, Typeface.BOLD);
-        tvStatus.setPadding(dp(2), 0, dp(2), dp(6));
-        tvStatus.setText("📜 长截图中 · 1段 (" + frameWidth + "×" + totalHeight + ") · 可上下滚动页面");
+        tvStatus.setPadding(dp(4), 0, dp(4), dp(5));
+        tvStatus.setText("📜 长截图中 · 1段 (" + frameWidth + "×" + totalHeight + ") · 滚超可往回滚自动裁剪");
         controlBar.addView(tvStatus, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        // 与普通截图一致的仿 PixPin 紧凑图标工具栏：[补截][撤回] | [OCR][编辑] | [✕ 取消][✓ 保存复制]
         LinearLayout btnRow = new LinearLayout(appCtx);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        Button btnCapture = makeBarBtn("📸 补截", "#334155", "#F8FAFC");
+        CaptureActionButton btnCapture = new CaptureActionButton(
+                appCtx, CaptureActionButton.ICON_CAPTURE, Color.parseColor("#CBD5E1"), "手动补截 (Space)");
         btnCapture.setOnClickListener(v -> triggerCapture(true));
-        addBarBtn(btnRow, btnCapture, 6);
+        addIconBtn(btnRow, btnCapture, 2);
 
-        Button btnOcr = makeBarBtn("📝 提取(Enter)", "#2563EB", "#FFFFFF");
-        btnOcr.setOnClickListener(v -> finishAndExport(true));
-        addBarBtn(btnRow, btnOcr, 6);
+        btnUndo = new CaptureActionButton(
+                appCtx, CaptureActionButton.ICON_UNDO, Color.parseColor("#FBBF24"), "撤回上一段 (Ctrl+Z)");
+        btnUndo.setEnabled(false);
+        btnUndo.setOnClickListener(v -> requestUndoLastStep());
+        addIconBtn(btnRow, btnUndo, 4);
 
-        Button btnEdit = makeBarBtn("🎨 处理(R)", "#0F766E", "#FFFFFF");
-        btnEdit.setOnClickListener(v -> finishAndExport(false));
-        addBarBtn(btnRow, btnEdit, 6);
+        addToolbarDivider(btnRow);
 
-        Button btnCancel = makeBarBtn("✕ 取消(Esc)", "#475569", "#F8FAFC");
+        CaptureActionButton btnOcr = new CaptureActionButton(
+                appCtx, CaptureActionButton.ICON_OCR, Color.parseColor("#60A5FA"), "文字提取 (Enter)");
+        btnOcr.setOnClickListener(v -> finishAndExport(EXPORT_OCR));
+        addIconBtn(btnRow, btnOcr, 2);
+
+        CaptureActionButton btnEdit = new CaptureActionButton(
+                appCtx, CaptureActionButton.ICON_EDIT, Color.parseColor("#E2E8F0"), "图片处理 (R)");
+        btnEdit.setOnClickListener(v -> finishAndExport(EXPORT_EDIT));
+        addIconBtn(btnRow, btnEdit, 4);
+
+        addToolbarDivider(btnRow);
+
+        CaptureActionButton btnCancel = new CaptureActionButton(
+                appCtx, CaptureActionButton.ICON_CANCEL, Color.parseColor("#F87171"), "取消 (Esc)");
         btnCancel.setOnClickListener(v -> cancel(true));
-        addBarBtn(btnRow, btnCancel, 0);
+        addIconBtn(btnRow, btnCancel, 2);
+
+        CaptureActionButton btnSaveCopy = new CaptureActionButton(
+                appCtx, CaptureActionButton.ICON_CONFIRM, Color.parseColor("#4ADE80"), "保存并复制 (Ctrl+C)");
+        btnSaveCopy.setOnClickListener(v -> finishAndExport(EXPORT_SAVE_COPY));
+        addIconBtn(btnRow, btnSaveCopy, 0);
 
         controlBar.addView(btnRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -323,21 +365,27 @@ public class LongScreenshotManager {
         });
     }
 
-    private Button makeBarBtn(String text, String bgHex, String textHex) {
-        Button b = MainActivity.createActionButton(appCtx, text, bgHex, textHex);
-        b.setTextSize(12.5f);
-        b.setSingleLine(true);
-        b.setMinWidth(0);
-        b.setMinimumWidth(0);
-        b.setPadding(dp(10), 0, dp(10), 0);
-        return b;
-    }
-
-    private void addBarBtn(LinearLayout row, Button btn, int rightMarginDp) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+    private void addIconBtn(LinearLayout row, View btn, int rightMarginDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(42), dp(38));
         if (rightMarginDp > 0) lp.rightMargin = dp(rightMarginDp);
         row.addView(btn, lp);
+    }
+
+    private void addToolbarDivider(LinearLayout row) {
+        View divider = new View(appCtx);
+        divider.setBackgroundColor(Color.parseColor("#475569"));
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(dp(1), dp(22));
+        divLp.leftMargin = dp(2);
+        divLp.rightMargin = dp(6);
+        row.addView(divider, divLp);
+    }
+
+    private void updateUndoButtonState(boolean canUndo) {
+        mainHandler.post(() -> {
+            if (btnUndo != null && active) {
+                btnUndo.setEnabled(canUndo);
+            }
+        });
     }
 
     private void startPolling() {
@@ -451,6 +499,125 @@ public class LongScreenshotManager {
         return Bitmap.createBitmap(fullBmp, l, t, cw, ch);
     }
 
+    private static class UndoStep {
+        final boolean isRollback;
+        final boolean isBottomEdge;
+        final int deltaHeight;         // 拼接时为 +dy，回滚裁剪时为 -backDy
+        final int addedStripHeight;    // 拼接时新增的 strip 高度（dy + seamTrim）
+        Bitmap restoredEdge;           // 拼接时被裁掉的接缝片段 / 回滚时被裁掉的片段
+        Bitmap prevEdgeFrame;          // 操作前的 bottomFrame 或 topFrame
+        final FrameFeature prevEdgeFeature;
+        final int prevDirection;
+        final int prevStitchedCount;
+
+        UndoStep(boolean isRollback, boolean isBottomEdge, int deltaHeight, int addedStripHeight,
+                 Bitmap restoredEdge, Bitmap prevEdgeFrame, FrameFeature prevEdgeFeature,
+                 int prevDirection, int prevStitchedCount) {
+            this.isRollback = isRollback;
+            this.isBottomEdge = isBottomEdge;
+            this.deltaHeight = deltaHeight;
+            this.addedStripHeight = addedStripHeight;
+            this.restoredEdge = restoredEdge;
+            this.prevEdgeFrame = prevEdgeFrame;
+            this.prevEdgeFeature = prevEdgeFeature;
+            this.prevDirection = prevDirection;
+            this.prevStitchedCount = prevStitchedCount;
+        }
+    }
+
+    private void pushUndoStep(UndoStep step) {
+        undoStack.push(step);
+        while (undoStack.size() > MAX_UNDO_STEPS) {
+            UndoStep oldest = undoStack.removeLast();
+            recycleUndoStep(oldest);
+        }
+        updateUndoButtonState(!undoStack.isEmpty());
+    }
+
+    private void recycleUndoStep(UndoStep step) {
+        if (step == null) return;
+        if (step.restoredEdge != null && !step.restoredEdge.isRecycled()) {
+            step.restoredEdge.recycle();
+        }
+        step.restoredEdge = null;
+        if (step.prevEdgeFrame != null && !step.prevEdgeFrame.isRecycled()
+                && step.prevEdgeFrame != topFrame && step.prevEdgeFrame != bottomFrame) {
+            step.prevEdgeFrame.recycle();
+        }
+        step.prevEdgeFrame = null;
+    }
+
+    private void requestUndoLastStep() {
+        if (!active || finishing) return;
+        stitchExecutor.execute(this::undoLastStepInternal);
+    }
+
+    private void undoLastStepInternal() {
+        if (!active || finishing) return;
+        synchronized (stitchLock) {
+            if (undoStack.isEmpty()) {
+                updateUndoButtonState(false);
+                updateStatus("📜 已是最初画面 · 1段 (" + frameWidth + "×" + totalHeight + ")", "#CBD5E1");
+                return;
+            }
+            UndoStep step = undoStack.pop();
+            if (step.isRollback) {
+                // 撤回「回滚裁剪」：把刚才裁掉的片段接回对应边缘
+                if (step.restoredEdge != null && !step.restoredEdge.isRecycled()) {
+                    if (step.isBottomEdge) {
+                        strips.add(step.restoredEdge);
+                    } else {
+                        strips.add(0, step.restoredEdge);
+                    }
+                    step.restoredEdge = null;
+                }
+                totalHeight -= step.deltaHeight; // deltaHeight 为负，减去即恢复增加
+            } else {
+                // 撤回「拼接延伸」：裁掉新增的 strip，并还原接缝处曾修剪的片段
+                if (step.isBottomEdge) {
+                    trimStripsFromBottom(step.addedStripHeight);
+                    if (step.restoredEdge != null && !step.restoredEdge.isRecycled()) {
+                        strips.add(step.restoredEdge);
+                        step.restoredEdge = null;
+                    }
+                } else {
+                    trimStripsFromTop(step.addedStripHeight);
+                    if (step.restoredEdge != null && !step.restoredEdge.isRecycled()) {
+                        strips.add(0, step.restoredEdge);
+                        step.restoredEdge = null;
+                    }
+                }
+                totalHeight -= step.deltaHeight;
+            }
+
+            if (step.isBottomEdge) {
+                if (bottomFrame != null && bottomFrame != topFrame && bottomFrame != step.prevEdgeFrame
+                        && !bottomFrame.isRecycled()) {
+                    bottomFrame.recycle();
+                }
+                bottomFrame = step.prevEdgeFrame;
+                bottomFeature = step.prevEdgeFeature;
+            } else {
+                if (topFrame != null && topFrame != bottomFrame && topFrame != step.prevEdgeFrame
+                        && !topFrame.isRecycled()) {
+                    topFrame.recycle();
+                }
+                topFrame = step.prevEdgeFrame;
+                topFeature = step.prevEdgeFeature;
+            }
+            step.prevEdgeFrame = null;
+            lastDirection = step.prevDirection;
+            stitchedCount = step.prevStitchedCount;
+            if (totalHeight <= frameHeight) {
+                totalHeight = frameHeight;
+                lastDirection = DIR_NONE;
+            }
+
+            updateUndoButtonState(!undoStack.isEmpty());
+            updateStatus("↩️ 已撤回上一步 · " + stitchedCount + "段 (" + frameWidth + "×" + totalHeight + ")", "#93C5FD");
+        }
+    }
+
     private void processNewFrame(Bitmap nextFrame, boolean manual) {
         try {
             if (!active || finishing) {
@@ -473,7 +640,10 @@ public class LongScreenshotManager {
                 float madTop = (topFeature == bottomFeature)
                         ? madBottom
                         : computeFrameMad(topFeature.lumaGrid, nextFeature.lumaGrid, frameHeight);
-                if (madBottom < 1.5f || madTop < 1.5f) {
+                boolean unchanged = (lastDirection == DIR_UP)
+                        ? (madTop < 1.5f)
+                        : (madBottom < 1.5f);
+                if (unchanged) {
                     nextFrame.recycle();
                     if (manual) {
                         updateStatus("📜 画面未变化 · " + stitchedCount + "段 (" + frameWidth + "×" + totalHeight + ")", "#CBD5E1");
@@ -481,9 +651,117 @@ public class LongScreenshotManager {
                     return;
                 }
 
-                // 同时检测向下延伸与向上延伸，支持上下双向滚动拼接
+                // 若向下滚超后直接一路滚回最顶部，自动裁剪掉多截出的底部内容
+                int extraHeight = totalHeight - frameHeight;
+                if (extraHeight > 0 && lastDirection == DIR_DOWN && madTop < 1.5f) {
+                    Bitmap removedTail = extractStripsFromBottom(extraHeight);
+                    trimStripsFromBottom(extraHeight);
+                    int prevDir = lastDirection;
+                    int prevCount = stitchedCount;
+                    Bitmap prevBottom = bottomFrame;
+                    FrameFeature prevBottomFeat = bottomFeature;
+
+                    totalHeight = frameHeight;
+                    stitchedCount = 1;
+                    lastDirection = DIR_NONE;
+                    bottomFrame = nextFrame;
+                    bottomFeature = nextFeature;
+
+                    pushUndoStep(new UndoStep(
+                            true, true, -extraHeight, 0,
+                            removedTail, prevBottom, prevBottomFeat, prevDir, prevCount));
+                    updateStatus("✂️ 已回到起点并裁剪 " + extraHeight + "px (" + frameWidth + "×" + totalHeight + ")", "#93C5FD");
+                    return;
+                }
+                if (extraHeight > 0 && lastDirection == DIR_UP && madBottom < 1.5f) {
+                    Bitmap removedHead = extractStripsFromTop(extraHeight);
+                    trimStripsFromTop(extraHeight);
+                    int prevDir = lastDirection;
+                    int prevCount = stitchedCount;
+                    Bitmap prevTop = topFrame;
+                    FrameFeature prevTopFeat = topFeature;
+
+                    totalHeight = frameHeight;
+                    stitchedCount = 1;
+                    lastDirection = DIR_NONE;
+                    topFrame = nextFrame;
+                    topFeature = nextFeature;
+
+                    pushUndoStep(new UndoStep(
+                            true, false, -extraHeight, 0,
+                            removedHead, prevTop, prevTopFeat, prevDir, prevCount));
+                    updateStatus("✂️ 已回到起点并裁剪 " + extraHeight + "px (" + frameWidth + "×" + totalHeight + ")", "#93C5FD");
+                    return;
+                }
+
+                // 1. 检测正常延伸（向下 / 向上）
                 StitchMatch downMatch = findVerticalScrollOffset(bottomFeature, nextFeature);
                 StitchMatch upMatch = findVerticalScrollOffset(nextFeature, topFeature);
+
+                // 2. 若已拼接超过单屏，检测是否「滚超后往回滚」，自动收缩裁掉多截的部分
+                StitchMatch rollbackBottom = (extraHeight > 0 && lastDirection != DIR_UP && downMatch == null)
+                        ? findVerticalScrollOffset(nextFeature, bottomFeature)
+                        : null;
+                StitchMatch rollbackTop = (extraHeight > 0 && lastDirection == DIR_UP && upMatch == null)
+                        ? findVerticalScrollOffset(topFeature, nextFeature)
+                        : null;
+
+                // 优先处理向下滚超后往回滚（最常见痛点）
+                if (rollbackBottom != null && rollbackBottom.dy <= extraHeight) {
+                    int backDy = rollbackBottom.dy;
+                    Bitmap removedTail = extractStripsFromBottom(backDy);
+                    trimStripsFromBottom(backDy);
+                    int prevDir = lastDirection;
+                    int prevCount = stitchedCount;
+                    Bitmap prevBottom = bottomFrame;
+                    FrameFeature prevBottomFeat = bottomFeature;
+
+                    totalHeight -= backDy;
+                    if (totalHeight <= frameHeight) {
+                        totalHeight = frameHeight;
+                        stitchedCount = 1;
+                        lastDirection = DIR_NONE;
+                    } else {
+                        stitchedCount = Math.max(1, stitchedCount - 1);
+                    }
+                    bottomFrame = nextFrame;
+                    bottomFeature = nextFeature;
+
+                    pushUndoStep(new UndoStep(
+                            true, true, -backDy, 0,
+                            removedTail, prevBottom, prevBottomFeat, prevDir, prevCount));
+                    updateStatus("✂️ 检测到回滚，已自动裁剪 " + backDy + "px (" + frameWidth + "×" + totalHeight + ")", "#93C5FD");
+                    return;
+                }
+
+                // 处理向上滚超后往回滚
+                if (rollbackTop != null && rollbackTop.dy <= extraHeight) {
+                    int backDy = rollbackTop.dy;
+                    Bitmap removedHead = extractStripsFromTop(backDy);
+                    trimStripsFromTop(backDy);
+                    int prevDir = lastDirection;
+                    int prevCount = stitchedCount;
+                    Bitmap prevTop = topFrame;
+                    FrameFeature prevTopFeat = topFeature;
+
+                    totalHeight -= backDy;
+                    if (totalHeight <= frameHeight) {
+                        totalHeight = frameHeight;
+                        stitchedCount = 1;
+                        lastDirection = DIR_NONE;
+                    } else {
+                        stitchedCount = Math.max(1, stitchedCount - 1);
+                    }
+                    topFrame = nextFrame;
+                    topFeature = nextFeature;
+
+                    pushUndoStep(new UndoStep(
+                            true, false, -backDy, 0,
+                            removedHead, prevTop, prevTopFeat, prevDir, prevCount));
+                    updateStatus("✂️ 检测到回滚，已自动裁剪 " + backDy + "px (" + frameWidth + "×" + totalHeight + ")", "#93C5FD");
+                    return;
+                }
+
                 if (downMatch == null && upMatch == null) {
                     nextFrame.recycle();
                     updateStatus("⚠️ 未对齐重叠区（请稍慢上下滚动，或略回滚一点）", "#FBBF24");
@@ -502,6 +780,9 @@ public class LongScreenshotManager {
                     return;
                 }
 
+                int prevDir = lastDirection;
+                int prevCount = stitchedCount;
+
                 if (goDown) {
                     int matchStartPrev = chosen.matchStartNext + dy;
                     int matchEndPrev = chosen.matchEndNext + dy;
@@ -511,6 +792,7 @@ public class LongScreenshotManager {
 
                     // 强制剔除底部未随页面滚动的固定白带/底栏，并在已验证重叠区内找最干净的空白行作为接缝
                     int seamTrim = 0;
+                    Bitmap savedTail = null;
                     if (!strips.isEmpty() && dy == chosen.dy) {
                         int minTrim = Math.max(4, frameHeight - 1 - matchEndPrev);
                         int maxTrim = Math.min(totalHeight - 16, Math.min(minTrim + 120, frameHeight - matchStartPrev - 6));
@@ -519,6 +801,7 @@ public class LongScreenshotManager {
                                     bottomFeature.rowVariance, frameHeight, minTrim, maxTrim, true);
                         }
                         if (seamTrim > 0 && seamTrim < totalHeight - 8 && (frameHeight - dy - seamTrim) >= 0) {
+                            savedTail = extractStripsFromBottom(seamTrim);
                             trimStripsFromBottom(seamTrim);
                         } else {
                             seamTrim = 0;
@@ -531,18 +814,23 @@ public class LongScreenshotManager {
                     strips.add(newStrip);
                     totalHeight += dy;
                     stitchedCount++;
+                    lastDirection = DIR_DOWN;
 
-                    if (bottomFrame != topFrame && !bottomFrame.isRecycled()) {
-                        bottomFrame.recycle();
-                    }
+                    Bitmap prevBottom = bottomFrame;
+                    FrameFeature prevBottomFeat = bottomFeature;
                     bottomFrame = nextFrame;
                     bottomFeature = nextFeature;
+
+                    pushUndoStep(new UndoStep(
+                            false, true, dy, stripH,
+                            savedTail, prevBottom, prevBottomFeat, prevDir, prevCount));
                 } else {
                     int matchStartTop = chosen.matchStartNext;
                     int matchEndTop = chosen.matchEndNext;
 
                     // 向上拼接：强制剔除顶部未随页面滚动的固定顶栏，并在已验证重叠区内找空白行作为接缝
                     int seamTrim = 0;
+                    Bitmap savedHead = null;
                     if (!strips.isEmpty() && dy == chosen.dy) {
                         int minTrim = Math.max(4, matchStartTop);
                         int maxTrim = Math.min(totalHeight - 16, Math.min(minTrim + 120, matchEndTop - 6));
@@ -551,6 +839,7 @@ public class LongScreenshotManager {
                                     topFeature.rowVariance, frameHeight, minTrim, maxTrim, false);
                         }
                         if (seamTrim > 0 && seamTrim < totalHeight - 8 && (dy + seamTrim) <= frameHeight) {
+                            savedHead = extractStripsFromTop(seamTrim);
                             trimStripsFromTop(seamTrim);
                         } else {
                             seamTrim = 0;
@@ -562,25 +851,69 @@ public class LongScreenshotManager {
                     strips.add(0, newTopStrip);
                     totalHeight += dy;
                     stitchedCount++;
+                    lastDirection = DIR_UP;
 
-                    if (topFrame != bottomFrame && !topFrame.isRecycled()) {
-                        topFrame.recycle();
-                    }
+                    Bitmap prevTop = topFrame;
+                    FrameFeature prevTopFeat = topFeature;
                     topFrame = nextFrame;
                     topFeature = nextFeature;
+
+                    pushUndoStep(new UndoStep(
+                            false, false, dy, stripH,
+                            savedHead, prevTop, prevTopFeat, prevDir, prevCount));
                 }
 
                 final int count = stitchedCount;
                 final int hNow = totalHeight;
                 final int wNow = frameWidth;
                 String dirTag = goDown ? "↓" : "↑";
-                updateStatus("✅ 已拼接" + dirTag + " " + count + "段 (" + wNow + "×" + hNow + ") · 可继续上下滚动", "#86EFAC");
+                updateStatus("✅ 已拼接" + dirTag + " " + count + "段 (" + wNow + "×" + hNow + ") · 滚超可往回滚", "#86EFAC");
             }
         } catch (Throwable t) {
             if (!nextFrame.isRecycled()) nextFrame.recycle();
         } finally {
             captureInFlight = false;
         }
+    }
+
+    private Bitmap extractStripsFromBottom(int pixels) {
+        if (pixels <= 0 || strips.isEmpty() || frameWidth <= 0) return null;
+        int actual = Math.min(pixels, totalHeight);
+        if (actual <= 0) return null;
+        Bitmap out = Bitmap.createBitmap(frameWidth, actual, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(out);
+        int remain = actual;
+        for (int i = strips.size() - 1; i >= 0 && remain > 0; i--) {
+            Bitmap strip = strips.get(i);
+            if (strip == null || strip.isRecycled()) continue;
+            int sh = strip.getHeight();
+            int take = Math.min(remain, sh);
+            int srcTop = sh - take;
+            int dstTop = remain - take;
+            canvas.drawBitmap(strip, new Rect(0, srcTop, frameWidth, sh),
+                    new Rect(0, dstTop, frameWidth, dstTop + take), null);
+            remain -= take;
+        }
+        return out;
+    }
+
+    private Bitmap extractStripsFromTop(int pixels) {
+        if (pixels <= 0 || strips.isEmpty() || frameWidth <= 0) return null;
+        int actual = Math.min(pixels, totalHeight);
+        if (actual <= 0) return null;
+        Bitmap out = Bitmap.createBitmap(frameWidth, actual, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(out);
+        int copied = 0;
+        for (int i = 0; i < strips.size() && copied < actual; i++) {
+            Bitmap strip = strips.get(i);
+            if (strip == null || strip.isRecycled()) continue;
+            int sh = strip.getHeight();
+            int take = Math.min(actual - copied, sh);
+            canvas.drawBitmap(strip, new Rect(0, 0, frameWidth, take),
+                    new Rect(0, copied, frameWidth, copied + take), null);
+            copied += take;
+        }
+        return out;
     }
 
     private void trimStripsFromBottom(int pixelsToTrim) {
@@ -629,7 +962,7 @@ public class LongScreenshotManager {
         });
     }
 
-    private void finishAndExport(boolean directOcr) {
+    private void finishAndExport(int exportMode) {
         if (!active || finishing) return;
         finishing = true;
         active = false;
@@ -640,11 +973,14 @@ public class LongScreenshotManager {
         detachOverlays();
         if (hidDock) PhraseDockManager.setTemporarilyHidden(false);
 
-        Toast.makeText(appCtx, "⏳ 正在合成长截图...", Toast.LENGTH_SHORT).show();
+        Toast.makeText(appCtx,
+                exportMode == EXPORT_SAVE_COPY ? "⏳ 正在保存并复制长截图..." : "⏳ 正在合成长截图...",
+                Toast.LENGTH_SHORT).show();
 
         stitchExecutor.execute(() -> {
             Bitmap finalBmp = null;
             File outFile = null;
+            Uri savedUri = null;
             Exception error = null;
             try {
                 synchronized (stitchLock) {
@@ -669,9 +1005,16 @@ public class LongScreenshotManager {
                     }
                 }
 
-                outFile = new File(appCtx.getCacheDir(), "area_crop_" + System.currentTimeMillis() + ".png");
-                try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                    finalBmp.compress(Bitmap.CompressFormat.PNG, 100, fos);
+                if (exportMode == EXPORT_SAVE_COPY) {
+                    savedUri = RedactActivity.saveBitmapToGallery(appCtx, finalBmp);
+                    if (savedUri == null) {
+                        throw new Exception("保存图片到相册失败");
+                    }
+                } else {
+                    outFile = new File(appCtx.getCacheDir(), "area_crop_" + System.currentTimeMillis() + ".png");
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        finalBmp.compress(Bitmap.CompressFormat.PNG, 100, fos);
+                    }
                 }
             } catch (Exception e) {
                 error = e;
@@ -684,14 +1027,28 @@ public class LongScreenshotManager {
             }
 
             final File resultFile = outFile;
+            final Uri resultUri = savedUri;
             final Exception finalErr = error;
             mainHandler.post(() -> {
-                if (finalErr != null || resultFile == null) {
-                    Toast.makeText(appCtx, "❌ 长截图合成失败: " + (finalErr != null ? finalErr.getMessage() : "未知错误"), Toast.LENGTH_LONG).show();
+                if (finalErr != null) {
+                    Toast.makeText(appCtx, "❌ 长截图导出失败: " + finalErr.getMessage(), Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (exportMode == EXPORT_SAVE_COPY) {
+                    if (resultUri == null) {
+                        Toast.makeText(appCtx, "❌ 保存图片失败", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    RedactActivity.copyImageUriToClipboard(appCtx, resultUri);
+                    Toast.makeText(appCtx, "✅ 已保存到相册并复制图片到剪贴板", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (resultFile == null) {
+                    Toast.makeText(appCtx, "❌ 长截图合成失败: 未知错误", Toast.LENGTH_LONG).show();
                     return;
                 }
                 Intent intent;
-                if (directOcr) {
+                if (exportMode == EXPORT_OCR) {
                     intent = new Intent(appCtx, MainActivity.class);
                     intent.putExtra(MainActivity.EXTRA_LOCAL_IMAGE_PATH, resultFile.getAbsolutePath());
                     intent.putExtra(MainActivity.EXTRA_DIRECT_OCR, true);
@@ -746,6 +1103,7 @@ public class LongScreenshotManager {
                 } catch (Exception ignored) {
                 }
                 controlBar = null;
+                btnUndo = null;
             }
         }
     }
@@ -756,6 +1114,16 @@ public class LongScreenshotManager {
                 if (b != null && !b.isRecycled()) b.recycle();
             }
             strips.clear();
+            while (!undoStack.isEmpty()) {
+                UndoStep step = undoStack.pop();
+                if (step.restoredEdge != null && !step.restoredEdge.isRecycled()) {
+                    step.restoredEdge.recycle();
+                }
+                if (step.prevEdgeFrame != null && !step.prevEdgeFrame.isRecycled()
+                        && step.prevEdgeFrame != topFrame && step.prevEdgeFrame != bottomFrame) {
+                    step.prevEdgeFrame.recycle();
+                }
+            }
             if (topFrame != null && !topFrame.isRecycled()) {
                 topFrame.recycle();
             }
