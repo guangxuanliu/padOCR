@@ -17,8 +17,9 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-/** 应用首页：权限向导 + 倒数日概览 + 各功能入口。取代原先塞满所有配置的主对话框。 */
+/** 应用首页：备考仪表盘（倒数日 + 今日专注）+ 权限向导 + 快捷开关 + 各功能入口。 */
 public class HomeActivity extends Activity {
+    private LinearLayout dashboardContainer;
     private LinearLayout permContainer;
     private SharedPreferences sp;
     private CheckBox cbAltA;
@@ -46,8 +47,22 @@ public class HomeActivity extends Activity {
         body.setPadding(pad, UiKit.dp(this, 28), pad, pad);
         sv.addView(body);
 
-        // 标题
-        body.addView(UiKit.text(this, "刷题搭子", 26, UiKit.TEXT_MAIN, true));
+        // 标题 + 快捷截屏入口
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.addView(UiKit.text(this, "刷题搭子", 26, UiKit.TEXT_MAIN, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button btnQuickShot = UiKit.smallButton(this, "📸 截屏", "#DBEAFE", "#1D4ED8");
+        btnQuickShot.setOnClickListener(v -> ShortcutAccessibilityService.triggerAreaScreenshotFromUi(this));
+        titleRow.addView(btnQuickShot, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34)));
+        body.addView(titleRow, UiKit.matchWrap(this, 0));
+
+        // 备考仪表盘（主考试倒数日 + 今日专注概览）
+        dashboardContainer = new LinearLayout(this);
+        dashboardContainer.setOrientation(LinearLayout.VERTICAL);
+        body.addView(dashboardContainer, UiKit.matchWrap(this, 12));
 
         // 权限向导
         permContainer = new LinearLayout(this);
@@ -89,6 +104,7 @@ public class HomeActivity extends Activity {
             refreshToggleStates();
             Toast.makeText(this, "✅ 已从本地持久化文件自动恢复数据", Toast.LENGTH_LONG).show();
         }
+        renderDashboard();
         renderPermissions();
         PhraseDockManager.syncWithPreference(getApplicationContext());
     }
@@ -116,6 +132,106 @@ public class HomeActivity extends Activity {
         if (cbAltA != null) cbAltA.setChecked(sp.getBoolean(MainActivity.KEY_ENABLE_ALT_A, true));
         if (cbPhraseDock != null) cbPhraseDock.setChecked(sp.getBoolean(MainActivity.KEY_ENABLE_PHRASE_DOCK, true));
         syncingUi = false;
+    }
+
+    // ---------------- 备考仪表盘 ----------------
+
+    private void renderDashboard() {
+        if (dashboardContainer == null) return;
+        dashboardContainer.removeAllViews();
+
+        LinearLayout card = UiKit.card(this);
+
+        // 1. 主考试倒数日区
+        CountdownStore.Event nextExam = CountdownStore.nextUpcoming(this);
+        LinearLayout examRow = new LinearLayout(this);
+        examRow.setOrientation(LinearLayout.HORIZONTAL);
+        examRow.setGravity(Gravity.CENTER_VERTICAL);
+        examRow.setOnClickListener(v -> startActivity(new Intent(this, CountdownActivity.class)));
+
+        if (nextExam != null) {
+            int days = nextExam.daysLeft();
+            String accent = days <= 7 ? "#DC2626" : (days <= 30 ? "#EA580C" : UiKit.BLUE);
+
+            LinearLayout left = new LinearLayout(this);
+            left.setOrientation(LinearLayout.VERTICAL);
+            left.addView(UiKit.text(this, "🎯 " + nextExam.name, 16, UiKit.TEXT_MAIN, true));
+            left.addView(UiKit.text(this, nextExam.dateWithWeekday() + " · 点击管理倒数日",
+                    12, UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 2));
+            examRow.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            LinearLayout right = new LinearLayout(this);
+            right.setOrientation(LinearLayout.HORIZONTAL);
+            right.setGravity(Gravity.BOTTOM);
+            right.addView(UiKit.text(this, days == 0 ? "今天" : String.valueOf(days), 28, accent, true));
+            if (days > 0) {
+                TextView unit = UiKit.text(this, " 天", 13, accent, true);
+                unit.setPadding(0, 0, 0, UiKit.dp(this, 3));
+                right.addView(unit);
+            }
+            examRow.addView(right);
+        } else {
+            examRow.addView(UiKit.text(this, "🎯 添加目标考试倒数日，让备考更有节奏", 14, UiKit.TEXT_MAIN, true),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            examRow.addView(UiKit.text(this, "去添加 ›", 13, UiKit.BLUE, true));
+        }
+        card.addView(examRow);
+
+        // 分隔线
+        View sep = new View(this);
+        sep.setBackgroundColor(Color.parseColor("#F1F5F9"));
+        LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 2);
+        sepLp.topMargin = UiKit.dp(this, 10);
+        sepLp.bottomMargin = UiKit.dp(this, 10);
+        card.addView(sep, sepLp);
+
+        // 2. 今日专注概览 + 模考免打扰快捷切换
+        long todayMs = HealthReminder.getTodayFocusMs(this);
+        int todayRounds = HealthReminder.getTodayRounds(this);
+        boolean hrOn = HealthReminder.isEnabled(this);
+        boolean dndOn = HealthReminder.isDndActive();
+
+        LinearLayout focusRow = new LinearLayout(this);
+        focusRow.setOrientation(LinearLayout.HORIZONTAL);
+        focusRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout focusInfo = new LinearLayout(this);
+        focusInfo.setOrientation(LinearLayout.VERTICAL);
+        focusInfo.setOnClickListener(v -> startActivity(new Intent(this, HealthSettingsActivity.class)));
+
+        String focusTitle = "⏱ 今日专注 " + HealthReminder.formatDurationShort(todayMs);
+        if (todayRounds > 0) focusTitle += " · " + todayRounds + " 轮";
+        focusInfo.addView(UiKit.text(this, focusTitle, 13.5f, UiKit.TEXT_MAIN, true));
+
+        String subText;
+        if (!hrOn) {
+            subText = "久坐护脊提醒未开启 · 点击前往设置";
+        } else if (dndOn) {
+            long leftMin = Math.max(1L, (HealthReminder.getDndRemainingMs() + 59999L) / 60000L);
+            subText = "🔕 模考免打扰中（剩余 " + leftMin + " 分钟）";
+        } else {
+            subText = "🧘 久坐护脊计时运行中 · 点击调整参数";
+        }
+        focusInfo.addView(UiKit.text(this, subText, 12, dndOn ? "#EA580C" : UiKit.TEXT_SUB, false),
+                UiKit.matchWrap(this, 2));
+        focusRow.addView(focusInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (hrOn) {
+            Button btnDnd = UiKit.smallButton(
+                    this,
+                    dndOn ? "🔔 恢复" : "🔕 模考2h",
+                    dndOn ? "#DCFCE7" : "#F1F5F9",
+                    dndOn ? "#15803D" : "#334155");
+            btnDnd.setOnClickListener(v -> {
+                HealthReminder.toggleDnd(this, 120);
+                renderDashboard();
+            });
+            focusRow.addView(btnDnd, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 32)));
+        }
+
+        card.addView(focusRow);
+        dashboardContainer.addView(card);
     }
 
     // ---------------- 权限向导 ----------------

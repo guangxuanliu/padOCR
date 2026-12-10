@@ -57,6 +57,7 @@ public class PhraseDockManager {
     private static LinearLayout healthRow;
     private static TextView healthStatusTv;
     private static HealthProgressBar healthProgressBar;
+    private static Button quickDndBtn;
     private static android.animation.ObjectAnimator breathAnim;
     private static String lastBadge = null;
     private static int lastLevel = 0;
@@ -198,6 +199,7 @@ public class PhraseDockManager {
             healthRow = null;
             healthStatusTv = null;
             healthProgressBar = null;
+            quickDndBtn = null;
             isExpanded = false;
             isDraggingExpanded = false;
         }
@@ -309,6 +311,18 @@ public class PhraseDockManager {
                 }
             }
         }
+        refreshQuickDndBtn(ctx);
+    }
+
+    private static void refreshQuickDndBtn(Context ctx) {
+        if (quickDndBtn == null || ctx == null) return;
+        boolean dnd = HealthReminder.isDndActive();
+        quickDndBtn.setText(dnd ? "🔔 恢复提醒" : "🔕 模考2h");
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor(dnd ? "#DCFCE7" : "#F1F5F9"));
+        bg.setCornerRadius(MainActivity.dp(ctx, 8));
+        quickDndBtn.setBackground(bg);
+        quickDndBtn.setTextColor(Color.parseColor(dnd ? "#15803D" : "#334155"));
     }
 
     public static boolean setTemporarilyHidden(final boolean hidden) {
@@ -525,6 +539,38 @@ public class PhraseDockManager {
         header.addView(btnCollapse);
 
         card.addView(header, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 快捷工具条：一键区域截屏（平板纯触屏可用）+ 模考免打扰开关
+        LinearLayout quickBar = new LinearLayout(ctx);
+        quickBar.setOrientation(LinearLayout.HORIZONTAL);
+        quickBar.setGravity(Gravity.CENTER_VERTICAL);
+        quickBar.setPadding(MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 6), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 2));
+
+        Button btnQuickShot = MainActivity.createActionButton(ctx, "📸 区域截屏", "#DBEAFE", "#1D4ED8");
+        btnQuickShot.setTextSize(11.5f);
+        btnQuickShot.setMinWidth(0);
+        btnQuickShot.setMinimumWidth(0);
+        btnQuickShot.setOnClickListener(v -> {
+            collapse(ctx);
+            ShortcutAccessibilityService.triggerAreaScreenshotFromUi(ctx);
+        });
+        LinearLayout.LayoutParams shotLp = new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 30), 1f);
+        shotLp.rightMargin = MainActivity.dp(ctx, 6);
+        quickBar.addView(btnQuickShot, shotLp);
+
+        quickDndBtn = MainActivity.createActionButton(ctx, "🔕 模考2h", "#F1F5F9", "#334155");
+        quickDndBtn.setTextSize(11.5f);
+        quickDndBtn.setMinWidth(0);
+        quickDndBtn.setMinimumWidth(0);
+        quickDndBtn.setOnClickListener(v -> {
+            collapse(ctx);
+            HealthReminder.toggleDnd(ctx, 120);
+        });
+        quickBar.addView(quickDndBtn, new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 30), 1f));
+        refreshQuickDndBtn(ctx);
+
+        card.addView(quickBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         MaxHeightScrollView scroll = new MaxHeightScrollView(ctx, MainActivity.dp(ctx, 280));

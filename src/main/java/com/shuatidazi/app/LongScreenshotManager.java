@@ -40,6 +40,7 @@ public class LongScreenshotManager {
     public static final int EXPORT_OCR = 0;
     public static final int EXPORT_EDIT = 1;
     public static final int EXPORT_SAVE_COPY = 2;
+    public static final int EXPORT_PIN = 3;
 
     private static final int DIR_NONE = 0;
     private static final int DIR_DOWN = 1;
@@ -317,7 +318,12 @@ public class LongScreenshotManager {
         CaptureActionButton btnEdit = new CaptureActionButton(
                 appCtx, CaptureActionButton.ICON_EDIT, Color.parseColor("#E2E8F0"), "图片处理 (R)");
         btnEdit.setOnClickListener(v -> finishAndExport(EXPORT_EDIT));
-        addIconBtn(btnRow, btnEdit, 4);
+        addIconBtn(btnRow, btnEdit, 2);
+
+        CaptureActionButton btnPin = new CaptureActionButton(
+                appCtx, CaptureActionButton.ICON_PIN, Color.parseColor("#38BDF8"), "贴图置顶 (P)");
+        btnPin.setOnClickListener(v -> finishAndExport(EXPORT_PIN));
+        addIconBtn(btnRow, btnPin, 4);
 
         addToolbarDivider(btnRow);
 
@@ -974,11 +980,14 @@ public class LongScreenshotManager {
         if (hidDock) PhraseDockManager.setTemporarilyHidden(false);
 
         Toast.makeText(appCtx,
-                exportMode == EXPORT_SAVE_COPY ? "⏳ 正在保存并复制长截图..." : "⏳ 正在合成长截图...",
+                exportMode == EXPORT_SAVE_COPY ? "⏳ 正在保存并复制长截图..."
+                        : exportMode == EXPORT_PIN ? "⏳ 正在生成置顶贴图..."
+                        : "⏳ 正在合成长截图...",
                 Toast.LENGTH_SHORT).show();
 
         stitchExecutor.execute(() -> {
             Bitmap finalBmp = null;
+            Bitmap pinBmp = null;
             File outFile = null;
             Uri savedUri = null;
             Exception error = null;
@@ -1005,7 +1014,10 @@ public class LongScreenshotManager {
                     }
                 }
 
-                if (exportMode == EXPORT_SAVE_COPY) {
+                if (exportMode == EXPORT_PIN) {
+                    pinBmp = finalBmp;
+                    finalBmp = null; // 移交所有权给 PinOverlayManager
+                } else if (exportMode == EXPORT_SAVE_COPY) {
                     savedUri = RedactActivity.saveBitmapToGallery(appCtx, finalBmp);
                     if (savedUri == null) {
                         throw new Exception("保存图片到相册失败");
@@ -1018,6 +1030,10 @@ public class LongScreenshotManager {
                 }
             } catch (Exception e) {
                 error = e;
+                if (pinBmp != null && !pinBmp.isRecycled()) {
+                    pinBmp.recycle();
+                    pinBmp = null;
+                }
             } finally {
                 if (finalBmp != null && !finalBmp.isRecycled()) {
                     finalBmp.recycle();
@@ -1028,10 +1044,18 @@ public class LongScreenshotManager {
 
             final File resultFile = outFile;
             final Uri resultUri = savedUri;
+            final Bitmap resultPinBmp = pinBmp;
             final Exception finalErr = error;
             mainHandler.post(() -> {
                 if (finalErr != null) {
+                    if (resultPinBmp != null && !resultPinBmp.isRecycled()) resultPinBmp.recycle();
                     Toast.makeText(appCtx, "❌ 长截图导出失败: " + finalErr.getMessage(), Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (exportMode == EXPORT_PIN) {
+                    if (resultPinBmp != null && !resultPinBmp.isRecycled()) {
+                        PinOverlayManager.pinBitmap(appCtx, resultPinBmp);
+                    }
                     return;
                 }
                 if (exportMode == EXPORT_SAVE_COPY) {

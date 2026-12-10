@@ -19,6 +19,7 @@ public class CaptureActionButton extends View {
     public static final int ICON_CONFIRM = 4;
     public static final int ICON_CAPTURE = 5;
     public static final int ICON_UNDO = 6;
+    public static final int ICON_PIN = 7;
 
     private final int iconType;
     private final int baseColor;
@@ -202,6 +203,20 @@ public class CaptureActionButton extends View {
                 arcPath.arcTo(arcOval, -90f, 180f, false);
                 arcPath.lineTo(cx - s * 0.20f, cy + s * 0.74f);
                 canvas.drawPath(arcPath, iconPaint);
+                break;
+            }
+            case ICON_PIN: {
+                iconPaint.setStrokeWidth(strokeNormal);
+                // 简洁图钉图标（顶部横帽 + 梯形针身 + 底部针尖）
+                canvas.drawLine(cx - s * 0.56f, cy - s * 0.82f, cx + s * 0.56f, cy - s * 0.82f, iconPaint);
+                iconPath.moveTo(cx - s * 0.38f, cy - s * 0.82f);
+                iconPath.lineTo(cx - s * 0.38f, cy - s * 0.20f);
+                iconPath.lineTo(cx - s * 0.72f, cy + s * 0.16f);
+                iconPath.lineTo(cx + s * 0.72f, cy + s * 0.16f);
+                iconPath.lineTo(cx + s * 0.38f, cy - s * 0.20f);
+                iconPath.lineTo(cx + s * 0.38f, cy - s * 0.82f);
+                canvas.drawPath(iconPath, iconPaint);
+                canvas.drawLine(cx, cy + s * 0.16f, cx, cy + s * 0.92f, iconPaint);
                 break;
             }
             case ICON_CANCEL: {

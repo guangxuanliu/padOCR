@@ -86,7 +86,7 @@ public class CropActivity extends Activity {
                 actionBar.setVisibility(View.GONE);
             }
             tvTopTip.setText(hasValidSelection
-                    ? "选区就绪：拖动微调 · ✓ 保存复制 · Enter 提取 · R 处理 · L/滚轮 长截图 · Esc 取消"
+                    ? "选区就绪：拖动微调 · ✓ 保存复制 · P 贴图 · Enter 提取 · R 处理 · L/滚轮 长截图 · Esc 取消"
                     : "🖱️ 鼠标或手指拖拽框选题目区域 · 按 Esc 退出");
         });
         rootLayout.addView(cropView, new FrameLayout.LayoutParams(
@@ -135,7 +135,12 @@ public class CropActivity extends Activity {
         CaptureActionButton btnLongShot = createToolbarIcon(
                 CaptureActionButton.ICON_LONG_SHOT, Color.parseColor("#C084FC"), "长截图 (L)");
         btnLongShot.setOnClickListener(v -> startLongScreenshot());
-        addToolbarIcon(btnLongShot, 4);
+        addToolbarIcon(btnLongShot, 2);
+
+        CaptureActionButton btnPin = createToolbarIcon(
+                CaptureActionButton.ICON_PIN, Color.parseColor("#38BDF8"), "贴图置顶 (P)");
+        btnPin.setOnClickListener(v -> pinCurrentCrop());
+        addToolbarIcon(btnPin, 4);
 
         // 分隔线（工具区 | 取消/完成区）
         View divider = new View(this);
@@ -234,6 +239,12 @@ public class CropActivity extends Activity {
                 return true;
             }
         }
+        if (keyCode == KeyEvent.KEYCODE_P) {
+            if (cropView != null && cropView.hasValidSelection()) {
+                pinCurrentCrop();
+                return true;
+            }
+        }
         if (keyCode == KeyEvent.KEYCODE_C || keyCode == KeyEvent.KEYCODE_S) {
             if (cropView != null && cropView.hasValidSelection()) {
                 saveAndCopyCrop();
@@ -241,6 +252,17 @@ public class CropActivity extends Activity {
             }
         }
         return super.onKeyDown(keyCode, event);
+    }
+
+    private void pinCurrentCrop() {
+        Bitmap cropped = cropView != null ? cropView.cropSelectedBitmap() : null;
+        if (cropped == null) {
+            Toast.makeText(this, "请先框选题目区域", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        PinOverlayManager.pinBitmap(getApplicationContext(), cropped);
+        finishAndRemoveTask();
+        overridePendingTransition(0, 0);
     }
 
     private void saveAndCopyCrop() {

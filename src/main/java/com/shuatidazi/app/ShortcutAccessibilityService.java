@@ -44,6 +44,19 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         return instance;
     }
 
+    /** 供悬浮球或首页按钮调用的一键区域截屏入口（无需外接键盘 Alt+A）。 */
+    public static boolean triggerAreaScreenshotFromUi(Context ctx) {
+        ShortcutAccessibilityService svc = instance;
+        if (svc == null) {
+            if (ctx != null) {
+                Toast.makeText(ctx, "请先开启无障碍服务以使用区域截屏", Toast.LENGTH_LONG).show();
+            }
+            return false;
+        }
+        svc.mainHandler.postDelayed(svc::triggerAreaScreenshot, 120L);
+        return true;
+    }
+
     public static void captureScreenForLongShot(final LongShotCallback callback) {
         ShortcutAccessibilityService svc = instance;
         if (svc == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
@@ -226,6 +239,13 @@ public class ShortcutAccessibilityService extends AccessibilityService {
                     && !event.isAltPressed() && !event.isCtrlPressed() && !event.isShiftPressed()) {
                 if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                     LongScreenshotManager.finishFromShortcut(LongScreenshotManager.EXPORT_EDIT);
+                }
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_P
+                    && !event.isAltPressed() && !event.isCtrlPressed() && !event.isShiftPressed()) {
+                if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    LongScreenshotManager.finishFromShortcut(LongScreenshotManager.EXPORT_PIN);
                 }
                 return true;
             }

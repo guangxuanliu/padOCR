@@ -28,6 +28,9 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.Calendar;
+import java.util.Locale;
+
 /**
  * 久坐 / 健康护脊提醒。
  *
@@ -62,11 +65,19 @@ public final class HealthReminder {
     private static final String S_POSTURE = "hr_s_posture";
     private static final String S_REST_END = "hr_s_rest_end";
     private static final String S_TICK = "hr_s_tick";
+    private static final String S_DND_END = "hr_s_dnd_end";
+    private static final String S_STAT_ACC = "hr_s_stat_acc";
+
+    // ---- 今日专注统计 key ----
+    private static final String STAT_DAY = "hr_stat_day";
+    private static final String STAT_MS = "hr_stat_ms";
+    private static final String STAT_ROUNDS = "hr_stat_rounds";
 
     private static final int ST_LEARNING = 0;
     private static final int ST_AWAY = 1;
     private static final int ST_PROMPT = 2;
     private static final int ST_RESTING = 3;
+    private static final int ST_DND = 4;
 
     public static final String DEFAULT_STRETCH =
             "1. 离开座位走动、远眺放松眼睛\n2. 拇指顶风池转眼\n3. 麦肯基收下巴\n4. 坐姿神经滑动术\n5. 站姿叉腰微后仰";
@@ -150,6 +161,8 @@ public final class HealthReminder {
     private static int snoozeUsed = 0;
     private static int posture = 0;       // 0 坐姿 1 站姿
     private static long restEnd = 0;
+    private static long dndEnd = 0;
+    private static long statAccountedAccMs = 0;
 
     private static WindowManager overlayWm;
     private static View overlayView;
@@ -210,6 +223,7 @@ public final class HealthReminder {
         if (!cfg.enabled) {
             state = ST_LEARNING; accMs = 0; segStart = 0; lastActive = 0;
             awayStart = 0; extraMs = 0; snoozeUsed = 0; restEnd = 0;
+            dndEnd = 0; statAccountedAccMs = 0;
             persist();
             removeOverlay();
             PhraseDockManager.updateHealth(null, 0, null, -1f);
@@ -245,9 +259,12 @@ public final class HealthReminder {
         snoozeUsed = sp.getInt(S_USED, 0);
         posture = sp.getInt(S_POSTURE, 0);
         restEnd = sp.getLong(S_REST_END, 0);
+        dndEnd = sp.getLong(S_DND_END, 0);
+        statAccountedAccMs = sp.getLong(S_STAT_ACC, 0);
     }
 
     private static void persist() {
+        flushAccToTodayStats(false);
         prefs().edit()
                 .putInt(S_STATE, state)
                 .putLong(S_ACC, accMs)
@@ -258,8 +275,69 @@ public final class HealthReminder {
                 .putInt(S_USED, snoozeUsed)
                 .putInt(S_POSTURE, posture)
                 .putLong(S_REST_END, restEnd)
+                .putLong(S_DND_END, dndEnd)
+                .putLong(S_STAT_ACC, statAccountedAccMs)
                 .putLong(S_TICK, now())
                 .apply();
+    }
+
+    private static String todayKey() {
+        Calendar c = Calendar.getInstance();
+        return String.format(Locale.US, "%04d-%02d-%02d",
+                c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH));
+    }
+
+    private static void flushAccToTodayStats(boolean addRound) {
+        if (app == null) return;
+        long delta = Math.max(0L, accMs - statAccountedAccMs);
+        if (delta <= 0L && !addRound) return;
+        SharedPreferences sp = prefs();
+        String today = todayKey();
+        String savedDay = sp.getString(STAT_DAY, "");
+        long dayMs = today.equals(savedDay) ? sp.getLong(STAT_MS, 0L) : 0L;
+        int dayRounds = today.equals(savedDay) ? sp.getInt(STAT_ROUNDS, 0) : 0;
+        dayMs = Math.min(24L * 3600000L, dayMs + delta);
+        if (addRound) dayRounds++;
+        statAccountedAccMs = accMs;
+        sp.edit()
+                .putString(STAT_DAY, today)
+                .putLong(STAT_MS, dayMs)
+                .putInt(STAT_ROUNDS, dayRounds)
+                .putLong(S_STAT_ACC, statAccountedAccMs)
+                .apply();
+    }
+
+    /** 今日累计专注毫秒数（含当前进行中时段）。 */
+    public static long getTodayFocusMs(Context ctx) {
+        if (ctx == null) return 0L;
+        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        String today = todayKey();
+        long base = today.equals(sp.getString(STAT_DAY, "")) ? sp.getLong(STAT_MS, 0L) : 0L;
+        if (started && cfg != null && cfg.enabled) {
+            long live = Math.max(0L, accMs - statAccountedAccMs);
+            if (state == ST_LEARNING && segStart > 0) {
+                live += Math.max(0L, now() - segStart);
+            }
+            return Math.min(24L * 3600000L, base + live);
+        }
+        return base;
+    }
+
+    /** 今日已完成专注轮次。 */
+    public static int getTodayRounds(Context ctx) {
+        if (ctx == null) return 0;
+        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        return todayKey().equals(sp.getString(STAT_DAY, "")) ? sp.getInt(STAT_ROUNDS, 0) : 0;
+    }
+
+    public static String formatDurationShort(long ms) {
+        long totalMin = Math.max(0L, ms / 60000L);
+        long hours = totalMin / 60L;
+        long mins = totalMin % 60L;
+        if (hours > 0) {
+            return hours + "小时" + mins + "分钟";
+        }
+        return mins + "分钟";
     }
 
     /** 服务/进程被杀后恢复：把"失联期间"当作离开。 */
@@ -288,6 +366,13 @@ public final class HealthReminder {
     public static void onInteraction() {
         if (!started || cfg == null || !cfg.enabled) return;
         long t = now();
+        if (state == ST_DND) {
+            if (isScreenOn()) {
+                if (t >= dndEnd) finishDnd(t);
+                else if (!tickScheduled) tick();
+            }
+            return;
+        }
         if (state == ST_RESTING) {
             if (isScreenOn()) {
                 if (t >= restEnd) completeRest(t);
@@ -341,6 +426,15 @@ public final class HealthReminder {
         if (!started || cfg == null || !cfg.enabled) return;
         if (!isScreenOn()) return;
         long t = now();
+        if (state == ST_DND) {
+            if (t >= dndEnd) {
+                finishDnd(t);
+            } else {
+                cancelTick();
+                tick();
+            }
+            return;
+        }
         if (state == ST_RESTING) {
             // 休息中亮屏即恢复倒计时刷新，不因锁屏状态延迟导致倒计时冻结
             if (t >= restEnd) {
@@ -413,21 +507,30 @@ public final class HealthReminder {
     /** 完成有效休息：清零 / 重置推迟 / 交替姿势 / 开始新一轮。 */
     private static void completeRest(long t) {
         boolean hadRound = accMs > 0;
+        flushAccToTodayStats(hadRound);
         if (cfg.postureAlt && hadRound) posture = 1 - posture;
         startNewRound(t);
         Toast.makeText(app, doneMessage(), Toast.LENGTH_LONG).show();
+    }
+
+    private static void finishDnd(long t) {
+        dndEnd = 0;
+        startNewRound(t);
+        Toast.makeText(app, "🔔 模考免打扰已结束，恢复久坐提醒", Toast.LENGTH_LONG).show();
     }
 
     private static void startNewRound(long t) {
         removeOverlay();
         state = ST_LEARNING;
         accMs = 0;
+        statAccountedAccMs = 0;
         extraMs = 0;
         snoozeUsed = 0;
         segStart = t;
         lastActive = t;
         awayStart = 0;
         restEnd = 0;
+        dndEnd = 0;
         persist();
         refreshDock();
     }
@@ -487,6 +590,12 @@ public final class HealthReminder {
                 updateRestCountdown(t);
                 next = 1000 - (t % 1000);
             }
+        } else if (state == ST_DND) {
+            if (t >= dndEnd) {
+                finishDnd(t);
+            } else {
+                next = Math.min(30000L, Math.max(1000L, dndEnd - t));
+            }
         }
         refreshDock();
         scheduleTick(next);
@@ -524,6 +633,61 @@ public final class HealthReminder {
         if (!started || cfg == null || !cfg.enabled) return;
         startNewRound(now());
         Toast.makeText(app, "已重置本轮计时", Toast.LENGTH_SHORT).show();
+        cancelTick();
+        tick();
+    }
+
+    public static boolean isEnabled(Context ctx) {
+        if (cfg != null) return cfg.enabled;
+        return ctx != null && loadConfig(ctx).enabled;
+    }
+
+    public static boolean isDndActive() {
+        return started && cfg != null && cfg.enabled && state == ST_DND && now() < dndEnd;
+    }
+
+    public static long getDndRemainingMs() {
+        return isDndActive() ? Math.max(0L, dndEnd - now()) : 0L;
+    }
+
+    /** 悬浮球/首页快捷切换「模考免打扰」（默认暂停 2 小时）。 */
+    public static void toggleDnd(Context ctx, int minutes) {
+        if (!started || cfg == null || !cfg.enabled) {
+            if (ctx != null) {
+                Toast.makeText(ctx, "请先在「久坐提醒」中开启提醒", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        if (isDndActive()) {
+            cancelDnd();
+        } else {
+            startDnd(minutes);
+        }
+    }
+
+    public static void startDnd(int minutes) {
+        if (!started || cfg == null || !cfg.enabled) return;
+        long t = now();
+        if (state == ST_LEARNING) {
+            accMs = elapsed(t);
+            flushAccToTodayStats(false);
+        }
+        removeOverlay();
+        state = ST_DND;
+        dndEnd = t + Math.max(1, minutes) * 60000L;
+        awayStart = 0;
+        restEnd = 0;
+        persist();
+        refreshDock();
+        Toast.makeText(app, "🔕 已开启模考免打扰（" + minutes + "分钟），期间不弹休息提醒", Toast.LENGTH_LONG).show();
+        cancelTick();
+        tick();
+    }
+
+    public static void cancelDnd() {
+        if (!started || cfg == null || !cfg.enabled) return;
+        startNewRound(now());
+        Toast.makeText(app, "🔔 已结束模考免打扰，恢复久坐提醒", Toast.LENGTH_SHORT).show();
         cancelTick();
         tick();
     }
@@ -589,6 +753,14 @@ public final class HealthReminder {
                 status = "休息中，剩余 " + fmt(left);
                 progress = clamp01((float) left / Math.max(1L, cfg.restMs()));
                 break;
+            case ST_DND: {
+                long leftMin = Math.max(1L, (dndEnd - t + 59999L) / 60000L);
+                badge = "🔕" + leftMin + "m";
+                level = 3;
+                status = "模考免打扰中 · 剩余 " + leftMin + " 分钟";
+                progress = -1f;
+                break;
+            }
             default:
                 long remain = tg - el;
                 if (remain <= 0) {
