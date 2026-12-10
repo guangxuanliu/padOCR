@@ -747,11 +747,11 @@ public class MainActivity extends Activity {
 
         float r = dp(ctx, 14);
 
-        // 1. 极简顶栏（拖动手柄 + 模型切换胶囊 + 关闭）
+        // 1. 极简顶栏（左侧拖动区 + 右侧模型切换胶囊 + 关闭）
         LinearLayout header = new LinearLayout(ctx);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(ctx, 12), dp(ctx, 8), dp(ctx, 8), dp(ctx, 8));
+        header.setPadding(dp(ctx, 12), dp(ctx, 8), dp(ctx, 6), dp(ctx, 8));
 
         GradientDrawable headerBg = new GradientDrawable();
         headerBg.setColor(Color.parseColor("#FAFBFC"));
@@ -762,23 +762,27 @@ public class MainActivity extends Activity {
         tvDrag.setText("⠿");
         tvDrag.setTextColor(Color.parseColor("#94A3B8"));
         tvDrag.setTextSize(15f);
-        tvDrag.setPadding(0, 0, dp(ctx, 8), 0);
+        tvDrag.setPadding(0, 0, dp(ctx, 6), 0);
         header.addView(tvDrag);
+
+        TextView tvHeaderLabel = UiKit.text(ctx, "识别结果", 13f, "#475569", true);
+        tvHeaderLabel.setSingleLine(true);
+        header.addView(tvHeaderLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final TextView tvModelChip = new TextView(ctx);
         tvModelChip.setText(currentShortRef[0] + " ▾");
-        tvModelChip.setTextColor(Color.parseColor("#1E293B"));
-        tvModelChip.setTextSize(12.5f);
+        tvModelChip.setTextColor(Color.parseColor("#1D4ED8"));
+        tvModelChip.setTextSize(12f);
         tvModelChip.setTypeface(null, Typeface.BOLD);
         tvModelChip.setSingleLine(true);
+        tvModelChip.setMaxWidth(dp(ctx, 155));
         tvModelChip.setEllipsize(TextUtils.TruncateAt.END);
         tvModelChip.setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 4));
         tvModelChip.setBackground(UiKit.rounded(ctx, "#EFF6FF", 12, "#BFDBFE"));
-        header.addView(tvModelChip, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        View headerSpacer = new View(ctx);
-        header.addView(headerSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        chipLp.rightMargin = dp(ctx, 2);
+        header.addView(tvModelChip, chipLp);
 
         Runnable closeWindow = () -> {
             dismissed[0] = true;
@@ -799,20 +803,13 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(UiKit.hairline(ctx, 0));
 
-        // 1.5 轻量单行横滑模型切换条（点击顶部模型胶囊展开/收起）
-        final HorizontalScrollView retryPanel = new HorizontalScrollView(ctx);
-        retryPanel.setHorizontalScrollBarEnabled(false);
-        retryPanel.setBackgroundColor(Color.parseColor("#F8FAFC"));
-        retryPanel.setVisibility(View.GONE);
-        LinearLayout chipRow = new LinearLayout(ctx);
-        chipRow.setOrientation(LinearLayout.HORIZONTAL);
-        chipRow.setGravity(Gravity.CENTER_VERTICAL);
-        chipRow.setPadding(dp(ctx, 10), dp(ctx, 7), dp(ctx, 10), dp(ctx, 7));
-        retryPanel.addView(chipRow);
-        card.addView(retryPanel, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // 2. 主体容器（底层：状态条 + 编辑区；顶层：右侧按厂家分组的模型下拉列表，支持鼠标滚轮）
+        FrameLayout bodyFrame = new FrameLayout(ctx);
 
-        // 1.6 极简状态条（仅重识中/失败时显示，成功后自动收起）
+        LinearLayout editorCol = new LinearLayout(ctx);
+        editorCol.setOrientation(LinearLayout.VERTICAL);
+
+        // 2.1 极简状态条（仅重识中/失败时显示，成功后自动收起）
         final LinearLayout retryStatusBar = new LinearLayout(ctx);
         retryStatusBar.setOrientation(LinearLayout.HORIZONTAL);
         retryStatusBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -849,10 +846,10 @@ public class MainActivity extends Activity {
         btnCloseStatus.setOnClickListener(v -> retryStatusBar.setVisibility(View.GONE));
         retryStatusBar.addView(btnCloseStatus);
 
-        card.addView(retryStatusBar, new LinearLayout.LayoutParams(
+        editorCol.addView(retryStatusBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 2. 纯净无边框文本编辑区
+        // 2.2 纯净无边框文本编辑区
         final EditText etResult = new EditText(ctx);
         etResult.setText(initialText);
         etResult.setTextColor(Color.parseColor("#0F172A"));
@@ -862,130 +859,246 @@ public class MainActivity extends Activity {
         etResult.setBackground(null);
         etResult.setVerticalScrollBarEnabled(true);
         etResult.setPadding(dp(ctx, 14), dp(ctx, 12), dp(ctx, 14), dp(ctx, 12));
-        card.addView(etResult, new LinearLayout.LayoutParams(
+        editorCol.addView(etResult, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // 构造模型切换胶囊（已配置渠道的模型排前面）
-        final List<TextView> allModelChips = new ArrayList<>();
+        bodyFrame.addView(editorCol, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // 2.3 右侧悬浮分组模型列表（点击外部自动关闭，原生支持鼠标滚轮纵向滚动）
+        final FrameLayout modelMenuOverlay = new FrameLayout(ctx);
+        modelMenuOverlay.setBackgroundColor(Color.parseColor("#140F172A"));
+        modelMenuOverlay.setVisibility(View.GONE);
+        modelMenuOverlay.setClickable(true);
+
+        final Runnable hideModelMenu = () -> {
+            modelMenuOverlay.setVisibility(View.GONE);
+            if (!isRetrying[0]) {
+                tvModelChip.setText(currentShortRef[0] + " ▾");
+            }
+        };
+        modelMenuOverlay.setOnClickListener(v -> hideModelMenu.run());
+
+        LinearLayout menuCard = new LinearLayout(ctx);
+        menuCard.setOrientation(LinearLayout.VERTICAL);
+        menuCard.setBackground(UiKit.rounded(ctx, "#FFFFFF", 12, "#CBD5E1"));
+        menuCard.setElevation(dp(ctx, 10));
+        menuCard.setClickable(true);
+
+        ScrollView menuScroll = new ScrollView(ctx);
+        menuScroll.setVerticalScrollBarEnabled(true);
+        LinearLayout menuList = new LinearLayout(ctx);
+        menuList.setOrientation(LinearLayout.VERTICAL);
+        menuList.setPadding(dp(ctx, 6), dp(ctx, 6), dp(ctx, 6), dp(ctx, 6));
+        menuScroll.addView(menuList);
+        menuCard.addView(menuScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        FrameLayout.LayoutParams menuLp = new FrameLayout.LayoutParams(
+                dp(ctx, 224), ViewGroup.LayoutParams.WRAP_CONTENT);
+        menuLp.gravity = Gravity.TOP | Gravity.END;
+        menuLp.topMargin = dp(ctx, 6);
+        menuLp.rightMargin = dp(ctx, 8);
+        menuLp.bottomMargin = dp(ctx, 8);
+        modelMenuOverlay.addView(menuCard, menuLp);
+
+        bodyFrame.addView(modelMenuOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        card.addView(bodyFrame, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // 按厂家分组构建纵向列表（已配置渠道在前，未配置渠道在后）
+        final List<LinearLayout> allModelRows = new ArrayList<>();
+        final List<TextView> allModelChecks = new ArrayList<>();
+        final List<TextView> allModelNames = new ArrayList<>();
         final List<OcrRouter.Route> allModelRoutes = new ArrayList<>();
         final List<Boolean> allModelHasKey = new ArrayList<>();
-        final Runnable refreshChipHighlights = () -> {
-            for (int i = 0; i < allModelChips.size(); i++) {
-                TextView chip = allModelChips.get(i);
+
+        final Runnable refreshRowHighlights = () -> {
+            for (int i = 0; i < allModelRows.size(); i++) {
+                LinearLayout rowView = allModelRows.get(i);
+                TextView tvName = allModelNames.get(i);
+                TextView tvCheck = allModelChecks.get(i);
                 OcrRouter.Route rInfo = allModelRoutes.get(i);
                 boolean ready = allModelHasKey.get(i);
                 boolean isCurrent = rInfo.routeKey.equalsIgnoreCase(currentRouteKeyRef[0]);
-                String bgHex = isCurrent ? "#2563EB" : (rInfo.paid ? "#FEF3C7" : (ready ? "#FFFFFF" : "#F1F5F9"));
-                String fgHex = isCurrent ? "#FFFFFF" : (rInfo.paid ? "#92400E" : (ready ? "#334155" : "#94A3B8"));
-                String strokeHex = isCurrent ? "#2563EB" : (rInfo.paid ? "#FDE68A" : "#E2E8F0");
-                chip.setBackground(UiKit.rounded(ctx, bgHex, 14, strokeHex));
-                chip.setTextColor(Color.parseColor(fgHex));
+                if (isCurrent) {
+                    rowView.setBackground(UiKit.rounded(ctx, "#EFF6FF", 8, "#BFDBFE"));
+                    tvName.setTextColor(Color.parseColor("#1D4ED8"));
+                    tvName.setTypeface(null, Typeface.BOLD);
+                    tvCheck.setVisibility(View.VISIBLE);
+                } else {
+                    rowView.setBackground(null);
+                    tvName.setTextColor(Color.parseColor(ready ? "#1E293B" : "#94A3B8"));
+                    tvName.setTypeface(null, Typeface.NORMAL);
+                    tvCheck.setVisibility(View.INVISIBLE);
+                }
             }
         };
 
-        List<OcrRouter.Route> orderedRoutes = new ArrayList<>();
-        List<ModelStore.ProviderConfig> orderedProvs = new ArrayList<>();
-        // 先收集已配置的渠道，再收集未配置的
+        boolean addedAnyGroup = false;
         for (int pass = 0; pass < 2; pass++) {
             boolean wantReady = (pass == 0);
-            for (ModelStore.ProviderConfig prov : cfg.providers) {
-                if (cfg.isProviderReady(prov) != wantReady) continue;
-                for (OcrRouter.Route route : OcrRouter.getRoutesForProvider(cfg, prov.id)) {
-                    orderedRoutes.add(route);
-                    orderedProvs.add(prov);
+            for (final ModelStore.ProviderConfig prov : cfg.providers) {
+                final boolean hasKey = cfg.isProviderReady(prov);
+                if (hasKey != wantReady) continue;
+                List<OcrRouter.Route> pRoutes = OcrRouter.getRoutesForProvider(cfg, prov.id);
+                if (pRoutes.isEmpty()) continue;
+
+                if (addedAnyGroup) {
+                    View sep = UiKit.hairline(ctx, 6);
+                    LinearLayout.LayoutParams sepLp = (LinearLayout.LayoutParams) sep.getLayoutParams();
+                    sepLp.topMargin = dp(ctx, 4);
+                    sepLp.bottomMargin = dp(ctx, 4);
+                    menuList.addView(sep);
+                }
+                addedAnyGroup = true;
+
+                // 厂家分组头
+                LinearLayout groupHeader = new LinearLayout(ctx);
+                groupHeader.setOrientation(LinearLayout.HORIZONTAL);
+                groupHeader.setGravity(Gravity.CENTER_VERTICAL);
+                groupHeader.setPadding(dp(ctx, 8), dp(ctx, 4), dp(ctx, 8), dp(ctx, 3));
+
+                View dot = new View(ctx);
+                GradientDrawable dotBg = new GradientDrawable();
+                dotBg.setShape(GradientDrawable.OVAL);
+                String dotColor = ModelStore.PROVIDER_MODELSCOPE.equals(prov.id) ? "#2563EB"
+                        : (ModelStore.PROVIDER_SILICONFLOW.equals(prov.id) ? "#0D9488"
+                        : (ModelStore.PROVIDER_ZHIPU.equals(prov.id) ? "#4F46E5" : "#64748B"));
+                dotBg.setColor(Color.parseColor(hasKey ? dotColor : "#CBD5E1"));
+                dot.setBackground(dotBg);
+                LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(ctx, 7), dp(ctx, 7));
+                dotLp.rightMargin = dp(ctx, 6);
+                groupHeader.addView(dot, dotLp);
+
+                groupHeader.addView(UiKit.text(ctx, prov.name, 11f, hasKey ? "#475569" : "#94A3B8", true),
+                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                if (!hasKey) {
+                    groupHeader.addView(UiKit.text(ctx, "未配置", 10f, "#94A3B8", false));
+                }
+                menuList.addView(groupHeader);
+
+                for (final OcrRouter.Route targetRoute : pRoutes) {
+                    final LinearLayout itemRow = new LinearLayout(ctx);
+                    itemRow.setOrientation(LinearLayout.HORIZONTAL);
+                    itemRow.setGravity(Gravity.CENTER_VERTICAL);
+                    itemRow.setPadding(dp(ctx, 10), dp(ctx, 7), dp(ctx, 8), dp(ctx, 7));
+
+                    final TextView tvName = UiKit.text(ctx, targetRoute.shortLabel, 12.5f,
+                            hasKey ? "#1E293B" : "#94A3B8", false);
+                    tvName.setSingleLine(true);
+                    tvName.setEllipsize(TextUtils.TruncateAt.END);
+                    itemRow.addView(tvName, new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                    if (targetRoute.paid) {
+                        TextView paidTag = UiKit.text(ctx, "付费", 9.5f, "#92400E", true);
+                        paidTag.setPadding(dp(ctx, 5), dp(ctx, 1), dp(ctx, 5), dp(ctx, 1));
+                        paidTag.setBackground(UiKit.rounded(ctx, "#FEF3C7", 6, null));
+                        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        pLp.leftMargin = dp(ctx, 4);
+                        itemRow.addView(paidTag, pLp);
+                    }
+
+                    final TextView tvCheck = UiKit.text(ctx, "✓", 13f, "#2563EB", true);
+                    tvCheck.setPadding(dp(ctx, 6), 0, 0, 0);
+                    itemRow.addView(tvCheck);
+
+                    allModelRows.add(itemRow);
+                    allModelNames.add(tvName);
+                    allModelChecks.add(tvCheck);
+                    allModelRoutes.add(targetRoute);
+                    allModelHasKey.add(hasKey);
+
+                    // 鼠标悬停高亮
+                    itemRow.setOnHoverListener((v, event) -> {
+                        boolean isCurrent = targetRoute.routeKey.equalsIgnoreCase(currentRouteKeyRef[0]);
+                        if (event.getActionMasked() == MotionEvent.ACTION_HOVER_ENTER && !isCurrent) {
+                            itemRow.setBackground(UiKit.rounded(ctx, "#F1F5F9", 8, null));
+                        } else if (event.getActionMasked() == MotionEvent.ACTION_HOVER_EXIT && !isCurrent) {
+                            itemRow.setBackground(null);
+                        }
+                        return false;
+                    });
+
+                    itemRow.setOnClickListener(v -> {
+                        if (!cfg.isProviderReady(prov)) {
+                            Toast.makeText(ctx, "请先配置「" + targetRoute.providerName + "」API Key"
+                                    + (ModelStore.PROVIDER_CUSTOM.equals(prov.id) ? " 与接口地址" : ""), Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        if (isRetrying[0]) return;
+                        isRetrying[0] = true;
+                        modelMenuOverlay.setVisibility(View.GONE);
+                        tvModelChip.setText("重识中 · " + targetRoute.shortLabel);
+                        lastStatusCopyRef[0] = "";
+                        retryStatusBar.setBackgroundColor(Color.parseColor("#EFF6FF"));
+                        tvRetryStatus.setTextColor(Color.parseColor("#1D4ED8"));
+                        tvRetryStatus.setText("正在使用 " + targetRoute.shortLabel + " 重新识别...");
+                        btnCopyStatus.setVisibility(View.GONE);
+                        retryStatusBar.setVisibility(View.VISIBLE);
+                        new Thread(() -> {
+                            try {
+                                String raw = OcrRouter.callRoute(cachedImage, targetRoute, cfg, retryConnRef, () -> dismissed[0]);
+                                String cleaned = OcrRouter.cleanOcrResult(raw);
+                                if (cleaned.isEmpty()) throw new Exception("未提取到文字");
+                                mainHandler.post(() -> {
+                                    if (dismissed[0]) return;
+                                    currentShortRef[0] = targetRoute.shortLabel;
+                                    currentRouteKeyRef[0] = targetRoute.routeKey;
+                                    refreshRowHighlights.run();
+                                    etResult.setText(cleaned);
+                                    tvModelChip.setText(currentShortRef[0] + " ▾");
+                                    lastStatusCopyRef[0] = cleaned;
+                                    retryStatusBar.setBackgroundColor(Color.parseColor("#ECFDF5"));
+                                    tvRetryStatus.setTextColor(Color.parseColor("#047857"));
+                                    tvRetryStatus.setText("已切换为 " + targetRoute.shortLabel + " 并自动复制");
+                                    btnCopyStatus.setVisibility(View.GONE);
+                                    retryStatusBar.setVisibility(View.VISIBLE);
+                                    copyText(ctx, cleaned, null);
+                                    isRetrying[0] = false;
+                                    mainHandler.postDelayed(() -> {
+                                        if (!dismissed[0] && !isRetrying[0]) {
+                                            retryStatusBar.setVisibility(View.GONE);
+                                        }
+                                    }, 2000);
+                                });
+                            } catch (Throwable e) {
+                                if (dismissed[0]) return;
+                                final String errMsg = (e.getMessage() != null && !e.getMessage().trim().isEmpty())
+                                        ? e.getMessage().trim()
+                                        : e.getClass().getSimpleName();
+                                mainHandler.post(() -> {
+                                    if (dismissed[0]) return;
+                                    tvModelChip.setText(currentShortRef[0] + " ▾");
+                                    String fullErr = targetRoute.shortLabel + " 重识失败: " + errMsg;
+                                    lastStatusCopyRef[0] = fullErr;
+                                    retryStatusBar.setBackgroundColor(Color.parseColor("#FEF2F2"));
+                                    tvRetryStatus.setTextColor(Color.parseColor("#B91C1C"));
+                                    tvRetryStatus.setText(fullErr);
+                                    btnCopyStatus.setVisibility(View.VISIBLE);
+                                    retryStatusBar.setVisibility(View.VISIBLE);
+                                    isRetrying[0] = false;
+                                });
+                            }
+                        }).start();
+                    });
+
+                    menuList.addView(itemRow, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                 }
             }
         }
-
-        for (int i = 0; i < orderedRoutes.size(); i++) {
-            final OcrRouter.Route targetRoute = orderedRoutes.get(i);
-            final ModelStore.ProviderConfig prov = orderedProvs.get(i);
-            final boolean hasKey = cfg.isProviderReady(prov);
-
-            TextView chip = new TextView(ctx);
-            chip.setText(targetRoute.providerName + " · " + targetRoute.shortLabel);
-            chip.setTextSize(11.5f);
-            chip.setTypeface(null, Typeface.BOLD);
-            chip.setSingleLine(true);
-            chip.setGravity(Gravity.CENTER);
-            chip.setPadding(dp(ctx, 10), dp(ctx, 5), dp(ctx, 10), dp(ctx, 5));
-            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            mlp.rightMargin = dp(ctx, 6);
-            allModelChips.add(chip);
-            allModelRoutes.add(targetRoute);
-            allModelHasKey.add(hasKey);
-
-            chip.setOnClickListener(v -> {
-                if (!cfg.isProviderReady(prov)) {
-                    Toast.makeText(ctx, "请先配置「" + targetRoute.providerName + "」API Key"
-                            + (ModelStore.PROVIDER_CUSTOM.equals(prov.id) ? " 与接口地址" : ""), Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                if (isRetrying[0]) return;
-                isRetrying[0] = true;
-                retryPanel.setVisibility(View.GONE);
-                tvModelChip.setText("重识中 · " + targetRoute.shortLabel);
-                lastStatusCopyRef[0] = "";
-                retryStatusBar.setBackgroundColor(Color.parseColor("#EFF6FF"));
-                tvRetryStatus.setTextColor(Color.parseColor("#1D4ED8"));
-                tvRetryStatus.setText("正在使用 " + targetRoute.shortLabel + " 重新识别...");
-                btnCopyStatus.setVisibility(View.GONE);
-                retryStatusBar.setVisibility(View.VISIBLE);
-                new Thread(() -> {
-                    try {
-                        String raw = OcrRouter.callRoute(cachedImage, targetRoute, cfg, retryConnRef, () -> dismissed[0]);
-                        String cleaned = OcrRouter.cleanOcrResult(raw);
-                        if (cleaned.isEmpty()) throw new Exception("未提取到文字");
-                        mainHandler.post(() -> {
-                            if (dismissed[0]) return;
-                            currentShortRef[0] = targetRoute.shortLabel;
-                            currentRouteKeyRef[0] = targetRoute.routeKey;
-                            refreshChipHighlights.run();
-                            etResult.setText(cleaned);
-                            tvModelChip.setText(currentShortRef[0] + " ▾");
-                            lastStatusCopyRef[0] = cleaned;
-                            retryStatusBar.setBackgroundColor(Color.parseColor("#ECFDF5"));
-                            tvRetryStatus.setTextColor(Color.parseColor("#047857"));
-                            tvRetryStatus.setText("已切换为 " + targetRoute.shortLabel + " 并自动复制");
-                            btnCopyStatus.setVisibility(View.GONE);
-                            retryStatusBar.setVisibility(View.VISIBLE);
-                            copyText(ctx, cleaned, null);
-                            isRetrying[0] = false;
-                            mainHandler.postDelayed(() -> {
-                                if (!dismissed[0] && !isRetrying[0]) {
-                                    retryStatusBar.setVisibility(View.GONE);
-                                }
-                            }, 2000);
-                        });
-                    } catch (Throwable e) {
-                        if (dismissed[0]) return;
-                        final String errMsg = (e.getMessage() != null && !e.getMessage().trim().isEmpty())
-                                ? e.getMessage().trim()
-                                : e.getClass().getSimpleName();
-                        mainHandler.post(() -> {
-                            if (dismissed[0]) return;
-                            tvModelChip.setText(currentShortRef[0] + " ▾");
-                            String fullErr = targetRoute.shortLabel + " 重识失败: " + errMsg;
-                            lastStatusCopyRef[0] = fullErr;
-                            retryStatusBar.setBackgroundColor(Color.parseColor("#FEF2F2"));
-                            tvRetryStatus.setTextColor(Color.parseColor("#B91C1C"));
-                            tvRetryStatus.setText(fullErr);
-                            btnCopyStatus.setVisibility(View.VISIBLE);
-                            retryStatusBar.setVisibility(View.VISIBLE);
-                            isRetrying[0] = false;
-                        });
-                    }
-                }).start();
-            });
-            chipRow.addView(chip, mlp);
-        }
-        refreshChipHighlights.run();
+        refreshRowHighlights.run();
 
         tvModelChip.setOnClickListener(v -> {
             if (isRetrying[0]) return;
-            boolean show = retryPanel.getVisibility() != View.VISIBLE;
-            retryPanel.setVisibility(show ? View.VISIBLE : View.GONE);
+            boolean show = modelMenuOverlay.getVisibility() != View.VISIBLE;
+            modelMenuOverlay.setVisibility(show ? View.VISIBLE : View.GONE);
             tvModelChip.setText(currentShortRef[0] + (show ? " ▴" : " ▾"));
         });
 
