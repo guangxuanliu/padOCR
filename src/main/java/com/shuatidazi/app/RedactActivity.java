@@ -51,6 +51,7 @@ public class RedactActivity extends Activity {
     private static final int TOOL_BRUSH = 1;
     private static final int TOOL_TEXT = 2;
     private static final int TOOL_STAMP = 3;
+    private static final int TOOL_CROP = 4;
 
     // 涂鸦颜色（默认白色）
     private static final int[] BRUSH_COLORS = {
@@ -75,8 +76,9 @@ public class RedactActivity extends Activity {
     private static final String[] TEXT_SIZE_LABELS = {"小", "中", "大", "特大"};
 
     private RedactCanvasView canvasView;
-    private Button btnRect, btnBrush, btnText, btnStamp;
-    private View brushSubBar, textSubBar, stampSubBar;
+    private Button btnCrop, btnRect, btnBrush, btnText, btnStamp;
+    private View cropSubBar, brushSubBar, textSubBar, stampSubBar;
+    private TextView tvCropInfo;
     private final Button[] brushSizeBtns = new Button[BRUSH_SIZE_LABELS.length];
     private final View[] brushColorBtns = new View[BRUSH_COLORS.length];
     private final Button[] textSizeBtns = new Button[TEXT_SIZE_LABELS.length];
@@ -176,6 +178,7 @@ public class RedactActivity extends Activity {
         topBar.setBackgroundColor(Color.parseColor("#1E293B"));
         topBar.setPadding(dp(6), dp(8), dp(6), dp(8));
 
+        btnCrop = makeTopBtn("✂️裁剪", "#334155", "#E2E8F0");
         btnRect = makeTopBtn("⬜遮框", "#334155", "#E2E8F0");
         btnBrush = makeTopBtn("🖌️涂鸦", "#334155", "#E2E8F0");
         btnText = makeTopBtn("📝文字", "#334155", "#E2E8F0");
@@ -183,14 +186,21 @@ public class RedactActivity extends Activity {
         Button btnUndo = makeTopBtn("↩撤销", "#334155", "#E2E8F0");
         Button btnReset = makeTopBtn("重置", "#334155", "#E2E8F0");
 
-        addWeighted(topBar, btnRect, 1f, 4);
-        addWeighted(topBar, btnBrush, 1f, 4);
-        addWeighted(topBar, btnText, 1f, 4);
-        addWeighted(topBar, btnStamp, 1f, 4);
-        addWeighted(topBar, btnUndo, 0.9f, 4);
+        addWeighted(topBar, btnCrop, 1f, 3);
+        addWeighted(topBar, btnRect, 1f, 3);
+        addWeighted(topBar, btnBrush, 1f, 3);
+        addWeighted(topBar, btnText, 1f, 3);
+        addWeighted(topBar, btnStamp, 1f, 3);
+        addWeighted(topBar, btnUndo, 0.9f, 3);
         addWeighted(topBar, btnReset, 0.72f, 0);
 
         root.addView(topBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 0. 裁剪子工具栏（尺寸提示 + 确认/重置/取消）
+        cropSubBar = buildCropSubBar();
+        cropSubBar.setVisibility(View.GONE);
+        root.addView(cropSubBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // 1. 涂鸦子工具栏（粗细 + 颜色）
@@ -246,6 +256,11 @@ public class RedactActivity extends Activity {
                 zoomPercent -> runOnUiThread(() -> {
                     if (btnZoomReset != null) {
                         btnZoomReset.setText(zoomPercent + "%");
+                    }
+                }),
+                (cropW, cropH) -> runOnUiThread(() -> {
+                    if (tvCropInfo != null) {
+                        tvCropInfo.setText("裁剪区域: " + cropW + " × " + cropH + " px");
                     }
                 }));
         canvasWrap.addView(canvasView, new FrameLayout.LayoutParams(
@@ -334,6 +349,7 @@ public class RedactActivity extends Activity {
         refreshStampSubBar();
         selectTool(TOOL_NONE);
 
+        btnCrop.setOnClickListener(v -> toggleTool(TOOL_CROP));
         btnRect.setOnClickListener(v -> toggleTool(TOOL_RECT));
         btnBrush.setOnClickListener(v -> toggleTool(TOOL_BRUSH));
         btnText.setOnClickListener(v -> toggleTool(TOOL_TEXT));
@@ -349,6 +365,69 @@ public class RedactActivity extends Activity {
         btnSaveCopy.setOnClickListener(v -> exportImage(false, false));
         btnAiStudio.setOnClickListener(v -> exportImage(false, true));
         btnShare.setOnClickListener(v -> exportImage(true, false));
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (canvasView != null && canvasView.getTool() == TOOL_CROP) {
+            if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                confirmCurrentCrop();
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                selectTool(TOOL_NONE);
+                return true;
+            }
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    private View buildCropSubBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(Color.parseColor("#172554"));
+        bar.setPadding(dp(10), dp(6), dp(10), dp(6));
+
+        tvCropInfo = new TextView(this);
+        tvCropInfo.setText("拖动四边或四角调整裁剪区域");
+        tvCropInfo.setTextColor(Color.parseColor("#BFDBFE"));
+        tvCropInfo.setTextSize(12);
+        bar.addView(tvCropInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button btnResetCrop = makeTopBtn("重置框", "#334155", "#E2E8F0");
+        btnResetCrop.setPadding(dp(10), 0, dp(10), 0);
+        btnResetCrop.setOnClickListener(v -> canvasView.resetCropRect());
+        LinearLayout.LayoutParams lpReset = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+        lpReset.rightMargin = dp(6);
+        bar.addView(btnResetCrop, lpReset);
+
+        Button btnCancelCrop = makeTopBtn("✕ 取消", "#475569", "#F8FAFC");
+        btnCancelCrop.setPadding(dp(10), 0, dp(10), 0);
+        btnCancelCrop.setOnClickListener(v -> selectTool(TOOL_NONE));
+        LinearLayout.LayoutParams lpCancel = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+        lpCancel.rightMargin = dp(6);
+        bar.addView(btnCancelCrop, lpCancel);
+
+        Button btnApplyCrop = makeTopBtn("✓ 确认裁剪", "#16A34A", "#FFFFFF");
+        btnApplyCrop.setPadding(dp(12), 0, dp(12), 0);
+        btnApplyCrop.setOnClickListener(v -> confirmCurrentCrop());
+        bar.addView(btnApplyCrop, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
+
+        return bar;
+    }
+
+    private void confirmCurrentCrop() {
+        if (canvasView == null) return;
+        int res = canvasView.applyCrop();
+        if (res > 0) {
+            Toast.makeText(this, "✅ 已完成裁剪（可点撤销还原）", Toast.LENGTH_SHORT).show();
+            selectTool(TOOL_NONE);
+        } else if (res == 0) {
+            selectTool(TOOL_NONE);
+        } else {
+            Toast.makeText(this, "裁剪区域过小，请重新调整", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private View buildBrushSubBar() {
@@ -559,18 +638,22 @@ public class RedactActivity extends Activity {
     private void selectTool(int tool) {
         canvasView.setTool(tool);
         canvasView.setPanMode(tool == TOOL_NONE);
+        setBtnStyle(btnCrop, tool == TOOL_CROP ? "#3B82F6" : "#334155", tool == TOOL_CROP ? "#FFFFFF" : "#E2E8F0");
         setBtnStyle(btnRect, tool == TOOL_RECT ? "#3B82F6" : "#334155", tool == TOOL_RECT ? "#FFFFFF" : "#E2E8F0");
         setBtnStyle(btnBrush, tool == TOOL_BRUSH ? "#3B82F6" : "#334155", tool == TOOL_BRUSH ? "#FFFFFF" : "#E2E8F0");
         setBtnStyle(btnText, tool == TOOL_TEXT ? "#3B82F6" : "#334155", tool == TOOL_TEXT ? "#FFFFFF" : "#E2E8F0");
         setBtnStyle(btnStamp, tool == TOOL_STAMP ? "#3B82F6" : "#334155", tool == TOOL_STAMP ? "#FFFFFF" : "#E2E8F0");
         refreshPanModeBtn();
 
+        cropSubBar.setVisibility(tool == TOOL_CROP ? View.VISIBLE : View.GONE);
         brushSubBar.setVisibility(tool == TOOL_BRUSH ? View.VISIBLE : View.GONE);
         textSubBar.setVisibility(tool == TOOL_TEXT ? View.VISIBLE : View.GONE);
         stampSubBar.setVisibility(tool == TOOL_STAMP ? View.VISIBLE : View.GONE);
 
         if (tool == TOOL_NONE) {
             tvHint.setText("当前：预览/移动模式（可拖拽平移、滚轮或双指缩放；点击上方工具开始编辑，再点取消）");
+        } else if (tool == TOOL_CROP) {
+            tvHint.setText("当前：裁剪模式（拖动四条边框或四个角修剪多余画面，点「✓ 确认裁剪」或按 Enter 应用）");
         } else if (tool == TOOL_RECT) {
             tvHint.setText("当前：自适应遮框（再次点击「⬜遮框」切回移动缩放）");
         } else if (tool == TOOL_BRUSH) {
@@ -667,6 +750,10 @@ public class RedactActivity extends Activity {
 
     private void exportImage(final boolean shareToApps, final boolean openAiStudio) {
         if (isExporting) return;
+        if (canvasView != null && canvasView.getTool() == TOOL_CROP) {
+            canvasView.applyCrop();
+            selectTool(TOOL_NONE);
+        }
         isExporting = true;
 
         exportDialog = new AlertDialog.Builder(this)
@@ -724,10 +811,7 @@ public class RedactActivity extends Activity {
                     startActivity(Intent.createChooser(share, "分享处理后图片到 Gemini / DeepSeek"));
                     finish();
                 } else {
-                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                    if (cm != null) {
-                        cm.setPrimaryClip(ClipData.newUri(getContentResolver(), "ShuatiBuddy", resultUri));
-                    }
+                    copyImageUriToClipboard(RedactActivity.this, resultUri);
                     if (openAiStudio) {
                         Toast.makeText(RedactActivity.this, "✅ 图片已复制，去 AI Studio 粘贴即可！", Toast.LENGTH_LONG).show();
                         Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(MainActivity.AI_STUDIO_URL));
@@ -741,8 +825,20 @@ public class RedactActivity extends Activity {
         }).start();
     }
 
+    public static void copyImageUriToClipboard(Context context, Uri uri) {
+        if (context == null || uri == null) return;
+        ClipboardManager cm = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newUri(context.getContentResolver(), "ShuatiBuddy", uri));
+        }
+    }
+
     private Uri saveBitmapToGallery(Bitmap bitmap) throws Exception {
-        ContentResolver resolver = getContentResolver();
+        return saveBitmapToGallery(this, bitmap);
+    }
+
+    public static Uri saveBitmapToGallery(Context context, Bitmap bitmap) throws Exception {
+        ContentResolver resolver = context.getContentResolver();
         String fileName = "ShuatiBuddy_" + System.currentTimeMillis() + ".png";
         ContentValues values = new ContentValues();
         values.put(MediaStore.Images.Media.DISPLAY_NAME, fileName);
@@ -782,17 +878,23 @@ public class RedactActivity extends Activity {
         void onZoomChanged(int zoomPercent);
     }
 
+    private interface CropChangeListener {
+        void onCropSizeChanged(int widthPx, int heightPx);
+    }
+
     private static class MaskAction {
         static final int TYPE_RECT = 0;
         static final int TYPE_BRUSH = 1;
         static final int TYPE_STAMP = 2;
         static final int TYPE_TEXT = 3;
+        static final int TYPE_CROP = 4;
 
         final int type;
         final RectF rect;
         final Path path;
         final float strokeWidth;
-        final float cx, cy, radius;
+        float cx, cy;
+        final float radius;
         final String label;
 
         int fillColor;
@@ -800,6 +902,9 @@ public class RedactActivity extends Activity {
         float textSizePx;
         int textSizeLevel;
         String textContent;
+
+        Bitmap prevBmp;
+        float cropOffsetX, cropOffsetY;
 
         MaskAction(RectF rect, int fillColor) {
             this.type = TYPE_RECT;
@@ -839,6 +944,14 @@ public class RedactActivity extends Activity {
             return a;
         }
 
+        static MaskAction createCrop(Bitmap prevBmp, float offsetX, float offsetY) {
+            MaskAction a = new MaskAction(TYPE_CROP);
+            a.prevBmp = prevBmp;
+            a.cropOffsetX = offsetX;
+            a.cropOffsetY = offsetY;
+            return a;
+        }
+
         private MaskAction(int type) {
             this.type = type;
             this.rect = null;
@@ -850,6 +963,13 @@ public class RedactActivity extends Activity {
 
     private static class RedactCanvasView extends View {
         private static final String[] LETTERS = {"A", "B", "C", "D"};
+        private static final int CROP_MODE_NONE = 0;
+        private static final int CROP_MODE_RESIZE = 1;
+        private static final int CROP_MODE_MOVE = 2;
+        private static final int CROP_EDGE_L = 1;
+        private static final int CROP_EDGE_T = 2;
+        private static final int CROP_EDGE_R = 4;
+        private static final int CROP_EDGE_B = 8;
 
         private final Object bmpLock = new Object();
         private volatile boolean released = false;
@@ -859,11 +979,21 @@ public class RedactActivity extends Activity {
         private final Runnable onStampAdvanced;
         private final TextInteractionListener textListener;
         private final ZoomChangeListener zoomListener;
+        private final CropChangeListener cropListener;
 
         private int currentTool = TOOL_NONE;
         private boolean panMode = true;
         private int stampIndex = 0;
         private int stampSizeLevel = 1;
+
+        // 裁剪状态（使用原图像素坐标系，缩放平移后依然精确）
+        private final RectF cropRectBmp = new RectF();
+        private final RectF cropDownRectBmp = new RectF();
+        private final RectF cropViewRect = new RectF();
+        private int cropDragMode = CROP_MODE_NONE;
+        private int cropResizeMask = 0;
+        private float cropDownViewX = 0f;
+        private float cropDownViewY = 0f;
 
         // 缩放与平移状态
         private float baseScale = 1f;
@@ -902,6 +1032,12 @@ public class RedactActivity extends Activity {
         private final Paint stampTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint userTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint textSelBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint cropDimPaint = new Paint();
+        private final Paint cropBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint cropGridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint cropHandlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint cropBadgeBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint cropBadgeTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         private float downBmpX, downBmpY;
         private float downViewX, downViewY;
@@ -911,12 +1047,14 @@ public class RedactActivity extends Activity {
         private float activeBrushWidth = 36f;
 
         RedactCanvasView(Context context, Bitmap bitmap, Runnable onStampAdvanced,
-                         TextInteractionListener textListener, ZoomChangeListener zoomListener) {
+                         TextInteractionListener textListener, ZoomChangeListener zoomListener,
+                         CropChangeListener cropListener) {
             super(context);
             this.originalBmp = bitmap;
             this.onStampAdvanced = onStampAdvanced;
             this.textListener = textListener;
             this.zoomListener = zoomListener;
+            this.cropListener = cropListener;
 
             this.scaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 @Override
@@ -953,15 +1091,119 @@ public class RedactActivity extends Activity {
             textSelBorderPaint.setColor(Color.parseColor("#38BDF8"));
             textSelBorderPaint.setStyle(Paint.Style.STROKE);
             textSelBorderPaint.setPathEffect(new DashPathEffect(new float[]{10f, 6f}, 0f));
+
+            cropDimPaint.setColor(Color.parseColor("#99000000"));
+            cropDimPaint.setStyle(Paint.Style.FILL);
+
+            cropBorderPaint.setColor(Color.parseColor("#38BDF8"));
+            cropBorderPaint.setStyle(Paint.Style.STROKE);
+            cropBorderPaint.setStrokeWidth(MainActivity.dp(context, 2));
+
+            cropGridPaint.setColor(Color.parseColor("#55FFFFFF"));
+            cropGridPaint.setStyle(Paint.Style.STROKE);
+            cropGridPaint.setStrokeWidth(Math.max(1f, MainActivity.dp(context, 1)));
+
+            cropHandlePaint.setColor(Color.WHITE);
+            cropHandlePaint.setStyle(Paint.Style.STROKE);
+            cropHandlePaint.setStrokeCap(Paint.Cap.ROUND);
+            cropHandlePaint.setStrokeJoin(Paint.Join.ROUND);
+            cropHandlePaint.setStrokeWidth(Math.max(4f, MainActivity.dp(context, 4)));
+
+            cropBadgeBgPaint.setColor(Color.parseColor("#CC0F172A"));
+            cropBadgeTextPaint.setColor(Color.WHITE);
+            cropBadgeTextPaint.setTextSize(MainActivity.dp(context, 12));
         }
 
         int getTool() { return currentTool; }
 
         void setTool(int tool) {
+            boolean cropModeChanged = (this.currentTool == TOOL_CROP) != (tool == TOOL_CROP);
             this.currentTool = tool;
             if (tool != TOOL_TEXT && selectedTextAction != null) {
                 selectedTextAction = null;
-                invalidate();
+            }
+            if (tool == TOOL_CROP) {
+                zoomFactor = 1f;
+                panX = 0f;
+                panY = 0f;
+                resetCropRect();
+                computeImageRect(getWidth(), getHeight());
+                notifyZoom();
+            } else if (cropModeChanged) {
+                cropDragMode = CROP_MODE_NONE;
+                cropResizeMask = 0;
+                computeImageRect(getWidth(), getHeight());
+            }
+            invalidate();
+        }
+
+        void resetCropRect() {
+            if (originalBmp == null || originalBmp.isRecycled()) return;
+            cropRectBmp.set(0f, 0f, originalBmp.getWidth(), originalBmp.getHeight());
+            cropDragMode = CROP_MODE_NONE;
+            cropResizeMask = 0;
+            notifyCropSize();
+            invalidate();
+        }
+
+        private void notifyCropSize() {
+            if (cropListener != null && !cropRectBmp.isEmpty()) {
+                cropListener.onCropSizeChanged(
+                        Math.max(1, Math.round(cropRectBmp.width())),
+                        Math.max(1, Math.round(cropRectBmp.height())));
+            }
+        }
+
+        /**
+         * 应用当前裁剪框。
+         * @return 1 成功裁剪；0 裁剪框与原图一致无需裁剪；-1 裁剪区域过小
+         */
+        int applyCrop() {
+            if (released || originalBmp == null || originalBmp.isRecycled() || cropRectBmp.isEmpty()) return -1;
+            int bw = originalBmp.getWidth();
+            int bh = originalBmp.getHeight();
+            int left = Math.max(0, Math.min(bw - 1, Math.round(cropRectBmp.left)));
+            int top = Math.max(0, Math.min(bh - 1, Math.round(cropRectBmp.top)));
+            int right = Math.max(left + 1, Math.min(bw, Math.round(cropRectBmp.right)));
+            int bottom = Math.max(top + 1, Math.min(bh, Math.round(cropRectBmp.bottom)));
+            int cw = right - left;
+            int ch = bottom - top;
+            if (cw < 10 || ch < 10) return -1;
+            if (left == 0 && top == 0 && right == bw && bottom == bh) return 0;
+
+            synchronized (bmpLock) {
+                if (released || originalBmp == null || originalBmp.isRecycled()) return -1;
+                Bitmap oldBmp = originalBmp;
+                Bitmap cropped = Bitmap.createBitmap(oldBmp, left, top, cw, ch);
+                offsetMasks(-left, -top);
+                masks.add(MaskAction.createCrop(oldBmp, left, top));
+                originalBmp = cropped;
+            }
+            selectedTextAction = null;
+            zoomFactor = 1f;
+            panX = 0f;
+            panY = 0f;
+            cropRectBmp.set(0f, 0f, cw, ch);
+            computeImageRect(getWidth(), getHeight());
+            notifyZoom();
+            notifyCropSize();
+            invalidate();
+            return 1;
+        }
+
+        private void offsetMasks(float dx, float dy) {
+            for (MaskAction m : masks) {
+                if (m.type == MaskAction.TYPE_RECT && m.rect != null) {
+                    m.rect.offset(dx, dy);
+                } else if (m.type == MaskAction.TYPE_BRUSH && m.path != null) {
+                    m.path.offset(dx, dy);
+                } else if (m.type == MaskAction.TYPE_STAMP) {
+                    m.cx += dx;
+                    m.cy += dy;
+                } else if (m.type == MaskAction.TYPE_TEXT) {
+                    m.textX += dx;
+                    m.textY += dy;
+                }
             }
         }
 
@@ -1106,7 +1348,28 @@ public class RedactActivity extends Activity {
         void undo() {
             if (!masks.isEmpty()) {
                 MaskAction removed = masks.remove(masks.size() - 1);
-                if (removed.type == MaskAction.TYPE_STAMP) {
+                if (removed.type == MaskAction.TYPE_CROP) {
+                    Bitmap toRecycle = null;
+                    synchronized (bmpLock) {
+                        if (removed.prevBmp != null && !removed.prevBmp.isRecycled()) {
+                            toRecycle = originalBmp;
+                            originalBmp = removed.prevBmp;
+                            removed.prevBmp = null;
+                            offsetMasks(removed.cropOffsetX, removed.cropOffsetY);
+                        }
+                        if (toRecycle != null && toRecycle != originalBmp && !toRecycle.isRecycled() && activeReaders == 0) {
+                            toRecycle.recycle();
+                        }
+                    }
+                    zoomFactor = 1f;
+                    panX = 0f;
+                    panY = 0f;
+                    computeImageRect(getWidth(), getHeight());
+                    notifyZoom();
+                    if (currentTool == TOOL_CROP) {
+                        resetCropRect();
+                    }
+                } else if (removed.type == MaskAction.TYPE_STAMP) {
                     stampIndex = (stampIndex + 3) % 4;
                     if (onStampAdvanced != null) onStampAdvanced.run();
                 }
@@ -1119,9 +1382,36 @@ public class RedactActivity extends Activity {
         }
 
         void resetAll() {
-            masks.clear();
+            synchronized (bmpLock) {
+                Bitmap earliest = null;
+                for (MaskAction m : masks) {
+                    if (m.type == MaskAction.TYPE_CROP && m.prevBmp != null && !m.prevBmp.isRecycled()) {
+                        if (earliest == null) {
+                            earliest = m.prevBmp;
+                        } else if (activeReaders == 0) {
+                            m.prevBmp.recycle();
+                        }
+                        m.prevBmp = null;
+                    }
+                }
+                if (earliest != null) {
+                    if (originalBmp != null && originalBmp != earliest && !originalBmp.isRecycled() && activeReaders == 0) {
+                        originalBmp.recycle();
+                    }
+                    originalBmp = earliest;
+                }
+                masks.clear();
+            }
             stampIndex = 0;
             selectedTextAction = null;
+            zoomFactor = 1f;
+            panX = 0f;
+            panY = 0f;
+            computeImageRect(getWidth(), getHeight());
+            notifyZoom();
+            if (currentTool == TOOL_CROP) {
+                resetCropRect();
+            }
             invalidate();
         }
 
@@ -1135,6 +1425,12 @@ public class RedactActivity extends Activity {
         }
 
         private void recycleBitmapsLocked() {
+            for (MaskAction m : masks) {
+                if (m.type == MaskAction.TYPE_CROP && m.prevBmp != null && !m.prevBmp.isRecycled()) {
+                    m.prevBmp.recycle();
+                    m.prevBmp = null;
+                }
+            }
             masks.clear();
             if (originalBmp != null && !originalBmp.isRecycled()) {
                 originalBmp.recycle();
@@ -1334,7 +1630,7 @@ public class RedactActivity extends Activity {
 
         private void computeImageRect(int vw, int vh) {
             if (vw <= 0 || vh <= 0 || originalBmp == null || originalBmp.isRecycled()) return;
-            int pad = MainActivity.dp(getContext(), 8);
+            int pad = MainActivity.dp(getContext(), currentTool == TOOL_CROP ? 22 : 8);
             float availW = Math.max(1f, vw - pad * 2);
             float availH = Math.max(1f, vh - pad * 2);
             float bw = originalBmp.getWidth();
@@ -1374,6 +1670,7 @@ public class RedactActivity extends Activity {
             canvas.drawBitmap(originalBmp, null, imageRect, null);
 
             canvas.save();
+            canvas.clipRect(imageRect);
             canvas.translate(imageRect.left, imageRect.top);
             canvas.scale(scale, scale);
 
@@ -1395,6 +1692,108 @@ public class RedactActivity extends Activity {
             }
 
             canvas.restore();
+
+            if (currentTool == TOOL_CROP && !cropRectBmp.isEmpty()) {
+                drawCropOverlay(canvas);
+            }
+        }
+
+        private void updateCropViewRect() {
+            cropViewRect.set(
+                    imageRect.left + cropRectBmp.left * scale,
+                    imageRect.top + cropRectBmp.top * scale,
+                    imageRect.left + cropRectBmp.right * scale,
+                    imageRect.top + cropRectBmp.bottom * scale);
+        }
+
+        private void drawCropOverlay(Canvas canvas) {
+            updateCropViewRect();
+            float l = cropViewRect.left;
+            float t = cropViewRect.top;
+            float r = cropViewRect.right;
+            float b = cropViewRect.bottom;
+
+            // 裁剪框外的图片区域压暗
+            canvas.drawRect(imageRect.left, imageRect.top, imageRect.right, t, cropDimPaint);
+            canvas.drawRect(imageRect.left, b, imageRect.right, imageRect.bottom, cropDimPaint);
+            canvas.drawRect(imageRect.left, t, l, b, cropDimPaint);
+            canvas.drawRect(r, t, imageRect.right, b, cropDimPaint);
+
+            // 三分参考线
+            float cw = r - l;
+            float ch = b - t;
+            if (cw > MainActivity.dp(getContext(), 36) && ch > MainActivity.dp(getContext(), 36)) {
+                canvas.drawLine(l + cw / 3f, t, l + cw / 3f, b, cropGridPaint);
+                canvas.drawLine(l + cw * 2f / 3f, t, l + cw * 2f / 3f, b, cropGridPaint);
+                canvas.drawLine(l, t + ch / 3f, r, t + ch / 3f, cropGridPaint);
+                canvas.drawLine(l, t + ch * 2f / 3f, r, t + ch * 2f / 3f, cropGridPaint);
+            }
+
+            // 裁剪框主边框
+            canvas.drawRect(cropViewRect, cropBorderPaint);
+
+            // 四角 L 形手柄 + 四边中点条形手柄（支持拖拽四边与四角）
+            float cornerLen = Math.min(MainActivity.dp(getContext(), 16), Math.min(cw, ch) * 0.35f);
+            float edgeHalf = Math.min(MainActivity.dp(getContext(), 12), Math.min(cw, ch) * 0.22f);
+
+            // 左上角
+            canvas.drawLine(l, t, l + cornerLen, t, cropHandlePaint);
+            canvas.drawLine(l, t, l, t + cornerLen, cropHandlePaint);
+            // 右上角
+            canvas.drawLine(r, t, r - cornerLen, t, cropHandlePaint);
+            canvas.drawLine(r, t, r, t + cornerLen, cropHandlePaint);
+            // 左下角
+            canvas.drawLine(l, b, l + cornerLen, b, cropHandlePaint);
+            canvas.drawLine(l, b, l, b - cornerLen, cropHandlePaint);
+            // 右下角
+            canvas.drawLine(r, b, r - cornerLen, b, cropHandlePaint);
+            canvas.drawLine(r, b, r, b - cornerLen, cropHandlePaint);
+
+            // 四边中点手柄
+            float midX = (l + r) * 0.5f;
+            float midY = (t + b) * 0.5f;
+            if (cw > cornerLen * 2.6f) {
+                canvas.drawLine(midX - edgeHalf, t, midX + edgeHalf, t, cropHandlePaint);
+                canvas.drawLine(midX - edgeHalf, b, midX + edgeHalf, b, cropHandlePaint);
+            }
+            if (ch > cornerLen * 2.6f) {
+                canvas.drawLine(l, midY - edgeHalf, l, midY + edgeHalf, cropHandlePaint);
+                canvas.drawLine(r, midY - edgeHalf, r, midY + edgeHalf, cropHandlePaint);
+            }
+
+            // 尺寸徽章
+            int pxW = Math.max(1, Math.round(cropRectBmp.width()));
+            int pxH = Math.max(1, Math.round(cropRectBmp.height()));
+            String dimText = pxW + " × " + pxH;
+            float tw = cropBadgeTextPaint.measureText(dimText);
+            float pad = MainActivity.dp(getContext(), 6);
+            float boxH = MainActivity.dp(getContext(), 22);
+            float bx = Math.max(8f, Math.min(l, getWidth() - tw - pad * 2 - 8f));
+            float by = (t > boxH + 10f) ? (t - boxH - 6f) : (t + 8f);
+            canvas.drawRoundRect(bx, by, bx + tw + pad * 2, by + boxH, 8f, 8f, cropBadgeBgPaint);
+            canvas.drawText(dimText, bx + pad, by + boxH - MainActivity.dp(getContext(), 6), cropBadgeTextPaint);
+        }
+
+        private int hitTestCropEdges(float vx, float vy) {
+            updateCropViewRect();
+            float hit = MainActivity.dp(getContext(), 24);
+            boolean inY = (vy >= cropViewRect.top - hit && vy <= cropViewRect.bottom + hit);
+            boolean inX = (vx >= cropViewRect.left - hit && vx <= cropViewRect.right + hit);
+
+            int mask = 0;
+            if (inY) {
+                float dl = Math.abs(vx - cropViewRect.left);
+                float dr = Math.abs(vx - cropViewRect.right);
+                if (dl <= hit && dl <= dr) mask |= CROP_EDGE_L;
+                else if (dr <= hit) mask |= CROP_EDGE_R;
+            }
+            if (inX) {
+                float dt = Math.abs(vy - cropViewRect.top);
+                float db = Math.abs(vy - cropViewRect.bottom);
+                if (dt <= hit && dt <= db) mask |= CROP_EDGE_T;
+                else if (db <= hit) mask |= CROP_EDGE_B;
+            }
+            return mask;
         }
 
         @Override
@@ -1423,6 +1822,8 @@ public class RedactActivity extends Activity {
             activeRect = null;
             activePath = null;
             draggingTextAction = null;
+            cropDragMode = CROP_MODE_NONE;
+            cropResizeMask = 0;
         }
 
         @Override
@@ -1486,6 +1887,75 @@ public class RedactActivity extends Activity {
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
                         singlePanning = false;
+                        return true;
+                    default:
+                        return true;
+                }
+            }
+
+            if (currentTool == TOOL_CROP) {
+                float vx = event.getX();
+                float vy = event.getY();
+                switch (actionMasked) {
+                    case MotionEvent.ACTION_DOWN:
+                        cropDownViewX = vx;
+                        cropDownViewY = vy;
+                        cropResizeMask = hitTestCropEdges(vx, vy);
+                        if (cropResizeMask != 0) {
+                            cropDragMode = CROP_MODE_RESIZE;
+                            cropDownRectBmp.set(cropRectBmp);
+                            invalidate();
+                            return true;
+                        }
+                        if (cropViewRect.contains(vx, vy)) {
+                            cropDragMode = CROP_MODE_MOVE;
+                            cropDownRectBmp.set(cropRectBmp);
+                            invalidate();
+                            return true;
+                        }
+                        cropDragMode = CROP_MODE_NONE;
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        if (cropDragMode != CROP_MODE_NONE && scale > 0f) {
+                            float dxBmp = (vx - cropDownViewX) / scale;
+                            float dyBmp = (vy - cropDownViewY) / scale;
+                            float bw = originalBmp.getWidth();
+                            float bh = originalBmp.getHeight();
+                            if (cropDragMode == CROP_MODE_MOVE) {
+                                float w = cropDownRectBmp.width();
+                                float h = cropDownRectBmp.height();
+                                float nl = Math.max(0f, Math.min(bw - w, cropDownRectBmp.left + dxBmp));
+                                float nt = Math.max(0f, Math.min(bh - h, cropDownRectBmp.top + dyBmp));
+                                cropRectBmp.set(nl, nt, nl + w, nt + h);
+                            } else if (cropDragMode == CROP_MODE_RESIZE) {
+                                float minSize = Math.min(Math.min(bw, bh), Math.max(20f, 24f / Math.max(0.1f, scale)));
+                                float l = cropDownRectBmp.left;
+                                float t = cropDownRectBmp.top;
+                                float r = cropDownRectBmp.right;
+                                float b = cropDownRectBmp.bottom;
+                                if ((cropResizeMask & CROP_EDGE_L) != 0) {
+                                    l = Math.max(0f, Math.min(r - minSize, l + dxBmp));
+                                }
+                                if ((cropResizeMask & CROP_EDGE_R) != 0) {
+                                    r = Math.min(bw, Math.max(l + minSize, r + dxBmp));
+                                }
+                                if ((cropResizeMask & CROP_EDGE_T) != 0) {
+                                    t = Math.max(0f, Math.min(b - minSize, t + dyBmp));
+                                }
+                                if ((cropResizeMask & CROP_EDGE_B) != 0) {
+                                    b = Math.min(bh, Math.max(t + minSize, b + dyBmp));
+                                }
+                                cropRectBmp.set(l, t, r, b);
+                            }
+                            notifyCropSize();
+                            invalidate();
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        cropDragMode = CROP_MODE_NONE;
+                        cropResizeMask = 0;
+                        invalidate();
                         return true;
                     default:
                         return true;

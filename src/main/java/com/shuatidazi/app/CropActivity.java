@@ -7,10 +7,12 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
@@ -19,7 +21,6 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -32,9 +33,11 @@ public class CropActivity extends Activity {
     private static Bitmap pendingBitmap;
 
     private Bitmap fullScreenBmp;
+    private FrameLayout rootLayout;
     private CropOverlayView cropView;
     private LinearLayout actionBar;
     private TextView tvTopTip;
+    private volatile boolean isSaving = false;
 
     public static synchronized void setPendingBitmap(Bitmap bmp) {
         if (pendingBitmap != null && !pendingBitmap.isRecycled() && pendingBitmap != bmp) {
@@ -73,16 +76,21 @@ public class CropActivity extends Activity {
             return;
         }
 
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.BLACK);
+        rootLayout = new FrameLayout(this);
+        rootLayout.setBackgroundColor(Color.BLACK);
 
-        cropView = new CropOverlayView(this, fullScreenBmp, hasValidSelection -> {
-            actionBar.setVisibility(hasValidSelection ? View.VISIBLE : View.GONE);
+        cropView = new CropOverlayView(this, fullScreenBmp, (hasValidSelection, isDragging, selRect) -> {
+            if (hasValidSelection && !isDragging) {
+                actionBar.setVisibility(View.VISIBLE);
+                positionActionBar(selRect);
+            } else {
+                actionBar.setVisibility(View.GONE);
+            }
             tvTopTip.setText(hasValidSelection
-                    ? "选区就绪：拖动微调 · Enter 提取 · R 处理 · 滚轮/L 长截图 · Esc 取消"
+                    ? "选区就绪：拖动微调 · ✓ 保存复制 · Enter 提取 · R 处理 · L/滚轮 长截图 · Esc 取消"
                     : "🖱️ 鼠标或手指拖拽框选题目区域 · 按 Esc 退出");
         });
-        root.addView(cropView, new FrameLayout.LayoutParams(
+        rootLayout.addView(cropView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // 顶部半透明提示条
@@ -100,64 +108,111 @@ public class CropActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tipLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         tipLp.topMargin = dp(20);
-        root.addView(tvTopTip, tipLp);
+        rootLayout.addView(tvTopTip, tipLp);
 
-        // 底部浮动操作条（选区完成后显示）
+        // 仿 PixPin 紧凑图标浮动操作条（选区完成后贴合选区显示）
         actionBar = new LinearLayout(this);
         actionBar.setOrientation(LinearLayout.HORIZONTAL);
         actionBar.setGravity(Gravity.CENTER_VERTICAL);
-        actionBar.setPadding(dp(12), dp(10), dp(12), dp(10));
+        actionBar.setPadding(dp(6), dp(5), dp(6), dp(5));
+        actionBar.setElevation(dp(8));
         GradientDrawable barBg = new GradientDrawable();
-        barBg.setColor(Color.parseColor("#E61E293B"));
-        barBg.setCornerRadius(dp(14));
+        barBg.setColor(Color.parseColor("#F01E293B"));
+        barBg.setCornerRadius(dp(12));
         barBg.setStroke(dp(1), Color.parseColor("#475569"));
         actionBar.setBackground(barBg);
         actionBar.setVisibility(View.GONE);
 
-        Button btnOcr = MainActivity.createActionButton(this, "📝 文字提取 (Enter)", "#2563EB", "#FFFFFF");
-        btnOcr.setTextSize(14);
-        btnOcr.setPadding(dp(16), 0, dp(16), 0);
-        LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(42));
-        b1.rightMargin = dp(10);
+        IconActionButton btnOcr = createToolbarIcon(
+                IconActionButton.ICON_OCR, Color.parseColor("#60A5FA"), "文字提取 (Enter)");
         btnOcr.setOnClickListener(v -> confirmCrop(true));
-        actionBar.addView(btnOcr, b1);
+        addToolbarIcon(btnOcr, 2);
 
-        Button btnRedact = MainActivity.createActionButton(this, "🎨 图片处理 (R)", "#0F766E", "#FFFFFF");
-        btnRedact.setTextSize(14);
-        btnRedact.setPadding(dp(16), 0, dp(16), 0);
-        LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(42));
-        b2.rightMargin = dp(10);
+        IconActionButton btnRedact = createToolbarIcon(
+                IconActionButton.ICON_EDIT, Color.parseColor("#E2E8F0"), "图片处理 (R)");
         btnRedact.setOnClickListener(v -> confirmCrop(false));
-        actionBar.addView(btnRedact, b2);
+        addToolbarIcon(btnRedact, 2);
 
-        Button btnLongShot = MainActivity.createActionButton(this, "📜 长截图 (L)", "#7C3AED", "#FFFFFF");
-        btnLongShot.setTextSize(14);
-        btnLongShot.setPadding(dp(16), 0, dp(16), 0);
-        LinearLayout.LayoutParams bLong = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(42));
-        bLong.rightMargin = dp(10);
+        IconActionButton btnLongShot = createToolbarIcon(
+                IconActionButton.ICON_LONG_SHOT, Color.parseColor("#C084FC"), "长截图 (L)");
         btnLongShot.setOnClickListener(v -> startLongScreenshot());
-        actionBar.addView(btnLongShot, bLong);
+        addToolbarIcon(btnLongShot, 4);
 
-        Button btnCancel = MainActivity.createActionButton(this, "取消 (Esc)", "#475569", "#F8FAFC");
-        btnCancel.setTextSize(13.5f);
-        btnCancel.setPadding(dp(14), 0, dp(14), 0);
+        // 分隔线（工具区 | 取消/完成区）
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.parseColor("#475569"));
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(dp(1), dp(22));
+        divLp.leftMargin = dp(3);
+        divLp.rightMargin = dp(5);
+        actionBar.addView(divider, divLp);
+
+        IconActionButton btnCancel = createToolbarIcon(
+                IconActionButton.ICON_CANCEL, Color.parseColor("#F87171"), "取消 (Esc)");
         btnCancel.setOnClickListener(v -> {
             finishAndRemoveTask();
             overridePendingTransition(0, 0);
         });
-        actionBar.addView(btnCancel, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)));
+        addToolbarIcon(btnCancel, 2);
+
+        IconActionButton btnSaveCopy = createToolbarIcon(
+                IconActionButton.ICON_CONFIRM, Color.parseColor("#4ADE80"), "保存并复制 (Ctrl+C)");
+        btnSaveCopy.setOnClickListener(v -> saveAndCopyCrop());
+        addToolbarIcon(btnSaveCopy, 0);
 
         FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        barLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        barLp.bottomMargin = dp(28);
-        root.addView(actionBar, barLp);
+        barLp.gravity = Gravity.TOP | Gravity.START;
+        rootLayout.addView(actionBar, barLp);
 
-        setContentView(root);
+        setContentView(rootLayout);
+    }
+
+    private IconActionButton createToolbarIcon(int iconType, int iconColor, String tooltip) {
+        IconActionButton btn = new IconActionButton(this, iconType, iconColor);
+        btn.setContentDescription(tooltip);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            btn.setTooltipText(tooltip);
+        }
+        return btn;
+    }
+
+    private void addToolbarIcon(View btn, int rightMarginDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(42), dp(38));
+        if (rightMarginDp > 0) lp.rightMargin = dp(rightMarginDp);
+        actionBar.addView(btn, lp);
+    }
+
+    private void positionActionBar(RectF selRect) {
+        if (actionBar == null || rootLayout == null || selRect == null) return;
+        int rootW = rootLayout.getWidth();
+        int rootH = rootLayout.getHeight();
+        if (rootW <= 0 || rootH <= 0) return;
+
+        actionBar.measure(
+                View.MeasureSpec.makeMeasureSpec(rootW, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(rootH, View.MeasureSpec.AT_MOST));
+        int barW = actionBar.getMeasuredWidth();
+        int barH = actionBar.getMeasuredHeight();
+        int gap = dp(10);
+        int edgeMargin = dp(12);
+
+        // 仿 PixPin：默认右对齐贴在选区下方，下方空间不足时贴在上方，否则贴在选区内右下角
+        float targetX = selRect.right - barW;
+        targetX = Math.max(edgeMargin, Math.min(rootW - barW - edgeMargin, targetX));
+
+        float targetY;
+        if (selRect.bottom + gap + barH <= rootH - edgeMargin) {
+            targetY = selRect.bottom + gap;
+        } else if (selRect.top - gap - barH >= edgeMargin) {
+            targetY = selRect.top - gap - barH;
+        } else {
+            targetY = Math.max(edgeMargin, Math.min(rootH - barH - edgeMargin, selRect.bottom - gap - barH));
+        }
+
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) actionBar.getLayoutParams();
+        lp.leftMargin = Math.round(targetX);
+        lp.topMargin = Math.round(targetY);
+        actionBar.setLayoutParams(lp);
     }
 
     @Override
@@ -185,7 +240,53 @@ public class CropActivity extends Activity {
                 return true;
             }
         }
+        if (keyCode == KeyEvent.KEYCODE_C || keyCode == KeyEvent.KEYCODE_S) {
+            if (cropView != null && cropView.hasValidSelection()) {
+                saveAndCopyCrop();
+                return true;
+            }
+        }
         return super.onKeyDown(keyCode, event);
+    }
+
+    private void saveAndCopyCrop() {
+        if (isSaving) return;
+        Bitmap cropped = cropView != null ? cropView.cropSelectedBitmap() : null;
+        if (cropped == null) {
+            Toast.makeText(this, "请先框选题目区域", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        isSaving = true;
+        final Context appCtx = getApplicationContext();
+        new Thread(() -> {
+            Uri savedUri = null;
+            Exception error = null;
+            try {
+                savedUri = RedactActivity.saveBitmapToGallery(appCtx, cropped);
+            } catch (Exception e) {
+                error = e;
+            } finally {
+                if (!cropped.isRecycled()) {
+                    cropped.recycle();
+                }
+            }
+            final Uri resultUri = savedUri;
+            final Exception finalErr = error;
+            runOnUiThread(() -> {
+                isSaving = false;
+                if (finalErr != null || resultUri == null) {
+                    String msg = finalErr != null ? finalErr.getMessage() : "保存图片失败";
+                    Toast.makeText(appCtx, "❌ 保存失败: " + msg, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                RedactActivity.copyImageUriToClipboard(appCtx, resultUri);
+                Toast.makeText(appCtx, "✅ 已保存到相册并复制图片到剪贴板", Toast.LENGTH_SHORT).show();
+                if (!isFinishing() && !isDestroyed()) {
+                    finishAndRemoveTask();
+                    overridePendingTransition(0, 0);
+                }
+            });
+        }).start();
     }
 
     @Override
@@ -266,7 +367,7 @@ public class CropActivity extends Activity {
     }
 
     private interface SelectionListener {
-        void onChanged(boolean hasValid);
+        void onChanged(boolean hasValid, boolean isDragging, RectF selRect);
     }
 
     private static class CropOverlayView extends View {
@@ -425,12 +526,14 @@ public class CropActivity extends Activity {
                         if (resizeMask != 0) {
                             dragMode = MODE_RESIZE;
                             downRect.set(selRect);
+                            if (listener != null) listener.onChanged(true, true, selRect);
                             invalidate();
                             return true;
                         }
                         if (selRect.contains(x, y)) {
                             dragMode = MODE_MOVE;
                             downRect.set(selRect);
+                            if (listener != null) listener.onChanged(true, true, selRect);
                             invalidate();
                             return true;
                         }
@@ -439,7 +542,7 @@ public class CropActivity extends Activity {
                     resizeMask = 0;
                     selRect.set(x, y, x, y);
                     hasSel = true;
-                    if (listener != null) listener.onChanged(false);
+                    if (listener != null) listener.onChanged(false, true, selRect);
                     invalidate();
                     return true;
                 case MotionEvent.ACTION_MOVE:
@@ -488,7 +591,7 @@ public class CropActivity extends Activity {
                     if (!hasValidSelection()) {
                         hasSel = false;
                     }
-                    if (listener != null) listener.onChanged(hasValidSelection());
+                    if (listener != null) listener.onChanged(hasValidSelection(), false, selRect);
                     invalidate();
                     return true;
                 default:
@@ -514,6 +617,167 @@ public class CropActivity extends Activity {
             Rect r = getSelectionPixelRect();
             if (r == null) return null;
             return Bitmap.createBitmap(bmp, r.left, r.top, r.width(), r.height());
+        }
+    }
+
+    /** 仿 PixPin 紧凑矢量图标按钮（支持鼠标悬停与按压高亮）。 */
+    private static class IconActionButton extends View {
+        static final int ICON_OCR = 0;
+        static final int ICON_EDIT = 1;
+        static final int ICON_LONG_SHOT = 2;
+        static final int ICON_CANCEL = 3;
+        static final int ICON_CONFIRM = 4;
+
+        private final int iconType;
+        private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path iconPath = new Path();
+        private final RectF bgRect = new RectF();
+        private final float cornerRadius;
+        private final float strokeNormal;
+        private final float strokeBold;
+        private boolean hovered = false;
+
+        IconActionButton(Context ctx, int iconType, int iconColor) {
+            super(ctx);
+            this.iconType = iconType;
+            this.cornerRadius = MainActivity.dp(ctx, 8);
+            float density = ctx.getResources().getDisplayMetrics().density;
+            this.strokeNormal = Math.max(2f, 1.9f * density);
+            this.strokeBold = Math.max(2.5f, 2.4f * density);
+
+            iconPaint.setColor(iconColor);
+            iconPaint.setStyle(Paint.Style.STROKE);
+            iconPaint.setStrokeCap(Paint.Cap.ROUND);
+            iconPaint.setStrokeJoin(Paint.Join.ROUND);
+
+            bgPaint.setStyle(Paint.Style.FILL);
+            setClickable(true);
+            setFocusable(true);
+        }
+
+        @Override
+        protected void drawableStateChanged() {
+            super.drawableStateChanged();
+            invalidate();
+        }
+
+        @Override
+        public boolean onHoverEvent(MotionEvent event) {
+            if (event != null) {
+                int act = event.getActionMasked();
+                if (act == MotionEvent.ACTION_HOVER_ENTER) {
+                    hovered = true;
+                    invalidate();
+                } else if (act == MotionEvent.ACTION_HOVER_EXIT) {
+                    hovered = false;
+                    invalidate();
+                }
+            }
+            return super.onHoverEvent(event);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+
+            if (isPressed()) {
+                bgPaint.setColor(Color.parseColor("#475569"));
+                bgRect.set(1f, 1f, w - 1f, h - 1f);
+                canvas.drawRoundRect(bgRect, cornerRadius, cornerRadius, bgPaint);
+            } else if (hovered) {
+                bgPaint.setColor(Color.parseColor("#334155"));
+                bgRect.set(1f, 1f, w - 1f, h - 1f);
+                canvas.drawRoundRect(bgRect, cornerRadius, cornerRadius, bgPaint);
+            }
+
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            float s = Math.min(w, h) * 0.27f;
+
+            iconPath.reset();
+            switch (iconType) {
+                case ICON_OCR: {
+                    iconPaint.setStrokeWidth(strokeNormal);
+                    float leg = s * 0.44f;
+                    // 四角扫描框
+                    iconPath.moveTo(cx - s, cy - s + leg);
+                    iconPath.lineTo(cx - s, cy - s);
+                    iconPath.lineTo(cx - s + leg, cy - s);
+
+                    iconPath.moveTo(cx + s - leg, cy - s);
+                    iconPath.lineTo(cx + s, cy - s);
+                    iconPath.lineTo(cx + s, cy - s + leg);
+
+                    iconPath.moveTo(cx - s, cy + s - leg);
+                    iconPath.lineTo(cx - s, cy + s);
+                    iconPath.lineTo(cx - s + leg, cy + s);
+
+                    iconPath.moveTo(cx + s - leg, cy + s);
+                    iconPath.lineTo(cx + s, cy + s);
+                    iconPath.lineTo(cx + s, cy + s - leg);
+
+                    // 中间文字标识 T
+                    iconPath.moveTo(cx - s * 0.42f, cy - s * 0.36f);
+                    iconPath.lineTo(cx + s * 0.42f, cy - s * 0.36f);
+                    iconPath.moveTo(cx, cy - s * 0.36f);
+                    iconPath.lineTo(cx, cy + s * 0.46f);
+                    canvas.drawPath(iconPath, iconPaint);
+                    break;
+                }
+                case ICON_EDIT: {
+                    iconPaint.setStrokeWidth(strokeNormal);
+                    // 简洁画笔/编辑图标（斜向铅笔 + 底部基线）
+                    iconPath.moveTo(cx - s * 0.78f, cy + s * 0.78f);
+                    iconPath.lineTo(cx - s * 0.62f, cy + s * 0.20f);
+                    iconPath.lineTo(cx + s * 0.34f, cy - s * 0.76f);
+                    iconPath.lineTo(cx + s * 0.78f, cy - s * 0.32f);
+                    iconPath.lineTo(cx - s * 0.18f, cy + s * 0.64f);
+                    iconPath.close();
+                    canvas.drawPath(iconPath, iconPaint);
+
+                    // 笔身横纹与右下角基线
+                    canvas.drawLine(cx + s * 0.12f, cy - s * 0.54f, cx + s * 0.56f, cy - s * 0.10f, iconPaint);
+                    canvas.drawLine(cx + s * 0.12f, cy + s * 0.80f, cx + s * 0.82f, cy + s * 0.80f, iconPaint);
+                    break;
+                }
+                case ICON_LONG_SHOT: {
+                    iconPaint.setStrokeWidth(strokeNormal);
+                    // 上方截屏框 + 下方滚动双箭头
+                    RectF frame = new RectF(cx - s * 0.70f, cy - s * 0.88f, cx + s * 0.70f, cy + s * 0.10f);
+                    canvas.drawRoundRect(frame, s * 0.22f, s * 0.22f, iconPaint);
+
+                    iconPath.moveTo(cx - s * 0.42f, cy + s * 0.34f);
+                    iconPath.lineTo(cx, cy + s * 0.68f);
+                    iconPath.lineTo(cx + s * 0.42f, cy + s * 0.34f);
+
+                    iconPath.moveTo(cx - s * 0.42f, cy + s * 0.72f);
+                    iconPath.lineTo(cx, cy + s * 1.04f);
+                    iconPath.lineTo(cx + s * 0.42f, cy + s * 0.72f);
+                    canvas.drawPath(iconPath, iconPaint);
+                    break;
+                }
+                case ICON_CANCEL: {
+                    iconPaint.setStrokeWidth(strokeBold);
+                    float r = s * 0.70f;
+                    canvas.drawLine(cx - r, cy - r, cx + r, cy + r, iconPaint);
+                    canvas.drawLine(cx + r, cy - r, cx - r, cy + r, iconPaint);
+                    break;
+                }
+                case ICON_CONFIRM: {
+                    iconPaint.setStrokeWidth(strokeBold);
+                    iconPath.moveTo(cx - s * 0.80f, cy + s * 0.04f);
+                    iconPath.lineTo(cx - s * 0.20f, cy + s * 0.64f);
+                    iconPath.lineTo(cx + s * 0.86f, cy - s * 0.56f);
+                    canvas.drawPath(iconPath, iconPaint);
+                    break;
+                }
+                default:
+                    break;
+            }
         }
     }
 }
