@@ -1,7 +1,7 @@
 package com.shuatidazi.app;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentResolver;
@@ -76,7 +76,7 @@ public class RedactActivity extends Activity {
     private static final String[] TEXT_SIZE_LABELS = {"小", "中", "大", "特大"};
 
     private RedactCanvasView canvasView;
-    private Button btnCrop, btnRect, btnBrush, btnText, btnStamp;
+    private DockToolButton btnCrop, btnRect, btnBrush, btnText, btnStamp;
     private View cropSubBar, brushSubBar, textSubBar, stampSubBar;
     private TextView tvCropInfo;
     private final Button[] brushSizeBtns = new Button[BRUSH_SIZE_LABELS.length];
@@ -87,7 +87,7 @@ public class RedactActivity extends Activity {
     private final Button[] stampSizeBtns = new Button[3];
     private Button btnPanMode, btnZoomReset;
     private TextView tvHint;
-    private AlertDialog exportDialog;
+    private UiKit.LoadingHud exportHud;
     private volatile boolean isExporting = false;
 
     @Override
@@ -119,13 +119,10 @@ public class RedactActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (exportDialog != null && exportDialog.isShowing()) {
-            try {
-                exportDialog.dismiss();
-            } catch (Exception ignored) {
-            }
+        if (exportHud != null) {
+            exportHud.dismiss();
+            exportHud = null;
         }
-        exportDialog = null;
         if (canvasView != null) {
             canvasView.release();
         }
@@ -168,69 +165,10 @@ public class RedactActivity extends Activity {
     }
 
     private void buildUi(Bitmap bmp) {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor("#0F172A"));
+        // 仿 PixPin 全画布沉浸式布局：画布铺满屏幕，顶部极简状态/缩放，底部悬浮紧凑工具坞
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#141820"));
 
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBackgroundColor(Color.parseColor("#1E293B"));
-        topBar.setPadding(dp(6), dp(8), dp(6), dp(8));
-
-        btnCrop = makeTopBtn("✂️裁剪", "#334155", "#E2E8F0");
-        btnRect = makeTopBtn("⬜遮框", "#334155", "#E2E8F0");
-        btnBrush = makeTopBtn("🖌️涂鸦", "#334155", "#E2E8F0");
-        btnText = makeTopBtn("📝文字", "#334155", "#E2E8F0");
-        btnStamp = makeTopBtn("🔤印章", "#334155", "#E2E8F0");
-        Button btnUndo = makeTopBtn("↩撤销", "#334155", "#E2E8F0");
-        Button btnReset = makeTopBtn("重置", "#334155", "#E2E8F0");
-
-        addWeighted(topBar, btnCrop, 1f, 3);
-        addWeighted(topBar, btnRect, 1f, 3);
-        addWeighted(topBar, btnBrush, 1f, 3);
-        addWeighted(topBar, btnText, 1f, 3);
-        addWeighted(topBar, btnStamp, 1f, 3);
-        addWeighted(topBar, btnUndo, 0.9f, 3);
-        addWeighted(topBar, btnReset, 0.72f, 0);
-
-        root.addView(topBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        // 0. 裁剪子工具栏（尺寸提示 + 确认/重置/取消）
-        cropSubBar = buildCropSubBar();
-        cropSubBar.setVisibility(View.GONE);
-        root.addView(cropSubBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        // 1. 涂鸦子工具栏（粗细 + 颜色）
-        brushSubBar = buildBrushSubBar();
-        brushSubBar.setVisibility(View.GONE);
-        root.addView(brushSubBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        // 2. 文字子工具栏（大小 + 颜色）
-        textSubBar = buildTextSubBar();
-        textSubBar.setVisibility(View.GONE);
-        root.addView(textSubBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        // 3. 印章子工具栏（字母 + 大小）
-        stampSubBar = buildStampSubBar();
-        stampSubBar.setVisibility(View.GONE);
-        root.addView(stampSubBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        tvHint = new TextView(this);
-        tvHint.setText("当前：预览/移动模式（可拖拽平移、滚轮或双指缩放；点击上方工具开始编辑，再点取消）");
-        tvHint.setTextColor(Color.parseColor("#CBD5E1"));
-        tvHint.setTextSize(12);
-        tvHint.setGravity(Gravity.CENTER);
-        tvHint.setPadding(dp(10), dp(5), dp(10), dp(5));
-        root.addView(tvHint, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        FrameLayout canvasWrap = new FrameLayout(this);
         canvasView = new RedactCanvasView(this, bmp,
                 () -> runOnUiThread(this::refreshStampSubBar),
                 new TextInteractionListener() {
@@ -260,87 +198,150 @@ public class RedactActivity extends Activity {
                 }),
                 (cropW, cropH) -> runOnUiThread(() -> {
                     if (tvCropInfo != null) {
-                        tvCropInfo.setText("裁剪区域: " + cropW + " × " + cropH + " px");
+                        tvCropInfo.setText(cropW + " × " + cropH);
                     }
                 }));
-        canvasWrap.addView(canvasView, new FrameLayout.LayoutParams(
+        root.addView(canvasView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 右下角悬浮缩放 / 平移预览条（便于放大预览长截图细节）
+        // 顶部悬浮轻量层：左上返回 + 中间极简状态胶囊 + 右上缩放控制
+        FrameLayout topOverlay = new FrameLayout(this);
+        int statusTop = Math.max(dp(12), MainActivity.getStatusBarHeight(this) + dp(4));
+        topOverlay.setPadding(dp(12), statusTop, dp(12), 0);
+
+        TextView btnBack = new TextView(this);
+        btnBack.setText("‹");
+        btnBack.setTextColor(Color.parseColor("#E2E8F0"));
+        btnBack.setTextSize(22f);
+        btnBack.setTypeface(null, Typeface.BOLD);
+        btnBack.setGravity(Gravity.CENTER);
+        btnBack.setPadding(0, 0, dp(2), dp(2));
+        btnBack.setBackground(makeGlassPill(18));
+        btnBack.setElevation(dp(6));
+        btnBack.setOnClickListener(v -> finish());
+        FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(dp(36), dp(36));
+        backLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+        topOverlay.addView(btnBack, backLp);
+
+        tvHint = new TextView(this);
+        tvHint.setText("预览移动 · 滚轮/双指缩放");
+        tvHint.setTextColor(Color.parseColor("#CBD5E1"));
+        tvHint.setTextSize(11.5f);
+        tvHint.setSingleLine(true);
+        tvHint.setPadding(dp(12), dp(6), dp(12), dp(6));
+        tvHint.setBackground(makeGlassPill(16));
+        FrameLayout.LayoutParams hintLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.gravity = Gravity.CENTER;
+        topOverlay.addView(tvHint, hintLp);
+
         LinearLayout zoomBar = new LinearLayout(this);
         zoomBar.setOrientation(LinearLayout.HORIZONTAL);
         zoomBar.setGravity(Gravity.CENTER_VERTICAL);
-        zoomBar.setPadding(dp(6), dp(5), dp(6), dp(5));
-        GradientDrawable zoomBg = new GradientDrawable();
-        zoomBg.setColor(Color.parseColor("#CC0F172A"));
-        zoomBg.setCornerRadius(dp(12));
-        zoomBg.setStroke(dp(1), Color.parseColor("#475569"));
-        zoomBar.setBackground(zoomBg);
+        zoomBar.setPadding(dp(4), dp(3), dp(4), dp(3));
+        zoomBar.setBackground(makeGlassPill(18));
+        zoomBar.setElevation(dp(6));
 
-        btnPanMode = makeTopBtn("✋移动", "#2563EB", "#FFFFFF");
-        btnPanMode.setPadding(dp(8), 0, dp(8), 0);
+        btnPanMode = makeMiniPillBtn("移动", "#2563EB", "#FFFFFF");
         btnPanMode.setOnClickListener(v -> selectTool(TOOL_NONE));
-        LinearLayout.LayoutParams zLp1 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
-        zLp1.rightMargin = dp(5);
+        LinearLayout.LayoutParams zLp1 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28));
+        zLp1.rightMargin = dp(2);
         zoomBar.addView(btnPanMode, zLp1);
 
-        Button btnZoomOut = makeTopBtn("−", "#334155", "#FFFFFF");
-        btnZoomOut.setTextSize(15f);
+        Button btnZoomOut = makeMiniPillBtn("−", "#00000000", "#CBD5E1");
+        btnZoomOut.setTextSize(14f);
         btnZoomOut.setOnClickListener(v -> canvasView.zoomByCenter(0.75f));
-        LinearLayout.LayoutParams zLp2 = new LinearLayout.LayoutParams(dp(32), dp(30));
-        zLp2.rightMargin = dp(4);
-        zoomBar.addView(btnZoomOut, zLp2);
+        zoomBar.addView(btnZoomOut, new LinearLayout.LayoutParams(dp(26), dp(28)));
 
-        btnZoomReset = makeTopBtn("100%", "#1E293B", "#E2E8F0");
-        btnZoomReset.setPadding(dp(8), 0, dp(8), 0);
+        btnZoomReset = makeMiniPillBtn("100%", "#00000000", "#F8FAFC");
+        btnZoomReset.setTextSize(11.5f);
         btnZoomReset.setOnClickListener(v -> canvasView.toggleFitWidthOrReset());
-        LinearLayout.LayoutParams zLp3 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
-        zLp3.rightMargin = dp(4);
-        zoomBar.addView(btnZoomReset, zLp3);
+        zoomBar.addView(btnZoomReset, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)));
 
-        Button btnZoomIn = makeTopBtn("+", "#334155", "#FFFFFF");
-        btnZoomIn.setTextSize(15f);
+        Button btnZoomIn = makeMiniPillBtn("+", "#00000000", "#CBD5E1");
+        btnZoomIn.setTextSize(14f);
         btnZoomIn.setOnClickListener(v -> canvasView.zoomByCenter(1.35f));
-        zoomBar.addView(btnZoomIn, new LinearLayout.LayoutParams(dp(32), dp(30)));
+        zoomBar.addView(btnZoomIn, new LinearLayout.LayoutParams(dp(26), dp(28)));
 
-        FrameLayout.LayoutParams zBarLp = new FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams zoomLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        zBarLp.gravity = Gravity.BOTTOM | Gravity.END;
-        zBarLp.rightMargin = dp(10);
-        zBarLp.bottomMargin = dp(10);
-        canvasWrap.addView(zoomBar, zBarLp);
+        zoomLp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+        topOverlay.addView(zoomBar, zoomLp);
 
-        root.addView(canvasWrap, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        FrameLayout.LayoutParams topOvLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        topOvLp.gravity = Gravity.TOP;
+        root.addView(topOverlay, topOvLp);
 
-        LinearLayout bottomBar = new LinearLayout(this);
-        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
-        bottomBar.setGravity(Gravity.CENTER_VERTICAL);
-        bottomBar.setBackgroundColor(Color.parseColor("#1E293B"));
-        bottomBar.setPadding(dp(10), dp(8), dp(10), dp(10));
+        // 底部悬浮工具坞容器（上方：上下文子属性条；下方：PixPin 风格主工具条）
+        LinearLayout bottomDockStack = new LinearLayout(this);
+        bottomDockStack.setOrientation(LinearLayout.VERTICAL);
+        bottomDockStack.setGravity(Gravity.CENTER_HORIZONTAL);
+        bottomDockStack.setPadding(dp(10), 0, dp(10), dp(14));
 
-        Button btnSaveCopy = MainActivity.createActionButton(this, "💾 保存+复制图", "#334155", "#FFFFFF");
-        btnSaveCopy.setTextSize(13);
-        btnSaveCopy.setSingleLine(true);
-        LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(0, dp(44), 1.1f);
-        b1.rightMargin = dp(8);
-        bottomBar.addView(btnSaveCopy, b1);
+        cropSubBar = buildCropSubBar();
+        cropSubBar.setVisibility(View.GONE);
+        bottomDockStack.addView(cropSubBar, makeSubBarLp());
 
-        Button btnAiStudio = MainActivity.createActionButton(this, "🌐 复制并去AI Studio", "#0F766E", "#FFFFFF");
-        btnAiStudio.setTextSize(13);
-        btnAiStudio.setSingleLine(true);
-        LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(0, dp(44), 1.3f);
-        b2.rightMargin = dp(8);
-        bottomBar.addView(btnAiStudio, b2);
+        brushSubBar = buildBrushSubBar();
+        brushSubBar.setVisibility(View.GONE);
+        bottomDockStack.addView(brushSubBar, makeSubBarLp());
 
-        Button btnShare = MainActivity.createActionButton(this, "🚀 分享App", "#2563EB", "#FFFFFF");
-        btnShare.setTextSize(13);
-        btnShare.setSingleLine(true);
-        LinearLayout.LayoutParams b3 = new LinearLayout.LayoutParams(0, dp(44), 0.92f);
-        bottomBar.addView(btnShare, b3);
+        textSubBar = buildTextSubBar();
+        textSubBar.setVisibility(View.GONE);
+        bottomDockStack.addView(textSubBar, makeSubBarLp());
 
-        root.addView(bottomBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        stampSubBar = buildStampSubBar();
+        stampSubBar.setVisibility(View.GONE);
+        bottomDockStack.addView(stampSubBar, makeSubBarLp());
+
+        // 主悬浮工具条（横滑适配窄屏，居中紧凑）
+        HorizontalScrollView dockScroll = new HorizontalScrollView(this);
+        dockScroll.setHorizontalScrollBarEnabled(false);
+        dockScroll.setBackground(makeGlassPill(14));
+        dockScroll.setElevation(dp(10));
+
+        LinearLayout dock = new LinearLayout(this);
+        dock.setOrientation(LinearLayout.HORIZONTAL);
+        dock.setGravity(Gravity.CENTER_VERTICAL);
+        dock.setPadding(dp(6), dp(5), dp(6), dp(5));
+
+        btnCrop = new DockToolButton(this, DockToolButton.ICON_CROP, "裁剪", Color.parseColor("#E2E8F0"));
+        btnRect = new DockToolButton(this, DockToolButton.ICON_RECT, "遮框", Color.parseColor("#E2E8F0"));
+        btnBrush = new DockToolButton(this, DockToolButton.ICON_BRUSH, "涂鸦", Color.parseColor("#E2E8F0"));
+        btnText = new DockToolButton(this, DockToolButton.ICON_TEXT, "文字", Color.parseColor("#E2E8F0"));
+        btnStamp = new DockToolButton(this, DockToolButton.ICON_STAMP, "印章", Color.parseColor("#E2E8F0"));
+
+        addDockItem(dock, btnCrop, 2);
+        addDockItem(dock, btnRect, 2);
+        addDockItem(dock, btnBrush, 2);
+        addDockItem(dock, btnText, 2);
+        addDockItem(dock, btnStamp, 2);
+
+        addDockDivider(dock);
+
+        DockToolButton btnUndo = new DockToolButton(this, DockToolButton.ICON_UNDO, "撤销", Color.parseColor("#CBD5E1"));
+        DockToolButton btnReset = new DockToolButton(this, DockToolButton.ICON_RESET, "重置", Color.parseColor("#CBD5E1"));
+        addDockItem(dock, btnUndo, 2);
+        addDockItem(dock, btnReset, 2);
+
+        addDockDivider(dock);
+
+        DockToolButton btnAiStudio = new DockToolButton(this, DockToolButton.ICON_AI, "AI", Color.parseColor("#38BDF8"));
+        DockToolButton btnShare = new DockToolButton(this, DockToolButton.ICON_SHARE, "分享", Color.parseColor("#A5B4FC"));
+        DockToolButton btnSaveCopy = new DockToolButton(this, DockToolButton.ICON_CONFIRM, "保存", Color.parseColor("#4ADE80"));
+        addDockItem(dock, btnAiStudio, 2);
+        addDockItem(dock, btnShare, 2);
+        addDockItem(dock, btnSaveCopy, 0);
+
+        dockScroll.addView(dock);
+        bottomDockStack.addView(dockScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        FrameLayout.LayoutParams stackLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stackLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        root.addView(bottomDockStack, stackLp);
 
         setContentView(root);
 
@@ -367,6 +368,57 @@ public class RedactActivity extends Activity {
         btnShare.setOnClickListener(v -> exportImage(true, false));
     }
 
+    private GradientDrawable makeGlassPill(int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(Color.parseColor("#EB1E293B"));
+        d.setCornerRadius(dp(radiusDp));
+        d.setStroke(dp(1), Color.parseColor("#334155"));
+        return d;
+    }
+
+    private LinearLayout.LayoutParams makeSubBarLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        return lp;
+    }
+
+    private void addDockItem(LinearLayout dock, View item, int rightMarginDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        if (rightMarginDp > 0) lp.rightMargin = dp(rightMarginDp);
+        dock.addView(item, lp);
+    }
+
+    private void addDockDivider(LinearLayout dock) {
+        View div = new View(this);
+        div.setBackgroundColor(Color.parseColor("#334155"));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(1), dp(24));
+        lp.leftMargin = dp(4);
+        lp.rightMargin = dp(6);
+        dock.addView(div, lp);
+    }
+
+    private Button makeMiniPillBtn(String text, String bgHex, String textHex) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextColor(Color.parseColor(textHex));
+        b.setTextSize(11.5f);
+        b.setAllCaps(false);
+        b.setSingleLine(true);
+        b.setTypeface(null, Typeface.BOLD);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setStateListAnimator(null);
+        b.setPadding(dp(8), 0, dp(8), 0);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor(bgHex));
+        bg.setCornerRadius(dp(14));
+        b.setBackground(bg);
+        return b;
+    }
+
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (canvasView != null && canvasView.getTool() == TOOL_CROP) {
@@ -386,33 +438,34 @@ public class RedactActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setBackgroundColor(Color.parseColor("#172554"));
-        bar.setPadding(dp(10), dp(6), dp(10), dp(6));
+        bar.setBackground(makeGlassPill(12));
+        bar.setElevation(dp(8));
+        bar.setPadding(dp(12), dp(6), dp(8), dp(6));
 
         tvCropInfo = new TextView(this);
-        tvCropInfo.setText("拖动四边或四角调整裁剪区域");
-        tvCropInfo.setTextColor(Color.parseColor("#BFDBFE"));
+        tvCropInfo.setText("拖动边框裁剪");
+        tvCropInfo.setTextColor(Color.parseColor("#CBD5E1"));
         tvCropInfo.setTextSize(12);
-        bar.addView(tvCropInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        infoLp.rightMargin = dp(10);
+        bar.addView(tvCropInfo, infoLp);
 
-        Button btnResetCrop = makeTopBtn("重置框", "#334155", "#E2E8F0");
-        btnResetCrop.setPadding(dp(10), 0, dp(10), 0);
+        Button btnResetCrop = makeMiniPillBtn("重置", "#334155", "#E2E8F0");
         btnResetCrop.setOnClickListener(v -> canvasView.resetCropRect());
-        LinearLayout.LayoutParams lpReset = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+        LinearLayout.LayoutParams lpReset = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28));
         lpReset.rightMargin = dp(6);
         bar.addView(btnResetCrop, lpReset);
 
-        Button btnCancelCrop = makeTopBtn("✕ 取消", "#475569", "#F8FAFC");
-        btnCancelCrop.setPadding(dp(10), 0, dp(10), 0);
+        Button btnCancelCrop = makeMiniPillBtn("取消", "#334155", "#CBD5E1");
         btnCancelCrop.setOnClickListener(v -> selectTool(TOOL_NONE));
-        LinearLayout.LayoutParams lpCancel = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+        LinearLayout.LayoutParams lpCancel = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28));
         lpCancel.rightMargin = dp(6);
         bar.addView(btnCancelCrop, lpCancel);
 
-        Button btnApplyCrop = makeTopBtn("✓ 确认裁剪", "#16A34A", "#FFFFFF");
-        btnApplyCrop.setPadding(dp(12), 0, dp(12), 0);
+        Button btnApplyCrop = makeMiniPillBtn("✓ 确认", "#16A34A", "#FFFFFF");
         btnApplyCrop.setOnClickListener(v -> confirmCurrentCrop());
-        bar.addView(btnApplyCrop, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
+        bar.addView(btnApplyCrop, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)));
 
         return bar;
     }
@@ -421,7 +474,7 @@ public class RedactActivity extends Activity {
         if (canvasView == null) return;
         int res = canvasView.applyCrop();
         if (res > 0) {
-            Toast.makeText(this, "✅ 已完成裁剪（可点撤销还原）", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "已完成裁剪（可撤销还原）", Toast.LENGTH_SHORT).show();
             selectTool(TOOL_NONE);
         } else if (res == 0) {
             selectTool(TOOL_NONE);
@@ -433,23 +486,18 @@ public class RedactActivity extends Activity {
     private View buildBrushSubBar() {
         HorizontalScrollView hsv = new HorizontalScrollView(this);
         hsv.setHorizontalScrollBarEnabled(false);
-        hsv.setBackgroundColor(Color.parseColor("#172554"));
+        hsv.setBackground(makeGlassPill(12));
+        hsv.setElevation(dp(8));
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(10), dp(6), dp(10), dp(6));
 
-        TextView tvW = new TextView(this);
-        tvW.setText("粗细: ");
-        tvW.setTextColor(Color.parseColor("#BFDBFE"));
-        tvW.setTextSize(12);
-        row.addView(tvW);
-
         for (int i = 0; i < BRUSH_SIZE_LABELS.length; i++) {
             final int level = i;
-            Button b = makeTopBtn(BRUSH_SIZE_LABELS[i], "#334155", "#FFFFFF");
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(38), dp(28));
+            Button b = makeMiniPillBtn(BRUSH_SIZE_LABELS[i], "#334155", "#FFFFFF");
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(26));
             lp.rightMargin = dp(4);
             b.setOnClickListener(v -> {
                 canvasView.setBrushSizeLevel(level);
@@ -459,17 +507,13 @@ public class RedactActivity extends Activity {
             row.addView(b, lp);
         }
 
-        TextView tvC = new TextView(this);
-        tvC.setText("  颜色: ");
-        tvC.setTextColor(Color.parseColor("#BFDBFE"));
-        tvC.setTextSize(12);
-        row.addView(tvC);
+        addDockDivider(row);
 
         for (int i = 0; i < BRUSH_COLORS.length; i++) {
             final int color = BRUSH_COLORS[i];
             View swatch = new View(this);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(26), dp(26));
-            lp.rightMargin = dp(7);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(22), dp(22));
+            lp.rightMargin = (i == BRUSH_COLORS.length - 1) ? 0 : dp(7);
             swatch.setOnClickListener(v -> {
                 canvasView.setBrushColor(color);
                 refreshBrushSubBar();
@@ -485,23 +529,18 @@ public class RedactActivity extends Activity {
     private View buildTextSubBar() {
         HorizontalScrollView hsv = new HorizontalScrollView(this);
         hsv.setHorizontalScrollBarEnabled(false);
-        hsv.setBackgroundColor(Color.parseColor("#172554"));
+        hsv.setBackground(makeGlassPill(12));
+        hsv.setElevation(dp(8));
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(10), dp(6), dp(10), dp(6));
 
-        TextView tvS = new TextView(this);
-        tvS.setText("字号: ");
-        tvS.setTextColor(Color.parseColor("#BFDBFE"));
-        tvS.setTextSize(12);
-        row.addView(tvS);
-
         for (int i = 0; i < TEXT_SIZE_LABELS.length; i++) {
             final int level = i;
-            Button b = makeTopBtn(TEXT_SIZE_LABELS[i], "#334155", "#FFFFFF");
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(38), dp(28));
+            Button b = makeMiniPillBtn(TEXT_SIZE_LABELS[i], "#334155", "#FFFFFF");
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(26));
             lp.rightMargin = dp(4);
             b.setOnClickListener(v -> {
                 canvasView.setTextSizeLevel(level);
@@ -511,17 +550,13 @@ public class RedactActivity extends Activity {
             row.addView(b, lp);
         }
 
-        TextView tvC = new TextView(this);
-        tvC.setText("  颜色: ");
-        tvC.setTextColor(Color.parseColor("#BFDBFE"));
-        tvC.setTextSize(12);
-        row.addView(tvC);
+        addDockDivider(row);
 
         for (int i = 0; i < TEXT_COLORS.length; i++) {
             final int color = TEXT_COLORS[i];
             View swatch = new View(this);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(26), dp(26));
-            lp.rightMargin = dp(7);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(22), dp(22));
+            lp.rightMargin = (i == TEXT_COLORS.length - 1) ? 0 : dp(7);
             swatch.setOnClickListener(v -> {
                 canvasView.setTextColor(color);
                 refreshTextSubBar();
@@ -538,21 +573,16 @@ public class RedactActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setBackgroundColor(Color.parseColor("#172554"));
+        bar.setBackground(makeGlassPill(12));
+        bar.setElevation(dp(8));
         bar.setPadding(dp(10), dp(6), dp(10), dp(6));
-
-        TextView tvStampLabel = new TextView(this);
-        tvStampLabel.setText("盖章(自动递进): ");
-        tvStampLabel.setTextColor(Color.parseColor("#BFDBFE"));
-        tvStampLabel.setTextSize(12);
-        bar.addView(tvStampLabel);
 
         final String[] letters = {"A", "B", "C", "D"};
         for (int i = 0; i < 4; i++) {
             final int idx = i;
-            Button lb = makeTopBtn(letters[i], i == 0 ? "#2563EB" : "#334155", "#FFFFFF");
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(30));
-            lp.rightMargin = dp(5);
+            Button lb = makeMiniPillBtn(letters[i], i == 0 ? "#2563EB" : "#334155", "#FFFFFF");
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(26));
+            lp.rightMargin = dp(4);
             lb.setOnClickListener(v -> {
                 canvasView.setStampIndex(idx);
                 refreshStampSubBar();
@@ -561,18 +591,14 @@ public class RedactActivity extends Activity {
             bar.addView(lb, lp);
         }
 
-        TextView tvSizeLabel = new TextView(this);
-        tvSizeLabel.setText("  大小:");
-        tvSizeLabel.setTextColor(Color.parseColor("#BFDBFE"));
-        tvSizeLabel.setTextSize(12);
-        bar.addView(tvSizeLabel);
+        addDockDivider(bar);
 
         final String[] sizes = {"小", "中", "大"};
         for (int i = 0; i < 3; i++) {
             final int sIdx = i;
-            Button sb = makeTopBtn(sizes[i], i == 1 ? "#0EA5E9" : "#334155", "#FFFFFF");
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(30));
-            lp.leftMargin = dp(4);
+            Button sb = makeMiniPillBtn(sizes[i], i == 1 ? "#0EA5E9" : "#334155", "#FFFFFF");
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(26));
+            lp.rightMargin = (i == 2) ? 0 : dp(4);
             sb.setOnClickListener(v -> {
                 canvasView.setStampSizeLevel(sIdx);
                 refreshStampSubBar();
@@ -584,45 +610,82 @@ public class RedactActivity extends Activity {
     }
 
     private void showTextInputDialog(final MaskAction editingAction, final float bmpX, final float bmpY) {
-        EditText input = new EditText(this);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(UiKit.rounded(this, "#FFFFFF", 16, "#E2E8F0"));
+        card.setElevation(dp(12));
+        card.setMinimumWidth(dp(300));
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        card.addView(UiKit.text(this, editingAction == null ? "添加文字" : "编辑文字", 15f, UiKit.TEXT_MAIN, true));
+
+        final EditText input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         input.setMinLines(2);
-        input.setMaxLines(6);
+        input.setMaxLines(5);
         input.setGravity(Gravity.TOP | Gravity.START);
-        input.setHint("输入要添加到图片上的文字...");
-        input.setPadding(dp(14), dp(12), dp(14), dp(12));
+        input.setHint("输入文字内容...");
+        input.setHintTextColor(Color.parseColor("#94A3B8"));
+        input.setTextColor(Color.parseColor(UiKit.TEXT_MAIN));
+        input.setTextSize(14.5f);
+        input.setPadding(dp(12), dp(10), dp(12), dp(10));
+        input.setBackground(UiKit.rounded(this, "#F8FAFC", 10, "#CBD5E1"));
         if (editingAction != null && editingAction.textContent != null) {
             input.setText(editingAction.textContent);
             input.setSelection(editingAction.textContent.length());
         }
+        card.addView(input, UiKit.matchWrap(this, 10));
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(this)
-                .setTitle(editingAction == null ? "添加文字" : "编辑文字")
-                .setView(input)
-                .setPositiveButton("确定", (d, which) -> {
-                    String content = input.getText().toString().trim();
-                    if (editingAction == null) {
-                        if (!content.isEmpty()) {
-                            canvasView.addTextAction(bmpX, bmpY, content);
-                        }
-                    } else {
-                        if (content.isEmpty()) {
-                            canvasView.removeAction(editingAction);
-                        } else {
-                            canvasView.updateTextAction(editingAction, content);
-                        }
-                    }
-                })
-                .setNegativeButton("取消", null);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+
+        final Dialog[] dlgRef = new Dialog[1];
 
         if (editingAction != null) {
-            builder.setNeutralButton("删除", (d, which) -> canvasView.removeAction(editingAction));
+            Button btnDel = UiKit.pillButton(this, "删除", "#FEF2F2", "#DC2626", "#FECACA");
+            btnDel.setOnClickListener(v -> {
+                canvasView.removeAction(editingAction);
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+            });
+            actions.addView(btnDel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
         }
 
-        AlertDialog dialog = builder.create();
+        actions.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        Button btnCancel = UiKit.pillButton(this, "取消", "#F1F5F9", "#475569", "#E2E8F0");
+        btnCancel.setOnClickListener(v -> {
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+        });
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+        cLp.rightMargin = dp(8);
+        actions.addView(btnCancel, cLp);
+
+        Button btnOk = UiKit.pillButton(this, "确定", UiKit.BLUE, "#FFFFFF", null);
+        btnOk.setOnClickListener(v -> {
+            String content = input.getText().toString().trim();
+            if (editingAction == null) {
+                if (!content.isEmpty()) {
+                    canvasView.addTextAction(bmpX, bmpY, content);
+                }
+            } else {
+                if (content.isEmpty()) {
+                    canvasView.removeAction(editingAction);
+                } else {
+                    canvasView.updateTextAction(editingAction, content);
+                }
+            }
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+        });
+        actions.addView(btnOk, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
+
+        card.addView(actions, UiKit.matchWrap(this, 14));
+
+        Dialog dialog = UiKit.createCleanDialog(this, card, true, 0.25f);
         if (dialog.getWindow() != null) {
             dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
         }
+        dlgRef[0] = dialog;
         dialog.show();
         input.requestFocus();
     }
@@ -638,11 +701,11 @@ public class RedactActivity extends Activity {
     private void selectTool(int tool) {
         canvasView.setTool(tool);
         canvasView.setPanMode(tool == TOOL_NONE);
-        setBtnStyle(btnCrop, tool == TOOL_CROP ? "#3B82F6" : "#334155", tool == TOOL_CROP ? "#FFFFFF" : "#E2E8F0");
-        setBtnStyle(btnRect, tool == TOOL_RECT ? "#3B82F6" : "#334155", tool == TOOL_RECT ? "#FFFFFF" : "#E2E8F0");
-        setBtnStyle(btnBrush, tool == TOOL_BRUSH ? "#3B82F6" : "#334155", tool == TOOL_BRUSH ? "#FFFFFF" : "#E2E8F0");
-        setBtnStyle(btnText, tool == TOOL_TEXT ? "#3B82F6" : "#334155", tool == TOOL_TEXT ? "#FFFFFF" : "#E2E8F0");
-        setBtnStyle(btnStamp, tool == TOOL_STAMP ? "#3B82F6" : "#334155", tool == TOOL_STAMP ? "#FFFFFF" : "#E2E8F0");
+        btnCrop.setSelectedState(tool == TOOL_CROP);
+        btnRect.setSelectedState(tool == TOOL_RECT);
+        btnBrush.setSelectedState(tool == TOOL_BRUSH);
+        btnText.setSelectedState(tool == TOOL_TEXT);
+        btnStamp.setSelectedState(tool == TOOL_STAMP);
         refreshPanModeBtn();
 
         cropSubBar.setVisibility(tool == TOOL_CROP ? View.VISIBLE : View.GONE);
@@ -651,34 +714,34 @@ public class RedactActivity extends Activity {
         stampSubBar.setVisibility(tool == TOOL_STAMP ? View.VISIBLE : View.GONE);
 
         if (tool == TOOL_NONE) {
-            tvHint.setText("当前：预览/移动模式（可拖拽平移、滚轮或双指缩放；点击上方工具开始编辑，再点取消）");
+            tvHint.setText("预览移动 · 滚轮/双指缩放");
         } else if (tool == TOOL_CROP) {
-            tvHint.setText("当前：裁剪模式（拖动四条边框或四个角修剪多余画面，点「✓ 确认裁剪」或按 Enter 应用）");
+            tvHint.setText("裁剪 · 拖动边框，Enter 确认");
         } else if (tool == TOOL_RECT) {
-            tvHint.setText("当前：自适应遮框（再次点击「⬜遮框」切回移动缩放）");
+            tvHint.setText("遮框 · 拖拽覆盖区域");
         } else if (tool == TOOL_BRUSH) {
             refreshBrushSubBar();
-            tvHint.setText("当前：涂鸦画笔（默认白色最粗，再次点击「🖌️涂鸦」切回移动缩放）");
+            tvHint.setText("涂鸦 · 自由涂抹覆盖");
         } else if (tool == TOOL_TEXT) {
             refreshTextSubBar();
-            tvHint.setText("当前：文本框（点击输入文字，拖动移动位置；再次点击「📝文字」切回移动缩放）");
+            tvHint.setText("文字 · 点击添加，拖动移位");
         } else {
             refreshStampSubBar();
-            tvHint.setText("当前：中性印章（点一下盖上 A/B/C/D 圆章，再次点击「🔤印章」切回移动缩放）");
+            tvHint.setText("印章 · 点击依次盖 A/B/C/D");
         }
     }
 
     private void refreshPanModeBtn() {
         if (btnPanMode == null || canvasView == null) return;
         boolean pan = canvasView.isPanMode();
-        setBtnStyle(btnPanMode, pan ? "#2563EB" : "#334155", pan ? "#FFFFFF" : "#E2E8F0");
+        setBtnStyle(btnPanMode, pan ? "#2563EB" : "#00000000", pan ? "#FFFFFF" : "#94A3B8");
     }
 
     private void refreshBrushSubBar() {
         if (canvasView == null) return;
         int curSize = canvasView.getBrushSizeLevel();
         for (int i = 0; i < brushSizeBtns.length; i++) {
-            setBtnStyle(brushSizeBtns[i], i == curSize ? "#0EA5E9" : "#334155", "#FFFFFF");
+            setBtnStyle(brushSizeBtns[i], i == curSize ? "#2563EB" : "#334155", "#FFFFFF");
         }
         int curColor = canvasView.getBrushColor();
         for (int i = 0; i < brushColorBtns.length; i++) {
@@ -693,7 +756,7 @@ public class RedactActivity extends Activity {
 
     private void refreshTextSubBarFor(int sizeLevel, int color) {
         for (int i = 0; i < textSizeBtns.length; i++) {
-            setBtnStyle(textSizeBtns[i], i == sizeLevel ? "#0EA5E9" : "#334155", "#FFFFFF");
+            setBtnStyle(textSizeBtns[i], i == sizeLevel ? "#2563EB" : "#334155", "#FFFFFF");
         }
         for (int i = 0; i < textColorBtns.length; i++) {
             setSwatchStyle(textColorBtns[i], TEXT_COLORS[i], TEXT_COLORS[i] == color);
@@ -717,35 +780,247 @@ public class RedactActivity extends Activity {
         d.setShape(GradientDrawable.OVAL);
         d.setColor(fillColor);
         if (selected) {
-            d.setStroke(dp(3), Color.parseColor("#38BDF8"));
+            d.setStroke(dp(2), Color.parseColor("#38BDF8"));
         } else {
             d.setStroke(dp(1), Color.parseColor("#64748B"));
         }
         swatch.setBackground(d);
     }
 
-    private Button makeTopBtn(String text, String bgHex, String textHex) {
-        Button b = MainActivity.createActionButton(this, text, bgHex, textHex);
-        b.setTextSize(12f);
-        b.setSingleLine(true);
-        b.setMinWidth(0);
-        b.setMinimumWidth(0);
-        b.setPadding(dp(2), 0, dp(2), 0);
-        return b;
-    }
-
     private void setBtnStyle(Button btn, String bgHex, String textHex) {
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor(bgHex));
-        bg.setCornerRadius(dp(8));
+        bg.setCornerRadius(dp(12));
         btn.setBackground(bg);
         btn.setTextColor(Color.parseColor(textHex));
     }
 
-    private void addWeighted(LinearLayout parent, View child, float weight, int rightMarginDp) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(36), weight);
-        if (rightMarginDp > 0) lp.rightMargin = dp(rightMarginDp);
-        parent.addView(child, lp);
+    /** 仿 PixPin 悬浮工具坞矢量图标按钮（矢量图标 + 极简小标签 + 选中/悬停态）。 */
+    private static final class DockToolButton extends View {
+        static final int ICON_CROP = 0;
+        static final int ICON_RECT = 1;
+        static final int ICON_BRUSH = 2;
+        static final int ICON_TEXT = 3;
+        static final int ICON_STAMP = 4;
+        static final int ICON_UNDO = 5;
+        static final int ICON_RESET = 6;
+        static final int ICON_AI = 7;
+        static final int ICON_SHARE = 8;
+        static final int ICON_CONFIRM = 9;
+
+        private final int iconType;
+        private final String label;
+        private final int baseColor;
+        private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+        private final RectF bgRect = new RectF();
+        private final float radius;
+        private final float strokeW;
+        private boolean active = false;
+        private boolean hovered = false;
+
+        DockToolButton(Context ctx, int iconType, String label, int baseColor) {
+            super(ctx);
+            this.iconType = iconType;
+            this.label = label;
+            this.baseColor = baseColor;
+            this.radius = MainActivity.dp(ctx, 10);
+            float d = ctx.getResources().getDisplayMetrics().density;
+            this.strokeW = Math.max(1.8f, 1.65f * d);
+
+            iconPaint.setStyle(Paint.Style.STROKE);
+            iconPaint.setStrokeCap(Paint.Cap.ROUND);
+            iconPaint.setStrokeJoin(Paint.Join.ROUND);
+            iconPaint.setStrokeWidth(strokeW);
+
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            textPaint.setTextSize(9.5f * d);
+            textPaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.NORMAL));
+
+            bgPaint.setStyle(Paint.Style.FILL);
+            setClickable(true);
+            setFocusable(true);
+            setContentDescription(label);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                setTooltipText(label);
+            }
+        }
+
+        void setSelectedState(boolean selected) {
+            if (this.active != selected) {
+                this.active = selected;
+                invalidate();
+            }
+        }
+
+        @Override
+        protected void drawableStateChanged() {
+            super.drawableStateChanged();
+            invalidate();
+        }
+
+        @Override
+        public boolean onHoverEvent(MotionEvent event) {
+            if (event != null) {
+                int act = event.getActionMasked();
+                if (act == MotionEvent.ACTION_HOVER_ENTER) {
+                    hovered = true;
+                    invalidate();
+                } else if (act == MotionEvent.ACTION_HOVER_EXIT) {
+                    hovered = false;
+                    invalidate();
+                }
+            }
+            return super.onHoverEvent(event);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+
+            if (active) {
+                bgPaint.setColor(Color.parseColor("#2563EB"));
+                bgRect.set(1f, 1f, w - 1f, h - 1f);
+                canvas.drawRoundRect(bgRect, radius, radius, bgPaint);
+            } else if (isPressed()) {
+                bgPaint.setColor(Color.parseColor("#475569"));
+                bgRect.set(1f, 1f, w - 1f, h - 1f);
+                canvas.drawRoundRect(bgRect, radius, radius, bgPaint);
+            } else if (hovered) {
+                bgPaint.setColor(Color.parseColor("#334155"));
+                bgRect.set(1f, 1f, w - 1f, h - 1f);
+                canvas.drawRoundRect(bgRect, radius, radius, bgPaint);
+            }
+
+            int fg = active ? Color.WHITE : baseColor;
+            iconPaint.setColor(fg);
+            iconPaint.setStyle(Paint.Style.STROKE);
+            iconPaint.setStrokeWidth(strokeW);
+
+            float cx = w * 0.5f;
+            float cy = h * 0.37f;
+            float s = Math.min(w, h) * 0.19f;
+            path.reset();
+
+            switch (iconType) {
+                case ICON_CROP: {
+                    path.moveTo(cx - s * 0.6f, cy - s * 1.05f);
+                    path.lineTo(cx - s * 0.6f, cy + s * 0.6f);
+                    path.lineTo(cx + s * 1.05f, cy + s * 0.6f);
+                    path.moveTo(cx - s * 1.05f, cy - s * 0.6f);
+                    path.lineTo(cx + s * 0.6f, cy - s * 0.6f);
+                    path.lineTo(cx + s * 0.6f, cy + s * 1.05f);
+                    canvas.drawPath(path, iconPaint);
+                    break;
+                }
+                case ICON_RECT: {
+                    RectF r = new RectF(cx - s, cy - s * 0.78f, cx + s, cy + s * 0.78f);
+                    canvas.drawRoundRect(r, s * 0.25f, s * 0.25f, iconPaint);
+                    iconPaint.setStyle(Paint.Style.FILL);
+                    iconPaint.setAlpha(90);
+                    canvas.drawRoundRect(r, s * 0.25f, s * 0.25f, iconPaint);
+                    iconPaint.setAlpha(255);
+                    break;
+                }
+                case ICON_BRUSH: {
+                    path.moveTo(cx - s * 0.85f, cy + s * 0.85f);
+                    path.lineTo(cx - s * 0.65f, cy + s * 0.25f);
+                    path.lineTo(cx + s * 0.35f, cy - s * 0.75f);
+                    path.lineTo(cx + s * 0.80f, cy - s * 0.30f);
+                    path.lineTo(cx - s * 0.20f, cy + s * 0.70f);
+                    path.close();
+                    canvas.drawPath(path, iconPaint);
+                    break;
+                }
+                case ICON_TEXT: {
+                    path.moveTo(cx - s * 0.75f, cy - s * 0.72f);
+                    path.lineTo(cx + s * 0.75f, cy - s * 0.72f);
+                    path.moveTo(cx, cy - s * 0.72f);
+                    path.lineTo(cx, cy + s * 0.85f);
+                    path.moveTo(cx - s * 0.36f, cy + s * 0.85f);
+                    path.lineTo(cx + s * 0.36f, cy + s * 0.85f);
+                    canvas.drawPath(path, iconPaint);
+                    break;
+                }
+                case ICON_STAMP: {
+                    canvas.drawCircle(cx, cy, s * 0.92f, iconPaint);
+                    path.moveTo(cx - s * 0.42f, cy + s * 0.44f);
+                    path.lineTo(cx, cy - s * 0.48f);
+                    path.lineTo(cx + s * 0.42f, cy + s * 0.44f);
+                    path.moveTo(cx - s * 0.26f, cy + s * 0.14f);
+                    path.lineTo(cx + s * 0.26f, cy + s * 0.14f);
+                    canvas.drawPath(path, iconPaint);
+                    break;
+                }
+                case ICON_UNDO: {
+                    path.moveTo(cx - s * 0.30f, cy - s * 0.78f);
+                    path.lineTo(cx - s * 0.88f, cy - s * 0.24f);
+                    path.lineTo(cx - s * 0.30f, cy + s * 0.30f);
+                    canvas.drawPath(path, iconPaint);
+                    Path arc = new Path();
+                    arc.moveTo(cx - s * 0.80f, cy - s * 0.24f);
+                    arc.lineTo(cx + s * 0.20f, cy - s * 0.24f);
+                    RectF oval = new RectF(cx - s * 0.30f, cy - s * 0.24f, cx + s * 0.82f, cy + s * 0.80f);
+                    arc.arcTo(oval, -90f, 180f, false);
+                    arc.lineTo(cx - s * 0.16f, cy + s * 0.80f);
+                    canvas.drawPath(arc, iconPaint);
+                    break;
+                }
+                case ICON_RESET: {
+                    RectF oval = new RectF(cx - s * 0.82f, cy - s * 0.82f, cx + s * 0.82f, cy + s * 0.82f);
+                    canvas.drawArc(oval, -50f, 285f, false, iconPaint);
+                    path.moveTo(cx + s * 0.18f, cy - s * 0.98f);
+                    path.lineTo(cx + s * 0.62f, cy - s * 0.56f);
+                    path.lineTo(cx + s * 0.12f, cy - s * 0.40f);
+                    canvas.drawPath(path, iconPaint);
+                    break;
+                }
+                case ICON_AI: {
+                    // 四角星闪光图标
+                    path.moveTo(cx, cy - s * 0.95f);
+                    path.quadTo(cx, cy, cx + s * 0.95f, cy);
+                    path.quadTo(cx, cy, cx, cy + s * 0.95f);
+                    path.quadTo(cx, cy, cx - s * 0.95f, cy);
+                    path.quadTo(cx, cy, cx, cy - s * 0.95f);
+                    canvas.drawPath(path, iconPaint);
+                    break;
+                }
+                case ICON_SHARE: {
+                    path.moveTo(cx, cy + s * 0.20f);
+                    path.lineTo(cx, cy - s * 0.85f);
+                    path.moveTo(cx - s * 0.48f, cy - s * 0.38f);
+                    path.lineTo(cx, cy - s * 0.85f);
+                    path.lineTo(cx + s * 0.48f, cy - s * 0.38f);
+                    path.moveTo(cx - s * 0.80f, cy + s * 0.10f);
+                    path.lineTo(cx - s * 0.80f, cy + s * 0.78f);
+                    path.lineTo(cx + s * 0.80f, cy + s * 0.78f);
+                    path.lineTo(cx + s * 0.80f, cy + s * 0.10f);
+                    canvas.drawPath(path, iconPaint);
+                    break;
+                }
+                case ICON_CONFIRM: {
+                    iconPaint.setStrokeWidth(strokeW * 1.25f);
+                    path.moveTo(cx - s * 0.85f, cy + s * 0.05f);
+                    path.lineTo(cx - s * 0.20f, cy + s * 0.72f);
+                    path.lineTo(cx + s * 0.92f, cy - s * 0.60f);
+                    canvas.drawPath(path, iconPaint);
+                    break;
+                }
+                default:
+                    break;
+            }
+
+            textPaint.setColor(active ? Color.WHITE : Color.parseColor("#94A3B8"));
+            if (iconType == ICON_CONFIRM || iconType == ICON_AI || iconType == ICON_SHARE) {
+                textPaint.setColor(active ? Color.WHITE : baseColor);
+            }
+            canvas.drawText(label, cx, h * 0.84f, textPaint);
+        }
     }
 
     private void exportImage(final boolean shareToApps, final boolean openAiStudio) {
@@ -756,11 +1031,7 @@ public class RedactActivity extends Activity {
         }
         isExporting = true;
 
-        exportDialog = new AlertDialog.Builder(this)
-                .setMessage("⏳ 正在处理并保存图片...")
-                .setCancelable(false)
-                .create();
-        exportDialog.show();
+        exportHud = UiKit.showLoadingHud(this, "正在保存图片...", null);
 
         new Thread(() -> {
             Bitmap finalBmp = null;
@@ -784,20 +1055,18 @@ public class RedactActivity extends Activity {
             final Exception finalErr = error;
             runOnUiThread(() -> {
                 isExporting = false;
-                if (exportDialog != null && exportDialog.isShowing()) {
-                    try {
-                        exportDialog.dismiss();
-                    } catch (Exception ignored) {
-                    }
+                if (exportHud != null) {
+                    exportHud.dismiss();
+                    exportHud = null;
                 }
                 if (isFinishing() || isDestroyed()) return;
 
                 if (finalErr != null) {
-                    Toast.makeText(RedactActivity.this, "❌ 导出失败: " + finalErr.getMessage(), Toast.LENGTH_LONG).show();
+                    Toast.makeText(RedactActivity.this, "导出失败: " + finalErr.getMessage(), Toast.LENGTH_LONG).show();
                     return;
                 }
                 if (resultUri == null) {
-                    Toast.makeText(RedactActivity.this, "❌ 保存图片失败", Toast.LENGTH_LONG).show();
+                    Toast.makeText(RedactActivity.this, "保存图片失败", Toast.LENGTH_LONG).show();
                     return;
                 }
 

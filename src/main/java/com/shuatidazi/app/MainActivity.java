@@ -2,6 +2,7 @@ package com.shuatidazi.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -21,6 +22,9 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.Editable;
+import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.ContextThemeWrapper;
@@ -228,70 +232,86 @@ public class MainActivity extends Activity {
     }
 
     private void showModeChooserDialog(final Uri imageUri, final OcrRouter.Config cfg) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(this, 18);
-        box.setPadding(pad, dp(this, 14), pad, dp(this, 8));
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(UiKit.rounded(this, "#FFFFFF", 16, "#E2E8F0"));
+        card.setElevation(dp(this, 12));
+        card.setMinimumWidth(dp(this, 290));
+        card.setPadding(dp(this, 8), dp(this, 12), dp(this, 8), dp(this, 8));
 
-        Button btnOcr = createActionButton(this, "📝 文字提取（自动优选多模型识别）", "#2563EB", "#FFFFFF");
-        btnOcr.setTextSize(15);
-        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(this, 50));
-        lp1.bottomMargin = dp(this, 12);
-        box.addView(btnOcr, lp1);
+        TextView tvHeader = UiKit.text(this, "选择处理方式", 14.5f, UiKit.TEXT_MAIN, true);
+        tvHeader.setPadding(dp(this, 12), dp(this, 2), dp(this, 12), dp(this, 10));
+        card.addView(tvHeader);
 
-        Button btnCropFirst = createActionButton(this, "✂️ 先裁剪再处理（框选题目区域）", "#4F46E5", "#FFFFFF");
-        btnCropFirst.setTextSize(15);
-        LinearLayout.LayoutParams lpCrop = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(this, 50));
-        lpCrop.bottomMargin = dp(this, 12);
-        box.addView(btnCropFirst, lpCrop);
+        final Dialog[] dlgRef = new Dialog[1];
 
-        Button btnRedact = createActionButton(this, "🎨 图片处理（遮框/消彩/ABCD印章 · 图推）", "#0F766E", "#FFFFFF");
-        btnRedact.setTextSize(15);
-        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(this, 50));
-        box.addView(btnRedact, lp2);
-
-        final AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("选择题目处理方式")
-                .setView(box)
-                .setNegativeButton("取消", (d, w) -> finish())
-                .setOnCancelListener(d -> finish())
-                .create();
-
-        btnOcr.setOnClickListener(v -> {
-            dialog.dismiss();
+        card.addView(buildChooserRow("T", "#EFF6FF", "#2563EB", "提取文字", "自动优选模型识别并复制", v -> {
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
             if (!cfg.hasAnyConfiguredProvider()) {
                 openConfigThenContinue(imageUri, null);
             } else {
                 startOcr(imageUri, null, cfg);
             }
-        });
-
-        btnCropFirst.setOnClickListener(v -> {
-            dialog.dismiss();
+        }));
+        card.addView(UiKit.hairline(this, 56));
+        card.addView(buildChooserRow("✂", "#F5F3FF", "#6D28D9", "裁剪选区", "先框选题目区域再处理", v -> {
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
             launchCropFromUri(imageUri);
-        });
-
-        btnRedact.setOnClickListener(v -> {
-            dialog.dismiss();
+        }));
+        card.addView(UiKit.hairline(this, 56));
+        card.addView(buildChooserRow("✎", "#ECFDF5", "#0F766E", "图片处理", "遮框 · 涂鸦 · 文字 · 印章", v -> {
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
             Intent redactIntent = new Intent(this, RedactActivity.class);
             redactIntent.setData(imageUri);
             redactIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivity(redactIntent);
             finish();
-        });
+        }));
 
+        card.addView(UiKit.hairline(this, 0));
+        TextView btnCancel = UiKit.text(this, "取消", 14f, UiKit.TEXT_SUB, false);
+        btnCancel.setGravity(Gravity.CENTER);
+        btnCancel.setPadding(0, dp(this, 11), 0, dp(this, 8));
+        btnCancel.setOnClickListener(v -> {
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+            finish();
+        });
+        card.addView(btnCancel, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Dialog dialog = UiKit.createCleanDialog(this, card, true, 0.28f);
+        dialog.setOnCancelListener(d -> finish());
+        dlgRef[0] = dialog;
         dialog.show();
     }
 
+    private View buildChooserRow(String iconText, String iconBg, String iconFg,
+                                 String title, String sub, View.OnClickListener listener) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(this, 10), dp(this, 10), dp(this, 12), dp(this, 10));
+        row.setOnClickListener(listener);
+
+        TextView icon = UiKit.text(this, iconText, 16f, iconFg, true);
+        icon.setGravity(Gravity.CENTER);
+        icon.setBackground(UiKit.rounded(this, iconBg, 10, null));
+        LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(this, 36), dp(this, 36));
+        iLp.rightMargin = dp(this, 12);
+        row.addView(icon, iLp);
+
+        LinearLayout mid = new LinearLayout(this);
+        mid.setOrientation(LinearLayout.VERTICAL);
+        mid.addView(UiKit.text(this, title, 14.5f, UiKit.TEXT_MAIN, true));
+        mid.addView(UiKit.text(this, sub, 11.5f, UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 1));
+        row.addView(mid, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        row.addView(UiKit.text(this, "›", 18f, "#94A3B8", false));
+        return row;
+    }
+
     private void launchCropFromUri(final Uri imageUri) {
-        final AlertDialog loading = new AlertDialog.Builder(this)
-                .setMessage("⏳ 正在加载图片...")
-                .setCancelable(false)
-                .create();
-        loading.show();
+        final UiKit.LoadingHud loading = UiKit.showLoadingHud(this, "加载图片...", null);
 
         new Thread(() -> {
             Bitmap loaded = null;
@@ -315,18 +335,13 @@ public class MainActivity extends Activity {
 
             final Bitmap finalBmp = loaded;
             runOnUiThread(() -> {
-                if (loading.isShowing()) {
-                    try {
-                        loading.dismiss();
-                    } catch (Exception ignored) {
-                    }
-                }
+                loading.dismiss();
                 if (isFinishing() || isDestroyed()) {
                     if (finalBmp != null && !finalBmp.isRecycled()) finalBmp.recycle();
                     return;
                 }
                 if (finalBmp == null) {
-                    Toast.makeText(MainActivity.this, "❌ 无法读取分享的图片", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, "无法读取分享的图片", Toast.LENGTH_SHORT).show();
                     finish();
                     return;
                 }
@@ -405,16 +420,14 @@ public class MainActivity extends Activity {
         }
 
         final OcrRouter.Route firstRoute = candidates.get(0);
-        final AlertDialog loadingDialog = new AlertDialog.Builder(this)
-                .setMessage("🚀 [" + OcrRouter.formatTitleTag(firstRoute) + "] 正在提取文字...")
-                .setCancelable(false)
-                .setNegativeButton("取消", (d, w) -> {
+        final UiKit.LoadingHud loadingHud = UiKit.showLoadingHud(
+                this,
+                "提取文字 · " + firstRoute.shortLabel,
+                () -> {
                     isCancelled = true;
                     disconnectInBackground(activeConnRef.getAndSet(null));
                     finish();
-                })
-                .create();
-        loadingDialog.show();
+                });
 
         new Thread(() -> {
             try {
@@ -432,8 +445,8 @@ public class MainActivity extends Activity {
                     }
                     if (i > 0) {
                         runOnUiThread(() -> {
-                            if (loadingDialog.isShowing()) {
-                                loadingDialog.setMessage("⚠️ 通道繁忙/受限，切换 [" + OcrRouter.formatTitleTag(currentRoute) + "] 重试中...");
+                            if (loadingHud.isShowing()) {
+                                loadingHud.setMessage("切换通道 · " + currentRoute.shortLabel);
                             }
                         });
                     }
@@ -465,11 +478,11 @@ public class MainActivity extends Activity {
                 final OcrRouter.Route finalRoute = usedRoute;
 
                 runOnUiThread(() -> {
-                    if (loadingDialog.isShowing()) loadingDialog.dismiss();
+                    loadingHud.dismiss();
                     if (showVerify) {
                         showFloatingVerifyWindow(finalResult, finalRoute, image, cfg);
                     } else {
-                        copyText(MainActivity.this, finalResult, "✅ [" + OcrRouter.formatTitleTag(finalRoute) + "] 已自动复制到剪贴板！");
+                        copyText(MainActivity.this, finalResult, "已复制 · " + finalRoute.shortLabel);
                         new Handler(Looper.getMainLooper()).postDelayed(this::finish, 220);
                     }
                 });
@@ -479,7 +492,7 @@ public class MainActivity extends Activity {
                         ? e.getMessage().trim()
                         : e.getClass().getSimpleName();
                 runOnUiThread(() -> {
-                    if (loadingDialog.isShowing()) loadingDialog.dismiss();
+                    loadingHud.dismiss();
                     if (isFinishing() || isDestroyed()) return;
                     showCopyableErrorDialog("文字识别失败", errMsg);
                 });
@@ -488,28 +501,51 @@ public class MainActivity extends Activity {
     }
 
     private void showCopyableErrorDialog(String title, final String errorText) {
-        ScrollView sv = new ScrollView(this);
-        TextView tv = new TextView(this);
-        tv.setText(errorText);
-        tv.setTextSize(13.5f);
-        tv.setTextColor(Color.parseColor("#B91C1C"));
-        tv.setTextIsSelectable(true);
-        int pad = dp(this, 18);
-        tv.setPadding(pad, dp(this, 12), pad, dp(this, 12));
-        sv.addView(tv);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(UiKit.rounded(this, "#FFFFFF", 16, "#E2E8F0"));
+        card.setElevation(dp(this, 12));
+        card.setMinimumWidth(dp(this, 300));
+        card.setPadding(dp(this, 16), dp(this, 14), dp(this, 16), dp(this, 14));
 
-        final AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("❌ " + title)
-                .setView(sv)
-                .setPositiveButton("📋 复制错误信息", null)
-                .setNegativeButton("关闭", (d, w) -> finish())
-                .setOnCancelListener(d -> finish())
-                .create();
+        TextView tvTitle = UiKit.text(this, title, 15f, "#B91C1C", true);
+        card.addView(tvTitle);
+
+        ScrollView sv = new ScrollView(this);
+        TextView tv = UiKit.text(this, errorText, 13f, "#475569", false);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(dp(this, 10), dp(this, 8), dp(this, 10), dp(this, 8));
+        sv.addView(tv);
+        sv.setBackground(UiKit.rounded(this, "#FEF2F2", 10, "#FECACA"));
+        LinearLayout.LayoutParams svLp = UiKit.matchWrap(this, 10);
+        svLp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+        card.addView(sv, svLp);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.END);
+
+        final Dialog[] dlgRef = new Dialog[1];
+
+        Button btnCopy = UiKit.pillButton(this, "复制信息", "#F1F5F9", "#334155", "#E2E8F0");
+        btnCopy.setOnClickListener(v -> copyText(MainActivity.this, errorText, "已复制错误信息"));
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(this, 34));
+        cLp.rightMargin = dp(this, 8);
+        actions.addView(btnCopy, cLp);
+
+        Button btnClose = UiKit.pillButton(this, "关闭", UiKit.BLUE, "#FFFFFF", null);
+        btnClose.setOnClickListener(v -> {
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+            finish();
+        });
+        actions.addView(btnClose, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(this, 34)));
+
+        card.addView(actions, UiKit.matchWrap(this, 14));
+
+        Dialog dlg = UiKit.createCleanDialog(this, card, true, 0.24f);
+        dlg.setOnCancelListener(d -> finish());
+        dlgRef[0] = dlg;
         dlg.show();
-        Button copyBtn = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
-        if (copyBtn != null) {
-            copyBtn.setOnClickListener(v -> copyText(MainActivity.this, errorText, "✅ 已复制错误信息"));
-        }
     }
 
     private void showFloatingVerifyWindow(
@@ -692,7 +728,7 @@ public class MainActivity extends Activity {
             final FloatingController controller) {
 
         final Handler mainHandler = new Handler(Looper.getMainLooper());
-        final String[] currentTitleRef = {OcrRouter.formatTitleTag(usedRoute)};
+        final String[] currentShortRef = {usedRoute.shortLabel};
         final String[] currentRouteKeyRef = {usedRoute.routeKey};
         final String[] lastStatusCopyRef = {""};
         final boolean[] isRetrying = {false};
@@ -701,41 +737,48 @@ public class MainActivity extends Activity {
 
         final LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setElevation(dp(ctx, 12));
+        card.setElevation(dp(ctx, 14));
 
         GradientDrawable cardBg = new GradientDrawable();
         cardBg.setColor(Color.parseColor("#FFFFFF"));
-        cardBg.setCornerRadius(dp(ctx, 12));
+        cardBg.setCornerRadius(dp(ctx, 14));
         cardBg.setStroke(dp(ctx, 1), Color.parseColor("#CBD5E1"));
         card.setBackground(cardBg);
 
-        // 1. 顶部拖动标题栏 + 换模型按钮 + 关闭
+        float r = dp(ctx, 14);
+
+        // 1. 极简顶栏（拖动手柄 + 模型切换胶囊 + 关闭）
         LinearLayout header = new LinearLayout(ctx);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(ctx, 10), dp(ctx, 7), dp(ctx, 6), dp(ctx, 7));
+        header.setPadding(dp(ctx, 12), dp(ctx, 8), dp(ctx, 8), dp(ctx, 8));
 
         GradientDrawable headerBg = new GradientDrawable();
-        headerBg.setColor(Color.parseColor("#EFF6FF"));
-        float r = dp(ctx, 12);
+        headerBg.setColor(Color.parseColor("#FAFBFC"));
         headerBg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
         header.setBackground(headerBg);
 
-        final TextView tvTitle = new TextView(ctx);
-        tvTitle.setText("⠿ [" + currentTitleRef[0] + "]");
-        tvTitle.setTextColor(Color.parseColor("#1E293B"));
-        tvTitle.setTextSize(13f);
-        tvTitle.setTypeface(null, Typeface.BOLD);
-        tvTitle.setSingleLine(true);
-        header.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView tvDrag = new TextView(ctx);
+        tvDrag.setText("⠿");
+        tvDrag.setTextColor(Color.parseColor("#94A3B8"));
+        tvDrag.setTextSize(15f);
+        tvDrag.setPadding(0, 0, dp(ctx, 8), 0);
+        header.addView(tvDrag);
 
-        final Button btnToggleRetry = createActionButton(ctx, "🔄 换模型", "#DBEAFE", "#1D4ED8");
-        btnToggleRetry.setTextSize(12);
-        btnToggleRetry.setPadding(dp(ctx, 8), 0, dp(ctx, 8), 0);
-        LinearLayout.LayoutParams retryBtnLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 28));
-        retryBtnLp.rightMargin = dp(ctx, 4);
-        header.addView(btnToggleRetry, retryBtnLp);
+        final TextView tvModelChip = new TextView(ctx);
+        tvModelChip.setText(currentShortRef[0] + " ▾");
+        tvModelChip.setTextColor(Color.parseColor("#1E293B"));
+        tvModelChip.setTextSize(12.5f);
+        tvModelChip.setTypeface(null, Typeface.BOLD);
+        tvModelChip.setSingleLine(true);
+        tvModelChip.setEllipsize(TextUtils.TruncateAt.END);
+        tvModelChip.setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 4));
+        tvModelChip.setBackground(UiKit.rounded(ctx, "#EFF6FF", 12, "#BFDBFE"));
+        header.addView(tvModelChip, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View headerSpacer = new View(ctx);
+        header.addView(headerSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
         Runnable closeWindow = () -> {
             dismissed[0] = true;
@@ -745,58 +788,63 @@ public class MainActivity extends Activity {
 
         TextView btnClose = new TextView(ctx);
         btnClose.setText("✕");
-        btnClose.setTextColor(Color.parseColor("#64748B"));
-        btnClose.setTextSize(16);
+        btnClose.setTextColor(Color.parseColor("#94A3B8"));
+        btnClose.setTextSize(15f);
         btnClose.setGravity(Gravity.CENTER);
-        btnClose.setPadding(dp(ctx, 8), dp(ctx, 2), dp(ctx, 8), dp(ctx, 2));
+        btnClose.setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 8), dp(ctx, 4));
         btnClose.setOnClickListener(v -> closeWindow.run());
         header.addView(btnClose);
 
         card.addView(header, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        card.addView(UiKit.hairline(ctx, 0));
 
-        // 1.5 可折叠的「换模型重识」栏（按渠道分行：魔搭 / 硅基 / 智谱 分开显示）
-        final LinearLayout retryPanel = new LinearLayout(ctx);
-        retryPanel.setOrientation(LinearLayout.VERTICAL);
-        retryPanel.setBackgroundColor(Color.parseColor("#F1F5F9"));
+        // 1.5 轻量单行横滑模型切换条（点击顶部模型胶囊展开/收起）
+        final HorizontalScrollView retryPanel = new HorizontalScrollView(ctx);
+        retryPanel.setHorizontalScrollBarEnabled(false);
+        retryPanel.setBackgroundColor(Color.parseColor("#F8FAFC"));
         retryPanel.setVisibility(View.GONE);
+        LinearLayout chipRow = new LinearLayout(ctx);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        chipRow.setGravity(Gravity.CENTER_VERTICAL);
+        chipRow.setPadding(dp(ctx, 10), dp(ctx, 7), dp(ctx, 10), dp(ctx, 7));
+        retryPanel.addView(chipRow);
         card.addView(retryPanel, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        // 1.6 极简状态条（仅重识中/失败时显示，成功后自动收起）
         final LinearLayout retryStatusBar = new LinearLayout(ctx);
         retryStatusBar.setOrientation(LinearLayout.HORIZONTAL);
         retryStatusBar.setGravity(Gravity.CENTER_VERTICAL);
-        retryStatusBar.setPadding(dp(ctx, 10), dp(ctx, 7), dp(ctx, 8), dp(ctx, 7));
+        retryStatusBar.setPadding(dp(ctx, 12), dp(ctx, 6), dp(ctx, 8), dp(ctx, 6));
         retryStatusBar.setVisibility(View.GONE);
 
         final TextView tvRetryStatus = new TextView(ctx);
-        tvRetryStatus.setTextSize(12.5f);
+        tvRetryStatus.setTextSize(12f);
         tvRetryStatus.setTextIsSelectable(true);
         retryStatusBar.addView(tvRetryStatus, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        final Button btnCopyStatus = createActionButton(ctx, "复制", "#FFFFFF", "#1E293B");
-        btnCopyStatus.setTextSize(11.5f);
-        btnCopyStatus.setMinWidth(0);
-        btnCopyStatus.setMinimumWidth(0);
+        final Button btnCopyStatus = UiKit.pillButton(ctx, "复制", "#FFFFFF", "#334155", "#CBD5E1");
+        btnCopyStatus.setTextSize(11f);
         btnCopyStatus.setPadding(dp(ctx, 8), 0, dp(ctx, 8), 0);
         btnCopyStatus.setOnClickListener(v -> {
             String toCopy = lastStatusCopyRef[0];
             if (toCopy == null || toCopy.isEmpty()) {
                 toCopy = tvRetryStatus.getText().toString();
             }
-            copyText(ctx, toCopy, "✅ 已复制状态信息");
+            copyText(ctx, toCopy, "已复制状态信息");
         });
         LinearLayout.LayoutParams csLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 26));
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 24));
         csLp.leftMargin = dp(ctx, 6);
         csLp.rightMargin = dp(ctx, 4);
         retryStatusBar.addView(btnCopyStatus, csLp);
 
         TextView btnCloseStatus = new TextView(ctx);
         btnCloseStatus.setText("✕");
-        btnCloseStatus.setTextColor(Color.parseColor("#64748B"));
-        btnCloseStatus.setTextSize(14);
+        btnCloseStatus.setTextColor(Color.parseColor("#94A3B8"));
+        btnCloseStatus.setTextSize(13f);
         btnCloseStatus.setPadding(dp(ctx, 6), dp(ctx, 2), dp(ctx, 4), dp(ctx, 2));
         btnCloseStatus.setOnClickListener(v -> retryStatusBar.setVisibility(View.GONE));
         retryStatusBar.addView(btnCloseStatus);
@@ -804,175 +852,142 @@ public class MainActivity extends Activity {
         card.addView(retryStatusBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 2. 中间可编辑文本区
+        // 2. 纯净无边框文本编辑区
         final EditText etResult = new EditText(ctx);
         etResult.setText(initialText);
-        etResult.setTextColor(Color.parseColor("#111827"));
-        etResult.setTextSize(16.5f);
-        etResult.setLineSpacing(dp(ctx, 3), 1.15f);
+        etResult.setTextColor(Color.parseColor("#0F172A"));
+        etResult.setTextSize(15.5f);
+        etResult.setLineSpacing(dp(ctx, 3), 1.2f);
         etResult.setGravity(Gravity.TOP | Gravity.START);
-        etResult.setBackgroundColor(Color.WHITE);
+        etResult.setBackground(null);
         etResult.setVerticalScrollBarEnabled(true);
-        etResult.setPadding(dp(ctx, 14), dp(ctx, 10), dp(ctx, 14), dp(ctx, 10));
+        etResult.setPadding(dp(ctx, 14), dp(ctx, 12), dp(ctx, 14), dp(ctx, 12));
         card.addView(etResult, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        final List<Button> allModelBtns = new ArrayList<>();
+        // 构造模型切换胶囊（已配置渠道的模型排前面）
+        final List<TextView> allModelChips = new ArrayList<>();
         final List<OcrRouter.Route> allModelRoutes = new ArrayList<>();
         final List<Boolean> allModelHasKey = new ArrayList<>();
-        final Runnable refreshBtnHighlights = () -> {
-            for (int i = 0; i < allModelBtns.size(); i++) {
-                Button b = allModelBtns.get(i);
+        final Runnable refreshChipHighlights = () -> {
+            for (int i = 0; i < allModelChips.size(); i++) {
+                TextView chip = allModelChips.get(i);
                 OcrRouter.Route rInfo = allModelRoutes.get(i);
                 boolean ready = allModelHasKey.get(i);
                 boolean isCurrent = rInfo.routeKey.equalsIgnoreCase(currentRouteKeyRef[0]);
-                String bgHex = isCurrent ? "#DBEAFE" : (rInfo.paid ? "#FEF3C7" : (ready ? "#FFFFFF" : "#E2E8F0"));
-                String fgHex = isCurrent ? "#1D4ED8" : (rInfo.paid ? "#92400E" : (ready ? "#1E293B" : "#94A3B8"));
-                GradientDrawable btnBg = new GradientDrawable();
-                btnBg.setColor(Color.parseColor(bgHex));
-                btnBg.setCornerRadius(dp(ctx, 8));
-                if (isCurrent) {
-                    btnBg.setStroke(dp(ctx, 1), Color.parseColor("#3B82F6"));
-                }
-                b.setBackground(btnBg);
-                b.setTextColor(Color.parseColor(fgHex));
+                String bgHex = isCurrent ? "#2563EB" : (rInfo.paid ? "#FEF3C7" : (ready ? "#FFFFFF" : "#F1F5F9"));
+                String fgHex = isCurrent ? "#FFFFFF" : (rInfo.paid ? "#92400E" : (ready ? "#334155" : "#94A3B8"));
+                String strokeHex = isCurrent ? "#2563EB" : (rInfo.paid ? "#FDE68A" : "#E2E8F0");
+                chip.setBackground(UiKit.rounded(ctx, bgHex, 14, strokeHex));
+                chip.setTextColor(Color.parseColor(fgHex));
             }
         };
 
-        List<LinearLayout> providerRowViews = new ArrayList<>();
-        for (final ModelStore.ProviderConfig prov : cfg.providers) {
-            List<OcrRouter.Route> pRoutes = OcrRouter.getRoutesForProvider(cfg, prov.id);
-            if (pRoutes.isEmpty()) continue;
+        List<OcrRouter.Route> orderedRoutes = new ArrayList<>();
+        List<ModelStore.ProviderConfig> orderedProvs = new ArrayList<>();
+        // 先收集已配置的渠道，再收集未配置的
+        for (int pass = 0; pass < 2; pass++) {
+            boolean wantReady = (pass == 0);
+            for (ModelStore.ProviderConfig prov : cfg.providers) {
+                if (cfg.isProviderReady(prov) != wantReady) continue;
+                for (OcrRouter.Route route : OcrRouter.getRoutesForProvider(cfg, prov.id)) {
+                    orderedRoutes.add(route);
+                    orderedProvs.add(prov);
+                }
+            }
+        }
 
-            LinearLayout oneRow = new LinearLayout(ctx);
-            oneRow.setOrientation(LinearLayout.HORIZONTAL);
-            oneRow.setGravity(Gravity.CENTER_VERTICAL);
-            oneRow.setPadding(dp(ctx, 8), dp(ctx, 4), dp(ctx, 8), dp(ctx, 4));
+        for (int i = 0; i < orderedRoutes.size(); i++) {
+            final OcrRouter.Route targetRoute = orderedRoutes.get(i);
+            final ModelStore.ProviderConfig prov = orderedProvs.get(i);
+            final boolean hasKey = cfg.isProviderReady(prov);
 
-            TextView tvProvBadge = new TextView(ctx);
-            tvProvBadge.setText(prov.name);
-            tvProvBadge.setTextColor(Color.WHITE);
-            tvProvBadge.setTextSize(11f);
-            tvProvBadge.setTypeface(null, Typeface.BOLD);
-            tvProvBadge.setGravity(Gravity.CENTER);
-            tvProvBadge.setPadding(dp(ctx, 6), dp(ctx, 4), dp(ctx, 6), dp(ctx, 4));
-            GradientDrawable pBadgeBg = new GradientDrawable();
-            String badgeColor = ModelStore.PROVIDER_MODELSCOPE.equals(prov.id) ? "#2563EB"
-                    : (ModelStore.PROVIDER_SILICONFLOW.equals(prov.id) ? "#0D9488"
-                    : (ModelStore.PROVIDER_ZHIPU.equals(prov.id) ? "#4F46E5" : "#475569"));
-            pBadgeBg.setColor(Color.parseColor(badgeColor));
-            pBadgeBg.setCornerRadius(dp(ctx, 6));
-            tvProvBadge.setBackground(pBadgeBg);
-            LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
-                    dp(ctx, 44), ViewGroup.LayoutParams.WRAP_CONTENT);
-            badgeLp.rightMargin = dp(ctx, 6);
-            oneRow.addView(tvProvBadge, badgeLp);
+            TextView chip = new TextView(ctx);
+            chip.setText(targetRoute.providerName + " · " + targetRoute.shortLabel);
+            chip.setTextSize(11.5f);
+            chip.setTypeface(null, Typeface.BOLD);
+            chip.setSingleLine(true);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(ctx, 10), dp(ctx, 5), dp(ctx, 10), dp(ctx, 5));
+            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            mlp.rightMargin = dp(ctx, 6);
+            allModelChips.add(chip);
+            allModelRoutes.add(targetRoute);
+            allModelHasKey.add(hasKey);
 
-            HorizontalScrollView rowScroll = new HorizontalScrollView(ctx);
-            rowScroll.setHorizontalScrollBarEnabled(false);
-            LinearLayout btnRow = new LinearLayout(ctx);
-            btnRow.setOrientation(LinearLayout.HORIZONTAL);
-            rowScroll.addView(btnRow);
-            oneRow.addView(rowScroll, new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-            boolean hasKey = cfg.isProviderReady(prov);
-            for (final OcrRouter.Route targetRoute : pRoutes) {
-                Button mBtn = createActionButton(ctx, targetRoute.shortLabel, "#FFFFFF", "#1E293B");
-                mBtn.setTextSize(11.5f);
-                mBtn.setMinWidth(0);
-                mBtn.setMinimumWidth(0);
-                mBtn.setPadding(dp(ctx, 9), 0, dp(ctx, 9), 0);
-                LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 28));
-                mlp.rightMargin = dp(ctx, 6);
-                allModelBtns.add(mBtn);
-                allModelRoutes.add(targetRoute);
-                allModelHasKey.add(hasKey);
-
-                mBtn.setOnClickListener(v -> {
-                    if (!cfg.isProviderReady(prov)) {
-                        Toast.makeText(ctx, "请先配置「" + targetRoute.providerName + "」API Key"
-                                + (ModelStore.PROVIDER_CUSTOM.equals(prov.id) ? " 与接口地址" : ""), Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    if (isRetrying[0]) return;
-                    isRetrying[0] = true;
-                    btnToggleRetry.setEnabled(false);
-                    btnToggleRetry.setText("⏳ 重识中");
-                    retryPanel.setVisibility(View.GONE);
-                    final String tag = OcrRouter.formatTitleTag(targetRoute);
-                    tvTitle.setText("⏳ 正在用 [" + tag + "] 重识...");
-                    lastStatusCopyRef[0] = "";
-                    retryStatusBar.setBackgroundColor(Color.parseColor("#EFF6FF"));
-                    tvRetryStatus.setTextColor(Color.parseColor("#1D4ED8"));
-                    tvRetryStatus.setText("⏳ 正在请求 " + tag + " 重新识别...");
-                    btnCopyStatus.setVisibility(View.GONE);
-                    retryStatusBar.setVisibility(View.VISIBLE);
-                    new Thread(() -> {
-                        try {
-                            String raw = OcrRouter.callRoute(cachedImage, targetRoute, cfg, retryConnRef, () -> dismissed[0]);
-                            String cleaned = OcrRouter.cleanOcrResult(raw);
-                            if (cleaned.isEmpty()) throw new Exception("未提取到文字");
-                            mainHandler.post(() -> {
-                                if (dismissed[0]) return;
-                                currentTitleRef[0] = tag;
-                                currentRouteKeyRef[0] = targetRoute.routeKey;
-                                refreshBtnHighlights.run();
-                                etResult.setText(cleaned);
-                                tvTitle.setText("⠿ [" + tag + "]");
-                                btnToggleRetry.setEnabled(true);
-                                btnToggleRetry.setText("🔄 换模型");
-                                lastStatusCopyRef[0] = cleaned;
-                                retryStatusBar.setBackgroundColor(Color.parseColor("#ECFDF5"));
-                                tvRetryStatus.setTextColor(Color.parseColor("#047857"));
-                                tvRetryStatus.setText("✅ 已切换为 " + tag + " 重新识别并复制");
-                                btnCopyStatus.setVisibility(View.GONE);
-                                retryStatusBar.setVisibility(View.VISIBLE);
-                                copyText(ctx, cleaned, "✅ 已用 " + targetRoute.shortLabel + " 重新识别！");
-                                isRetrying[0] = false;
-                            });
-                        } catch (Throwable e) {
+            chip.setOnClickListener(v -> {
+                if (!cfg.isProviderReady(prov)) {
+                    Toast.makeText(ctx, "请先配置「" + targetRoute.providerName + "」API Key"
+                            + (ModelStore.PROVIDER_CUSTOM.equals(prov.id) ? " 与接口地址" : ""), Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (isRetrying[0]) return;
+                isRetrying[0] = true;
+                retryPanel.setVisibility(View.GONE);
+                tvModelChip.setText("重识中 · " + targetRoute.shortLabel);
+                lastStatusCopyRef[0] = "";
+                retryStatusBar.setBackgroundColor(Color.parseColor("#EFF6FF"));
+                tvRetryStatus.setTextColor(Color.parseColor("#1D4ED8"));
+                tvRetryStatus.setText("正在使用 " + targetRoute.shortLabel + " 重新识别...");
+                btnCopyStatus.setVisibility(View.GONE);
+                retryStatusBar.setVisibility(View.VISIBLE);
+                new Thread(() -> {
+                    try {
+                        String raw = OcrRouter.callRoute(cachedImage, targetRoute, cfg, retryConnRef, () -> dismissed[0]);
+                        String cleaned = OcrRouter.cleanOcrResult(raw);
+                        if (cleaned.isEmpty()) throw new Exception("未提取到文字");
+                        mainHandler.post(() -> {
                             if (dismissed[0]) return;
-                            final String errMsg = (e.getMessage() != null && !e.getMessage().trim().isEmpty())
-                                    ? e.getMessage().trim()
-                                    : e.getClass().getSimpleName();
-                            mainHandler.post(() -> {
-                                if (dismissed[0]) return;
-                                tvTitle.setText("⠿ [" + currentTitleRef[0] + "]");
-                                btnToggleRetry.setEnabled(true);
-                                btnToggleRetry.setText("🔄 换模型");
-                                String fullErr = "❌ " + targetRoute.shortLabel + " 重识失败: " + errMsg;
-                                lastStatusCopyRef[0] = fullErr;
-                                retryStatusBar.setBackgroundColor(Color.parseColor("#FEF2F2"));
-                                tvRetryStatus.setTextColor(Color.parseColor("#B91C1C"));
-                                tvRetryStatus.setText(fullErr);
-                                btnCopyStatus.setVisibility(View.VISIBLE);
-                                retryStatusBar.setVisibility(View.VISIBLE);
-                                isRetrying[0] = false;
-                            });
-                        }
-                    }).start();
-                });
-                btnRow.addView(mBtn, mlp);
-            }
-            providerRowViews.add(oneRow);
+                            currentShortRef[0] = targetRoute.shortLabel;
+                            currentRouteKeyRef[0] = targetRoute.routeKey;
+                            refreshChipHighlights.run();
+                            etResult.setText(cleaned);
+                            tvModelChip.setText(currentShortRef[0] + " ▾");
+                            lastStatusCopyRef[0] = cleaned;
+                            retryStatusBar.setBackgroundColor(Color.parseColor("#ECFDF5"));
+                            tvRetryStatus.setTextColor(Color.parseColor("#047857"));
+                            tvRetryStatus.setText("已切换为 " + targetRoute.shortLabel + " 并自动复制");
+                            btnCopyStatus.setVisibility(View.GONE);
+                            retryStatusBar.setVisibility(View.VISIBLE);
+                            copyText(ctx, cleaned, null);
+                            isRetrying[0] = false;
+                            mainHandler.postDelayed(() -> {
+                                if (!dismissed[0] && !isRetrying[0]) {
+                                    retryStatusBar.setVisibility(View.GONE);
+                                }
+                            }, 2000);
+                        });
+                    } catch (Throwable e) {
+                        if (dismissed[0]) return;
+                        final String errMsg = (e.getMessage() != null && !e.getMessage().trim().isEmpty())
+                                ? e.getMessage().trim()
+                                : e.getClass().getSimpleName();
+                        mainHandler.post(() -> {
+                            if (dismissed[0]) return;
+                            tvModelChip.setText(currentShortRef[0] + " ▾");
+                            String fullErr = targetRoute.shortLabel + " 重识失败: " + errMsg;
+                            lastStatusCopyRef[0] = fullErr;
+                            retryStatusBar.setBackgroundColor(Color.parseColor("#FEF2F2"));
+                            tvRetryStatus.setTextColor(Color.parseColor("#B91C1C"));
+                            tvRetryStatus.setText(fullErr);
+                            btnCopyStatus.setVisibility(View.VISIBLE);
+                            retryStatusBar.setVisibility(View.VISIBLE);
+                            isRetrying[0] = false;
+                        });
+                    }
+                }).start();
+            });
+            chipRow.addView(chip, mlp);
         }
-        refreshBtnHighlights.run();
+        refreshChipHighlights.run();
 
-        for (int i = 0; i < providerRowViews.size(); i++) {
-            retryPanel.addView(providerRowViews.get(i), new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            if (i < providerRowViews.size() - 1) {
-                View divider = new View(ctx);
-                divider.setBackgroundColor(Color.parseColor("#E2E8F0"));
-                retryPanel.addView(divider, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, 1));
-            }
-        }
-
-        btnToggleRetry.setOnClickListener(v ->
-                retryPanel.setVisibility(retryPanel.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
+        tvModelChip.setOnClickListener(v -> {
+            if (isRetrying[0]) return;
+            boolean show = retryPanel.getVisibility() != View.VISIBLE;
+            retryPanel.setVisibility(show ? View.VISIBLE : View.GONE);
+            tvModelChip.setText(currentShortRef[0] + (show ? " ▴" : " ▾"));
+        });
 
         card.setOnTouchListener((v, event) -> {
             if (event.getAction() == MotionEvent.ACTION_OUTSIDE) {
@@ -985,46 +1000,53 @@ public class MainActivity extends Activity {
             return false;
         });
 
-        // 3. 底部操作栏（复制 / 🌐 AI Studio / 分享） + 右下角缩放手柄
+        // 3. 轻量底部工具条（字数统计 + 统一风格胶囊操作 + 精致矢量缩放角标）
+        card.addView(UiKit.hairline(ctx, 0));
+
         LinearLayout footer = new LinearLayout(ctx);
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setGravity(Gravity.CENTER_VERTICAL);
-        footer.setPadding(dp(ctx, 6), dp(ctx, 6), dp(ctx, 4), dp(ctx, 8));
+        footer.setPadding(dp(ctx, 12), dp(ctx, 7), dp(ctx, 4), dp(ctx, 7));
 
         GradientDrawable footerBg = new GradientDrawable();
-        footerBg.setColor(Color.parseColor("#F8FAFC"));
+        footerBg.setColor(Color.parseColor("#FAFBFC"));
         footerBg.setCornerRadii(new float[]{0, 0, 0, 0, r, r, r, r});
         footer.setBackground(footerBg);
 
-        Button btnCopyOnly = createActionButton(ctx, "复制", "#E2E8F0", "#1E293B");
-        btnCopyOnly.setTextSize(12);
-        btnCopyOnly.setSingleLine(true);
-        btnCopyOnly.setOnClickListener(v -> {
-            String edited = etResult.getText().toString().trim();
-            copyText(ctx, edited, "✅ 已复制到剪贴板！");
-            closeWindow.run();
-        });
-        LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, dp(ctx, 40), 0.85f);
-        b1Lp.rightMargin = dp(ctx, 6);
-        footer.addView(btnCopyOnly, b1Lp);
+        final TextView tvCount = UiKit.text(ctx, initialText.length() + " 字 · 已复制", 11.5f, "#94A3B8", false);
+        tvCount.setSingleLine(true);
+        footer.addView(tvCount, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button btnAiStudio = createActionButton(ctx, "🌐AI Studio", "#0F766E", "#FFFFFF");
-        btnAiStudio.setTextSize(12);
+        etResult.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                tvCount.setText((s == null ? 0 : s.length()) + " 字");
+            }
+        });
+
+        Button btnAiStudio = UiKit.pillButton(ctx, "AI Studio", "#F1F5F9", "#334155", "#E2E8F0");
+        btnAiStudio.setTextSize(12f);
         btnAiStudio.setSingleLine(true);
         btnAiStudio.setOnClickListener(v -> {
             String edited = etResult.getText().toString().trim();
-            copyText(ctx, edited, "✅ 已复制题目，去 AI Studio 粘贴即可！");
+            copyText(ctx, edited, "已复制，去 AI Studio 粘贴即可");
             Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(AI_STUDIO_URL));
             webIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             ctx.startActivity(webIntent);
             closeWindow.run();
         });
-        LinearLayout.LayoutParams b3Lp = new LinearLayout.LayoutParams(0, dp(ctx, 40), 1.25f);
-        b3Lp.rightMargin = dp(ctx, 6);
-        footer.addView(btnAiStudio, b3Lp);
+        LinearLayout.LayoutParams aiLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 32));
+        aiLp.rightMargin = dp(ctx, 6);
+        footer.addView(btnAiStudio, aiLp);
 
-        Button btnShare = createActionButton(ctx, "分享", "#475569", "#FFFFFF");
-        btnShare.setTextSize(12);
+        Button btnShare = UiKit.pillButton(ctx, "分享", "#F1F5F9", "#334155", "#E2E8F0");
+        btnShare.setTextSize(12f);
         btnShare.setSingleLine(true);
         btnShare.setOnClickListener(v -> {
             String edited = etResult.getText().toString().trim();
@@ -1032,22 +1054,29 @@ public class MainActivity extends Activity {
             Intent share = new Intent(Intent.ACTION_SEND);
             share.setType("text/plain");
             share.putExtra(Intent.EXTRA_TEXT, edited);
-            Intent chooser = Intent.createChooser(share, "分享题目到 Gemini / DeepSeek");
+            Intent chooser = Intent.createChooser(share, "分享题目");
             chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             ctx.startActivity(chooser);
             closeWindow.run();
         });
-        LinearLayout.LayoutParams b4Lp = new LinearLayout.LayoutParams(0, dp(ctx, 40), 0.85f);
-        b4Lp.rightMargin = dp(ctx, 3);
-        footer.addView(btnShare, b4Lp);
+        LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 32));
+        shLp.rightMargin = dp(ctx, 6);
+        footer.addView(btnShare, shLp);
 
-        TextView resizeGrip = new TextView(ctx);
-        resizeGrip.setText("◢");
-        resizeGrip.setTextColor(Color.parseColor("#64748B"));
-        resizeGrip.setTextSize(18);
-        resizeGrip.setGravity(Gravity.BOTTOM | Gravity.END);
-        resizeGrip.setPadding(dp(ctx, 4), dp(ctx, 8), dp(ctx, 4), dp(ctx, 2));
-        footer.addView(resizeGrip, new LinearLayout.LayoutParams(dp(ctx, 30), dp(ctx, 40)));
+        Button btnCopyOnly = UiKit.pillButton(ctx, "复制", UiKit.BLUE, "#FFFFFF", null);
+        btnCopyOnly.setTextSize(12f);
+        btnCopyOnly.setSingleLine(true);
+        btnCopyOnly.setOnClickListener(v -> {
+            String edited = etResult.getText().toString().trim();
+            copyText(ctx, edited, "已复制到剪贴板");
+            closeWindow.run();
+        });
+        LinearLayout.LayoutParams cpLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 32));
+        cpLp.rightMargin = dp(ctx, 2);
+        footer.addView(btnCopyOnly, cpLp);
+
+        View resizeGrip = UiKit.createResizeGripView(ctx);
+        footer.addView(resizeGrip, new LinearLayout.LayoutParams(dp(ctx, 26), dp(ctx, 32)));
 
         card.addView(footer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1107,7 +1136,7 @@ public class MainActivity extends Activity {
                         int dx = Math.round(event.getRawX() - startRawX);
                         int dy = Math.round(event.getRawY() - startRawY);
                         int nw = clamp(startW + dx, dp(ctx, 300), screenW - dp(ctx, 12));
-                        int nh = clamp(startH + dy, dp(ctx, 240), screenH - statusBarH - dp(ctx, 16));
+                        int nh = clamp(startH + dy, dp(ctx, 220), screenH - statusBarH - dp(ctx, 16));
                         controller.update(controller.getX(), controller.getY(), nw, nh);
                         return true;
                     case MotionEvent.ACTION_UP:
