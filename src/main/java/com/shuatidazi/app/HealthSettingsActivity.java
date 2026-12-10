@@ -2,25 +2,46 @@ package com.shuatidazi.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-/** 健康护脊提醒（久坐定时）设置页：数值配置、一键复位、拉伸清单。 */
+import java.util.ArrayList;
+import java.util.List;
+
+/** 健康护脊提醒（久坐定时）设置页：7/30天专注热力图、多场景预设、护眼20-20-20、数值配置、拉伸清单。 */
 public class HealthSettingsActivity extends Activity {
-    private CheckBox cbEnabled, cbDock, cbAlt;
+    private CheckBox cbEnabled, cbDock, cbAlt, cbEyeCare;
     private EditText etFocus, etWarn, etRest, etIdle, etSnoozeMin, etSnoozeMax, etStretch;
     private Button btnPosture;
+
+    // 专注统计视图
+    private Button btnTab7, btnTab30;
+    private TextView tvKpiToday, tvKpiTotalLabel, tvKpiTotal, tvKpiStreak, tvChartDetail;
+    private FocusStatsChartView chartView;
+    private int statsRangeDays = 7;
+
+    // 模考免打扰状态栏
+    private LinearLayout dndActiveBanner;
+    private TextView tvDndActive;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -44,10 +65,14 @@ public class HealthSettingsActivity extends Activity {
         sv.addView(body);
         root.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // 卡片 1：开关
+        // 卡片 0：7/30 天专注统计 & 热力图
+        body.addView(buildStatsCard(), UiKit.matchWrap(this, 0));
+
+        // 卡片 1：开关（含护眼 20-20-20）
         LinearLayout c1 = UiKit.card(this);
         cbEnabled = check("开启久坐提醒（需无障碍服务 + 悬浮窗权限）", c.enabled, c1);
         cbDock = check("悬浮球显示已学时长 / 预警变色", c.dockLink, c1);
+        cbEyeCare = check("护眼 20-20-20 轻提醒（每 20 分钟悬浮球温和闪烁，提醒远眺 20 秒）", c.eyeCare20, c1);
         cbAlt = check("休息后交替推荐「坐姿学习 ↔ 站立学习」", c.postureAlt, c1);
         btnPosture = UiKit.button(this, postureText(), "#E2E8F0", "#334155");
         btnPosture.setTextSize(12.5f);
@@ -58,9 +83,12 @@ public class HealthSettingsActivity extends Activity {
         LinearLayout.LayoutParams bp = UiKit.matchWrap(this, 8);
         bp.height = UiKit.dp(this, 38);
         c1.addView(btnPosture, bp);
-        body.addView(c1, UiKit.matchWrap(this, 0));
+        body.addView(c1, UiKit.matchWrap(this, 12));
 
-        // 卡片 2：时间参数
+        // 卡片 2：多场景专注预设（日常节奏 + 模考免打扰）
+        body.addView(buildPresetsCard(), UiKit.matchWrap(this, 12));
+
+        // 卡片 3：时间参数
         LinearLayout c2 = UiKit.card(this);
         c2.addView(UiKit.text(this, "时间参数", 14.5f, UiKit.TEXT_MAIN, true));
         etFocus = numRow(c2, "单轮专注时长（分钟）", c.focusMin);
@@ -71,7 +99,7 @@ public class HealthSettingsActivity extends Activity {
         etSnoozeMax = numRow(c2, "单轮最多推迟次数（0=禁止推迟）", c.snoozeMax);
         body.addView(c2, UiKit.matchWrap(this, 12));
 
-        // 卡片 3：拉伸清单
+        // 卡片 4：拉伸清单
         LinearLayout c3 = UiKit.card(this);
         c3.addView(UiKit.text(this, "自定义拉伸清单（一行一条）", 14.5f, UiKit.TEXT_MAIN, true));
         etStretch = new EditText(this);
@@ -91,6 +119,250 @@ public class HealthSettingsActivity extends Activity {
         body.addView(c3, UiKit.matchWrap(this, 12));
 
         setContentView(root);
+        refreshStatsCard();
+        refreshDndBanner();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshStatsCard();
+        refreshDndBanner();
+    }
+
+    // ---------------- 7/30 天专注统计卡片 ----------------
+
+    private View buildStatsCard() {
+        LinearLayout card = UiKit.card(this);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(UiKit.text(this, "📊 专注统计", 15f, UiKit.TEXT_MAIN, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        btnTab7 = UiKit.pillButton(this, "近 7 天", UiKit.BLUE, "#FFFFFF", null);
+        btnTab7.setOnClickListener(v -> {
+            statsRangeDays = 7;
+            refreshStatsCard();
+        });
+        LinearLayout.LayoutParams t7Lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 28));
+        t7Lp.rightMargin = UiKit.dp(this, 6);
+        header.addView(btnTab7, t7Lp);
+
+        btnTab30 = UiKit.pillButton(this, "近 30 天", "#F1F5F9", "#475569", "#E2E8F0");
+        btnTab30.setOnClickListener(v -> {
+            statsRangeDays = 30;
+            refreshStatsCard();
+        });
+        header.addView(btnTab30, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 28)));
+        card.addView(header);
+
+        // KPI 摘要行
+        LinearLayout kpiRow = new LinearLayout(this);
+        kpiRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        tvKpiToday = addKpiBox(kpiRow, "今日专注", "0分钟", 0);
+        LinearLayout totalBox = new LinearLayout(this);
+        totalBox.setOrientation(LinearLayout.VERTICAL);
+        totalBox.setGravity(Gravity.CENTER);
+        totalBox.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 8), UiKit.dp(this, 6), UiKit.dp(this, 8));
+        totalBox.setBackground(UiKit.rounded(this, "#F8FAFC", 10, "#E2E8F0"));
+        tvKpiTotalLabel = UiKit.text(this, "近7天总计", 11f, UiKit.TEXT_SUB, false);
+        tvKpiTotalLabel.setGravity(Gravity.CENTER);
+        tvKpiTotal = UiKit.text(this, "0分钟", 14.5f, UiKit.BLUE, true);
+        tvKpiTotal.setGravity(Gravity.CENTER);
+        totalBox.addView(tvKpiTotalLabel);
+        totalBox.addView(tvKpiTotal, UiKit.matchWrap(this, 2));
+        LinearLayout.LayoutParams tbLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tbLp.leftMargin = UiKit.dp(this, 8);
+        kpiRow.addView(totalBox, tbLp);
+
+        tvKpiStreak = addKpiBox(kpiRow, "连续打卡", "0 天", 8);
+        card.addView(kpiRow, UiKit.matchWrap(this, 10));
+
+        // 图表 / 热力图画布
+        chartView = new FocusStatsChartView(this, stat -> {
+            if (stat != null && tvChartDetail != null) {
+                tvChartDetail.setText(formatDayDetail(stat));
+            }
+        });
+        LinearLayout.LayoutParams chartLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 170));
+        chartLp.topMargin = UiKit.dp(this, 10);
+        card.addView(chartView, chartLp);
+
+        tvChartDetail = UiKit.text(this, "点击柱子或方格查看当日详情", 12f, UiKit.TEXT_SUB, false);
+        tvChartDetail.setGravity(Gravity.CENTER);
+        card.addView(tvChartDetail, UiKit.matchWrap(this, 6));
+
+        return card;
+    }
+
+    private TextView addKpiBox(LinearLayout parent, String label, String val, int leftMarginDp) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 8), UiKit.dp(this, 6), UiKit.dp(this, 8));
+        box.setBackground(UiKit.rounded(this, "#F8FAFC", 10, "#E2E8F0"));
+        TextView tvL = UiKit.text(this, label, 11f, UiKit.TEXT_SUB, false);
+        tvL.setGravity(Gravity.CENTER);
+        TextView tvV = UiKit.text(this, val, 14.5f, UiKit.TEXT_MAIN, true);
+        tvV.setGravity(Gravity.CENTER);
+        box.addView(tvL);
+        box.addView(tvV, UiKit.matchWrap(this, 2));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        if (leftMarginDp > 0) lp.leftMargin = UiKit.dp(this, leftMarginDp);
+        parent.addView(box, lp);
+        return tvV;
+    }
+
+    private void refreshStatsCard() {
+        if (chartView == null) return;
+        boolean is7 = (statsRangeDays == 7);
+        btnTab7.setBackground(UiKit.rounded(this, is7 ? UiKit.BLUE : "#F1F5F9", 18, is7 ? null : "#E2E8F0"));
+        btnTab7.setTextColor(Color.parseColor(is7 ? "#FFFFFF" : "#475569"));
+        btnTab30.setBackground(UiKit.rounded(this, !is7 ? UiKit.BLUE : "#F1F5F9", 18, !is7 ? null : "#E2E8F0"));
+        btnTab30.setTextColor(Color.parseColor(!is7 ? "#FFFFFF" : "#475569"));
+
+        List<HealthReminder.DayStat> stats = HealthReminder.getRecentDayStats(this, statsRangeDays);
+        long totalMs = 0L;
+        int totalRounds = 0;
+        for (HealthReminder.DayStat s : stats) {
+            totalMs += s.focusMs;
+            totalRounds += s.rounds;
+        }
+        long todayMs = HealthReminder.getTodayFocusMs(this);
+        int streak = HealthReminder.getStreakDays(this);
+
+        tvKpiToday.setText(HealthReminder.formatDurationShort(todayMs));
+        tvKpiTotalLabel.setText(is7 ? "近7天总计" : "近30天总计");
+        tvKpiTotal.setText(HealthReminder.formatDurationShort(totalMs));
+        tvKpiStreak.setText(streak + " 天");
+
+        ViewGroup.LayoutParams lp = chartView.getLayoutParams();
+        lp.height = UiKit.dp(this, is7 ? 164 : 210);
+        chartView.setLayoutParams(lp);
+        chartView.setData(stats, !is7);
+
+        if (!stats.isEmpty()) {
+            HealthReminder.DayStat latest = stats.get(stats.size() - 1);
+            String summary = formatDayDetail(latest);
+            if (totalRounds > 0) {
+                summary += "  ·  区间共 " + totalRounds + " 轮";
+            }
+            tvChartDetail.setText(summary);
+        }
+    }
+
+    private String formatDayDetail(HealthReminder.DayStat stat) {
+        String shortDate = stat.date.length() >= 10 ? stat.date.substring(5) : stat.date;
+        if (stat.focusMs <= 0L && stat.rounds <= 0) {
+            return shortDate + "：暂无专注记录";
+        }
+        String s = shortDate + "：专注 " + HealthReminder.formatDurationShort(stat.focusMs);
+        if (stat.rounds > 0) s += " · " + stat.rounds + " 轮";
+        return s;
+    }
+
+    // ---------------- 多场景专注预设卡片 ----------------
+
+    private View buildPresetsCard() {
+        LinearLayout card = UiKit.card(this);
+        card.addView(UiKit.text(this, "🎯 多场景专注预设", 14.5f, UiKit.TEXT_MAIN, true));
+
+        // 1. 日常专注节奏
+        card.addView(UiKit.text(this, "日常节奏（点击一键填入下方参数）", 12f, UiKit.TEXT_SUB, false),
+                UiKit.matchWrap(this, 6));
+        HorizontalScrollView hsv1 = new HorizontalScrollView(this);
+        hsv1.setHorizontalScrollBarEnabled(false);
+        LinearLayout focusRow = new LinearLayout(this);
+        focusRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < HealthReminder.FOCUS_PRESETS.length; i++) {
+            final HealthReminder.FocusPreset p = HealthReminder.FOCUS_PRESETS[i];
+            Button b = UiKit.pillButton(this, p.name + " · " + p.desc, "#EFF6FF", "#1D4ED8", "#BFDBFE");
+            b.setOnClickListener(v -> applyFocusPreset(p));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34));
+            if (i > 0) lp.leftMargin = UiKit.dp(this, 8);
+            focusRow.addView(b, lp);
+        }
+        hsv1.addView(focusRow);
+        card.addView(hsv1, UiKit.matchWrap(this, 6));
+
+        // 2. 模考免打扰预设
+        card.addView(UiKit.text(this, "模考免打扰（期间暂停弹窗，不影响日常参数）", 12f, UiKit.TEXT_SUB, false),
+                UiKit.matchWrap(this, 10));
+        HorizontalScrollView hsv2 = new HorizontalScrollView(this);
+        hsv2.setHorizontalScrollBarEnabled(false);
+        LinearLayout examRow = new LinearLayout(this);
+        examRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < HealthReminder.EXAM_DND_PRESETS.length; i++) {
+            final HealthReminder.ExamDndPreset p = HealthReminder.EXAM_DND_PRESETS[i];
+            Button b = UiKit.pillButton(this, "🔕 " + p.name + " " + p.minutes + "m", "#FFFBEB", "#B45309", "#FDE68A");
+            b.setOnClickListener(v -> startExamPreset(p));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34));
+            if (i > 0) lp.leftMargin = UiKit.dp(this, 8);
+            examRow.addView(b, lp);
+        }
+        hsv2.addView(examRow);
+        card.addView(hsv2, UiKit.matchWrap(this, 6));
+
+        // 当前免打扰状态提示条
+        dndActiveBanner = new LinearLayout(this);
+        dndActiveBanner.setOrientation(LinearLayout.HORIZONTAL);
+        dndActiveBanner.setGravity(Gravity.CENTER_VERTICAL);
+        dndActiveBanner.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10), UiKit.dp(this, 8));
+        dndActiveBanner.setBackground(UiKit.rounded(this, "#FEF3C7", 10, "#FCD34D"));
+        tvDndActive = UiKit.text(this, "", 12.5f, "#92400E", true);
+        dndActiveBanner.addView(tvDndActive, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button btnEndDnd = UiKit.smallButton(this, "🔔 结束", "#DCFCE7", "#15803D");
+        btnEndDnd.setOnClickListener(v -> {
+            HealthReminder.cancelDnd();
+            refreshDndBanner();
+        });
+        dndActiveBanner.addView(btnEndDnd, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 28)));
+        dndActiveBanner.setVisibility(View.GONE);
+        card.addView(dndActiveBanner, UiKit.matchWrap(this, 8));
+
+        return card;
+    }
+
+    private void applyFocusPreset(HealthReminder.FocusPreset p) {
+        etFocus.setText(String.valueOf(p.focusMin));
+        etWarn.setText(String.valueOf(p.warnMin));
+        etRest.setText(String.valueOf(p.restMin));
+        etIdle.setText(String.valueOf(p.idleMin));
+        etSnoozeMin.setText(String.valueOf(p.snoozeMin));
+        etSnoozeMax.setText(String.valueOf(p.snoozeMax));
+        save();
+        Toast.makeText(this, "✅ 已切换为「" + p.name + "」（" + p.desc + "）", Toast.LENGTH_SHORT).show();
+    }
+
+    private void startExamPreset(HealthReminder.ExamDndPreset p) {
+        if (!cbEnabled.isChecked()) {
+            cbEnabled.setChecked(true);
+            save();
+        }
+        if (!ShortcutAccessibilityService.isRunning()) {
+            Toast.makeText(this, "请先在首页开启无障碍服务，再启用模考免打扰", Toast.LENGTH_LONG).show();
+            return;
+        }
+        HealthReminder.startDnd(p.minutes, p.name);
+        refreshDndBanner();
+    }
+
+    private void refreshDndBanner() {
+        if (dndActiveBanner == null || tvDndActive == null) return;
+        if (HealthReminder.isDndActive()) {
+            long leftMin = Math.max(1L, (HealthReminder.getDndRemainingMs() + 59999L) / 60000L);
+            tvDndActive.setText("🔕 " + HealthReminder.getDndLabel() + "进行中 · 剩余 " + leftMin + " 分钟");
+            dndActiveBanner.setVisibility(View.VISIBLE);
+        } else {
+            dndActiveBanner.setVisibility(View.GONE);
+        }
     }
 
     private LinearLayout.LayoutParams rowBtnLp(int leftMargin) {
@@ -153,6 +425,7 @@ public class HealthSettingsActivity extends Activity {
                     etSnoozeMax.setText(String.valueOf(def.snoozeMax));
                     cbDock.setChecked(def.dockLink);
                     cbAlt.setChecked(def.postureAlt);
+                    cbEyeCare.setChecked(def.eyeCare20);
                     Toast.makeText(this, "✅ 已复位为默认值", Toast.LENGTH_SHORT).show();
                 })
                 .setNegativeButton("取消", null)
@@ -178,6 +451,7 @@ public class HealthSettingsActivity extends Activity {
         c.snoozeMax = parse(etSnoozeMax, 2, 0);
         c.dockLink = cbDock.isChecked();
         c.postureAlt = cbAlt.isChecked();
+        c.eyeCare20 = cbEyeCare.isChecked();
         c.stretch = etStretch.getText().toString();
         HealthReminder.saveConfig(this, c);
         if (isFinishing() && c.enabled) {
@@ -186,6 +460,238 @@ public class HealthSettingsActivity extends Activity {
             } else if (!ShortcutAccessibilityService.isRunning()) {
                 Toast.makeText(this, "久坐提醒需要开启无障碍服务才会计时（首页有权限向导）", Toast.LENGTH_LONG).show();
             }
+        }
+    }
+
+    // ---------------- 纯原生 7天柱状图 / 30天热力图 ----------------
+
+    private interface OnStatSelectedListener {
+        void onSelected(HealthReminder.DayStat stat);
+    }
+
+    private static final class FocusStatsChartView extends View {
+        private static final int[] HEAT_COLORS = {
+                Color.parseColor("#F1F5F9"), // 0 分钟
+                Color.parseColor("#DBEAFE"), // 1 - 29 分钟
+                Color.parseColor("#93C5FD"), // 30 - 59 分钟
+                Color.parseColor("#3B82F6"), // 60 - 119 分钟
+                Color.parseColor("#1D4ED8")  // >= 120 分钟
+        };
+
+        private final OnStatSelectedListener listener;
+        private List<HealthReminder.DayStat> data = new ArrayList<>();
+        private boolean heatmapMode = false;
+        private int selectedIndex = -1;
+        private final List<RectF> hitRects = new ArrayList<>();
+
+        private final Paint barPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint gridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint valPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float density;
+
+        FocusStatsChartView(Context ctx, OnStatSelectedListener listener) {
+            super(ctx);
+            this.listener = listener;
+            this.density = ctx.getResources().getDisplayMetrics().density;
+
+            barPaint.setStyle(Paint.Style.FILL);
+            gridPaint.setColor(Color.parseColor("#E2E8F0"));
+            gridPaint.setStrokeWidth(Math.max(1f, density * 0.8f));
+
+            borderPaint.setStyle(Paint.Style.STROKE);
+            borderPaint.setColor(Color.parseColor("#0F172A"));
+            borderPaint.setStrokeWidth(Math.max(2f, density * 1.6f));
+
+            labelPaint.setColor(Color.parseColor("#64748B"));
+            labelPaint.setTextAlign(Paint.Align.CENTER);
+            labelPaint.setTextSize(10.5f * density);
+
+            valPaint.setColor(Color.parseColor("#334155"));
+            valPaint.setTextAlign(Paint.Align.CENTER);
+            valPaint.setTextSize(10f * density);
+            valPaint.setTypeface(Typeface.DEFAULT_BOLD);
+        }
+
+        void setData(List<HealthReminder.DayStat> list, boolean heatmap) {
+            this.data = (list == null) ? new ArrayList<>() : list;
+            this.heatmapMode = heatmap;
+            this.selectedIndex = this.data.isEmpty() ? -1 : this.data.size() - 1;
+            invalidate();
+        }
+
+        private float dp(float v) { return v * density; }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            hitRects.clear();
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0 || data.isEmpty()) return;
+            if (heatmapMode) {
+                drawHeatmap30(canvas, w, h);
+            } else {
+                drawBarChart7(canvas, w, h);
+            }
+        }
+
+        private void drawBarChart7(Canvas canvas, int w, int h) {
+            int n = data.size();
+            float padL = dp(8);
+            float padR = dp(8);
+            float padTop = dp(22);
+            float padBottom = dp(24);
+            float chartW = Math.max(1f, w - padL - padR);
+            float chartH = Math.max(1f, h - padTop - padBottom);
+            float baseY = padTop + chartH;
+
+            // 参考横线（底部 + 中位）
+            canvas.drawLine(padL, baseY, w - padR, baseY, gridPaint);
+            canvas.drawLine(padL, padTop + chartH * 0.5f, w - padR, padTop + chartH * 0.5f, gridPaint);
+
+            long maxMin = 60L;
+            for (HealthReminder.DayStat st : data) {
+                long m = st.focusMs / 60000L;
+                if (m > maxMin) maxMin = m;
+            }
+
+            float slotW = chartW / n;
+            float barW = Math.min(dp(30), slotW * 0.54f);
+            float r = dp(6);
+
+            for (int i = 0; i < n; i++) {
+                HealthReminder.DayStat st = data.get(i);
+                long mins = st.focusMs / 60000L;
+                float cx = padL + slotW * (i + 0.5f);
+                float ratio = (float) mins / maxMin;
+                float barH = mins <= 0 ? dp(4) : Math.max(dp(8), chartH * ratio);
+                RectF rect = new RectF(cx - barW * 0.5f, baseY - barH, cx + barW * 0.5f, baseY);
+
+                boolean isToday = (i == n - 1);
+                boolean isSel = (i == selectedIndex);
+                if (mins <= 0) {
+                    barPaint.setColor(Color.parseColor("#E2E8F0"));
+                } else if (isToday) {
+                    barPaint.setColor(Color.parseColor("#2563EB"));
+                } else {
+                    barPaint.setColor(Color.parseColor("#60A5FA"));
+                }
+                canvas.drawRoundRect(rect, r, r, barPaint);
+                if (isSel) {
+                    borderPaint.setColor(Color.parseColor("#0F172A"));
+                    canvas.drawRoundRect(rect, r, r, borderPaint);
+                }
+
+                // 点击热区扩大到整列
+                hitRects.add(new RectF(cx - slotW * 0.5f, padTop, cx + slotW * 0.5f, h));
+
+                // 顶部时长数字
+                if (mins > 0) {
+                    String txt = mins >= 60 ? String.format(java.util.Locale.US, "%.1fh", mins / 60f) : (mins + "m");
+                    valPaint.setColor(Color.parseColor(isToday ? "#1D4ED8" : "#475569"));
+                    canvas.drawText(txt, cx, rect.top - dp(5), valPaint);
+                }
+
+                // 底部日期标签
+                String dateLbl = isToday ? "今天" : (st.date.length() >= 10 ? st.date.substring(5) : st.date);
+                labelPaint.setColor(Color.parseColor(isToday ? "#1D4ED8" : "#64748B"));
+                labelPaint.setTypeface(isToday ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                canvas.drawText(dateLbl, cx, h - dp(6), labelPaint);
+            }
+            labelPaint.setTypeface(Typeface.DEFAULT);
+        }
+
+        private void drawHeatmap30(Canvas canvas, int w, int h) {
+            int n = data.size();
+            int cols = 10;
+            int rows = (n + cols - 1) / cols;
+            float legendH = dp(24);
+            float padX = dp(4);
+            float padTop = dp(4);
+            float gap = dp(6);
+
+            float availW = Math.max(1f, w - padX * 2 - gap * (cols - 1));
+            float availH = Math.max(1f, h - padTop - legendH - gap * (rows - 1));
+            float cellSize = Math.min(availW / cols, availH / rows);
+            float gridW = cellSize * cols + gap * (cols - 1);
+            float startX = (w - gridW) * 0.5f;
+            float startY = padTop + Math.max(0f, (availH - cellSize * rows - gap * (rows - 1)) * 0.5f);
+            float radius = Math.min(dp(6), cellSize * 0.22f);
+
+            Paint.FontMetrics fm = valPaint.getFontMetrics();
+            float textCenterOffset = -(fm.ascent + fm.descent) * 0.5f;
+
+            for (int i = 0; i < n; i++) {
+                HealthReminder.DayStat st = data.get(i);
+                int row = i / cols;
+                int col = i % cols;
+                float left = startX + col * (cellSize + gap);
+                float top = startY + row * (cellSize + gap);
+                RectF rect = new RectF(left, top, left + cellSize, top + cellSize);
+                hitRects.add(rect);
+
+                long mins = st.focusMs / 60000L;
+                int level = mins <= 0 ? 0 : (mins < 30 ? 1 : (mins < 60 ? 2 : (mins < 120 ? 3 : 4)));
+                barPaint.setColor(HEAT_COLORS[level]);
+                canvas.drawRoundRect(rect, radius, radius, barPaint);
+
+                boolean isToday = (i == n - 1);
+                boolean isSel = (i == selectedIndex);
+                if (isSel) {
+                    borderPaint.setColor(Color.parseColor("#0F172A"));
+                    canvas.drawRoundRect(rect, radius, radius, borderPaint);
+                } else if (isToday) {
+                    borderPaint.setColor(Color.parseColor("#2563EB"));
+                    canvas.drawRoundRect(rect, radius, radius, borderPaint);
+                }
+
+                // 格内显示日号（DD）
+                String dayNum = st.date.length() >= 10 ? st.date.substring(8) : "";
+                if (dayNum.startsWith("0")) dayNum = dayNum.substring(1);
+                valPaint.setColor(level >= 3 ? Color.WHITE : Color.parseColor("#475569"));
+                canvas.drawText(dayNum, rect.centerX(), rect.centerY() + textCenterOffset, valPaint);
+            }
+
+            // 底部图例：少 □□□□□ 多
+            float ly = h - dp(10);
+            float sq = dp(10);
+            float sqGap = dp(4);
+            float totalLegendW = dp(24) + HEAT_COLORS.length * sq + (HEAT_COLORS.length - 1) * sqGap + dp(24);
+            float lx = (w - totalLegendW) * 0.5f;
+
+            labelPaint.setColor(Color.parseColor("#64748B"));
+            labelPaint.setTextAlign(Paint.Align.RIGHT);
+            canvas.drawText("少", lx + dp(18), ly + dp(3.5f), labelPaint);
+            float curX = lx + dp(24);
+            for (int c : HEAT_COLORS) {
+                barPaint.setColor(c);
+                canvas.drawRoundRect(new RectF(curX, ly - sq * 0.5f, curX + sq, ly + sq * 0.5f), dp(2), dp(2), barPaint);
+                curX += sq + sqGap;
+            }
+            labelPaint.setTextAlign(Paint.Align.LEFT);
+            canvas.drawText("多", curX + dp(2), ly + dp(3.5f), labelPaint);
+            labelPaint.setTextAlign(Paint.Align.CENTER);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                float x = event.getX();
+                float y = event.getY();
+                for (int i = 0; i < hitRects.size() && i < data.size(); i++) {
+                    if (hitRects.get(i).contains(x, y)) {
+                        selectedIndex = i;
+                        invalidate();
+                        if (listener != null) {
+                            listener.onSelected(data.get(i));
+                        }
+                        return true;
+                    }
+                }
+            }
+            return super.onTouchEvent(event);
         }
     }
 }

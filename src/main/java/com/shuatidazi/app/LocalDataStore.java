@@ -12,7 +12,10 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -194,8 +197,22 @@ public final class LocalDataStore {
         health.put("snoozeMax", hc.snoozeMax);
         health.put("dockLink", hc.dockLink);
         health.put("postureAlt", hc.postureAlt);
+        health.put("eyeCare20", hc.eyeCare20);
         health.put("stretch", hc.stretch == null ? "" : hc.stretch);
         root.put("health", health);
+
+        // 3.5 按天专注统计历史
+        TreeMap<String, HealthReminder.DayStat> focusHistory = HealthReminder.loadFocusHistoryMap(ctx);
+        JSONObject histObj = new JSONObject();
+        for (Map.Entry<String, HealthReminder.DayStat> entry : focusHistory.entrySet()) {
+            HealthReminder.DayStat st = entry.getValue();
+            if (st == null || (st.focusMs <= 0L && st.rounds <= 0)) continue;
+            JSONObject dayObj = new JSONObject();
+            dayObj.put("ms", st.focusMs);
+            dayObj.put("r", st.rounds);
+            histObj.put(entry.getKey(), dayObj);
+        }
+        root.put("focusHistory", histObj);
 
         // 4. 倒数日
         JSONArray cdArr = new JSONArray();
@@ -325,8 +342,28 @@ public final class LocalDataStore {
                 hc.snoozeMax = Math.max(0, health.optInt("snoozeMax", d.snoozeMax));
                 hc.dockLink = health.optBoolean("dockLink", d.dockLink);
                 hc.postureAlt = health.optBoolean("postureAlt", d.postureAlt);
+                hc.eyeCare20 = health.optBoolean("eyeCare20", d.eyeCare20);
                 hc.stretch = health.optString("stretch", d.stretch);
                 HealthReminder.saveConfig(ctx, hc);
+            }
+
+            // 3.5 按天专注统计历史
+            JSONObject histObj = root.optJSONObject("focusHistory");
+            if (histObj != null) {
+                TreeMap<String, HealthReminder.DayStat> incoming = new TreeMap<>();
+                Iterator<String> it = histObj.keys();
+                while (it.hasNext()) {
+                    String day = it.next();
+                    if (day == null || day.length() != 10) continue;
+                    JSONObject item = histObj.optJSONObject(day);
+                    if (item == null) continue;
+                    long ms = Math.max(0L, Math.min(24L * 3600000L, item.optLong("ms", 0L)));
+                    int r = Math.max(0, item.optInt("r", 0));
+                    if (ms > 0L || r > 0) {
+                        incoming.put(day, new HealthReminder.DayStat(day, ms, r));
+                    }
+                }
+                HealthReminder.mergeFocusHistory(ctx, incoming);
             }
 
             // 4. 倒数日

@@ -85,7 +85,7 @@ public class HomeActivity extends Activity {
         menu.addView(divider());
         menu.addView(menuRow("💬", "常用语管理", "编辑 · 排序 · 自动本地持久化", PhraseManagerActivity.class));
         menu.addView(divider());
-        menu.addView(menuRow("🧘", "久坐提醒", "定时休息 · 拉伸清单 · 一键复位", HealthSettingsActivity.class));
+        menu.addView(menuRow("🧘", "久坐提醒", "专注热力图 · 场景预设 · 护眼提醒", HealthSettingsActivity.class));
         menu.addView(divider());
         menu.addView(menuRow("⏳", "倒数日", "考试日期倒计时 · 桌面小部件", CountdownActivity.class));
         menu.addView(divider());
@@ -208,9 +208,9 @@ public class HomeActivity extends Activity {
             subText = "久坐护脊提醒未开启 · 点击前往设置";
         } else if (dndOn) {
             long leftMin = Math.max(1L, (HealthReminder.getDndRemainingMs() + 59999L) / 60000L);
-            subText = "🔕 模考免打扰中（剩余 " + leftMin + " 分钟）";
+            subText = "🔕 " + HealthReminder.getDndLabel() + "中（剩余 " + leftMin + " 分钟）";
         } else {
-            subText = "🧘 久坐护脊计时运行中 · 点击调整参数";
+            subText = "🧘 久坐护脊计时运行中 · 点击查看统计与设置";
         }
         focusInfo.addView(UiKit.text(this, subText, 12, dndOn ? "#EA580C" : UiKit.TEXT_SUB, false),
                 UiKit.matchWrap(this, 2));
@@ -219,12 +219,16 @@ public class HomeActivity extends Activity {
         if (hrOn) {
             Button btnDnd = UiKit.smallButton(
                     this,
-                    dndOn ? "🔔 恢复" : "🔕 模考2h",
+                    dndOn ? "🔔 恢复" : "🔕 模考预设",
                     dndOn ? "#DCFCE7" : "#F1F5F9",
                     dndOn ? "#15803D" : "#334155");
             btnDnd.setOnClickListener(v -> {
-                HealthReminder.toggleDnd(this, 120);
-                renderDashboard();
+                if (HealthReminder.isDndActive()) {
+                    HealthReminder.cancelDnd();
+                    renderDashboard();
+                } else {
+                    showExamPresetDialog();
+                }
             });
             focusRow.addView(btnDnd, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 32)));
@@ -232,6 +236,23 @@ public class HomeActivity extends Activity {
 
         card.addView(focusRow);
         dashboardContainer.addView(card);
+    }
+
+    private void showExamPresetDialog() {
+        HealthReminder.ExamDndPreset[] presets = HealthReminder.EXAM_DND_PRESETS;
+        String[] items = new String[presets.length];
+        for (int i = 0; i < presets.length; i++) {
+            items[i] = presets[i].name + "（" + presets[i].minutes + " 分钟免打扰）";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("🔕 选择模考免打扰场景")
+                .setItems(items, (d, which) -> {
+                    HealthReminder.ExamDndPreset p = presets[which];
+                    HealthReminder.startDnd(p.minutes, p.name);
+                    renderDashboard();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     // ---------------- 权限向导 ----------------

@@ -58,11 +58,14 @@ public class PhraseDockManager {
     private static TextView healthStatusTv;
     private static HealthProgressBar healthProgressBar;
     private static Button quickDndBtn;
+    private static LinearLayout dndPresetRow;
     private static android.animation.ObjectAnimator breathAnim;
     private static String lastBadge = null;
     private static int lastLevel = 0;
     private static String lastStatus = null;
     private static float lastProgress = -1f;
+    private static long eyeCareHintUntil = 0L;
+    private static final Runnable eyeCareTickRunnable = PhraseDockManager::tickEyeCareHint;
 
     private static final Runnable hoverExpandRunnable = () -> {
         if (dockAppCtx != null && activeDockView != null && !isExpanded) {
@@ -180,6 +183,8 @@ public class PhraseDockManager {
         synchronized (PhraseDockManager.class) {
             mainHandler.removeCallbacks(hoverExpandRunnable);
             mainHandler.removeCallbacks(collapseRunnable);
+            mainHandler.removeCallbacks(eyeCareTickRunnable);
+            eyeCareHintUntil = 0L;
             if (activeDockView != null && activeDockWm != null) {
                 try {
                     activeDockWm.removeView(activeDockView);
@@ -200,6 +205,7 @@ public class PhraseDockManager {
             healthStatusTv = null;
             healthProgressBar = null;
             quickDndBtn = null;
+            dndPresetRow = null;
             isExpanded = false;
             isDraggingExpanded = false;
         }
@@ -218,6 +224,37 @@ public class PhraseDockManager {
         updateHealth(badge, level, status, -1f);
     }
 
+    /** 触发护眼 20-20-20 悬浮球温和闪烁提醒（持续 20 秒，不抢焦点、不打断操作）。 */
+    public static boolean triggerEyeCareHint() {
+        if (activeDockView == null || pillView == null || badgeView == null) return false;
+        eyeCareHintUntil = System.currentTimeMillis() + 20000L;
+        mainHandler.removeCallbacks(eyeCareTickRunnable);
+        mainHandler.post(eyeCareTickRunnable);
+        return true;
+    }
+
+    private static void clearEyeCareHint() {
+        if (eyeCareHintUntil == 0L) return;
+        eyeCareHintUntil = 0L;
+        mainHandler.removeCallbacks(eyeCareTickRunnable);
+    }
+
+    private static void tickEyeCareHint() {
+        mainHandler.removeCallbacks(eyeCareTickRunnable);
+        if (pillView == null || badgeView == null || pillBg == null) {
+            eyeCareHintUntil = 0L;
+            return;
+        }
+        long left = eyeCareHintUntil - System.currentTimeMillis();
+        if (left <= 0L) {
+            eyeCareHintUntil = 0L;
+            applyHealth();
+            return;
+        }
+        applyHealth();
+        mainHandler.postDelayed(eyeCareTickRunnable, Math.min(1000L, left));
+    }
+
     private static void stopBreath() {
         if (breathAnim != null) {
             breathAnim.cancel();
@@ -229,7 +266,25 @@ public class PhraseDockManager {
     private static void applyHealth() {
         if (pillView == null || badgeView == null || pillBg == null || dockAppCtx == null) return;
         Context ctx = dockAppCtx;
-        if (lastBadge == null) {
+        long eyeLeft = eyeCareHintUntil - System.currentTimeMillis();
+        if (eyeLeft > 0L) {
+            int secs = (int) Math.max(1L, (eyeLeft + 999L) / 1000L);
+            badgeView.setText("👀 远眺" + secs + "s");
+            badgeView.setVisibility(View.VISIBLE);
+            pillBg.setStyle(
+                    Color.parseColor("#E60F766E"),
+                    Color.parseColor("#5EEAD4"),
+                    Color.parseColor("#5EEAD4"),
+                    Math.max(0f, Math.min(1f, eyeLeft / 20000f)),
+                    true);
+            if (breathAnim == null) {
+                breathAnim = android.animation.ObjectAnimator.ofFloat(pillView, "alpha", 1f, 0.68f);
+                breathAnim.setDuration(1100);
+                breathAnim.setRepeatCount(android.animation.ObjectAnimator.INFINITE);
+                breathAnim.setRepeatMode(android.animation.ObjectAnimator.REVERSE);
+                breathAnim.start();
+            }
+        } else if (lastBadge == null) {
             badgeView.setVisibility(View.GONE);
             stopBreath();
             pillBg.setStyle(
@@ -317,12 +372,15 @@ public class PhraseDockManager {
     private static void refreshQuickDndBtn(Context ctx) {
         if (quickDndBtn == null || ctx == null) return;
         boolean dnd = HealthReminder.isDndActive();
-        quickDndBtn.setText(dnd ? "🔔 恢复提醒" : "🔕 模考2h");
+        quickDndBtn.setText(dnd ? "🔔 恢复提醒" : "🔕 模考预设");
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor(dnd ? "#DCFCE7" : "#F1F5F9"));
         bg.setCornerRadius(MainActivity.dp(ctx, 8));
         quickDndBtn.setBackground(bg);
         quickDndBtn.setTextColor(Color.parseColor(dnd ? "#15803D" : "#334155"));
+        if (dnd && dndPresetRow != null) {
+            dndPresetRow.setVisibility(View.GONE);
+        }
     }
 
     public static boolean setTemporarilyHidden(final boolean hidden) {
@@ -559,18 +617,53 @@ public class PhraseDockManager {
         shotLp.rightMargin = MainActivity.dp(ctx, 6);
         quickBar.addView(btnQuickShot, shotLp);
 
-        quickDndBtn = MainActivity.createActionButton(ctx, "🔕 模考2h", "#F1F5F9", "#334155");
+        quickDndBtn = MainActivity.createActionButton(ctx, "🔕 模考预设", "#F1F5F9", "#334155");
         quickDndBtn.setTextSize(11.5f);
         quickDndBtn.setMinWidth(0);
         quickDndBtn.setMinimumWidth(0);
         quickDndBtn.setOnClickListener(v -> {
-            collapse(ctx);
-            HealthReminder.toggleDnd(ctx, 120);
+            if (HealthReminder.isDndActive()) {
+                collapse(ctx);
+                HealthReminder.cancelDnd();
+            } else if (!HealthReminder.isEnabled(ctx)) {
+                collapse(ctx);
+                Toast.makeText(ctx, "请先在「久坐提醒」中开启提醒", Toast.LENGTH_SHORT).show();
+            } else if (dndPresetRow != null) {
+                dndPresetRow.setVisibility(
+                        dndPresetRow.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+            }
         });
         quickBar.addView(quickDndBtn, new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 30), 1f));
         refreshQuickDndBtn(ctx);
 
         card.addView(quickBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 模考免打扰多场景快捷行（点击「模考预设」展开/收起）
+        dndPresetRow = new LinearLayout(ctx);
+        dndPresetRow.setOrientation(LinearLayout.HORIZONTAL);
+        dndPresetRow.setGravity(Gravity.CENTER_VERTICAL);
+        dndPresetRow.setPadding(MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 4), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 2));
+        String[] shortNames = {"行测2h", "申论2.5h", "医师2h", "60m"};
+        for (int i = 0; i < HealthReminder.EXAM_DND_PRESETS.length; i++) {
+            final HealthReminder.ExamDndPreset p = HealthReminder.EXAM_DND_PRESETS[i];
+            String label = (i < shortNames.length) ? shortNames[i] : (p.name + p.minutes + "m");
+            Button pb = MainActivity.createActionButton(ctx, label, "#FEF3C7", "#92400E");
+            pb.setTextSize(10.5f);
+            pb.setMinWidth(0);
+            pb.setMinimumWidth(0);
+            pb.setPadding(MainActivity.dp(ctx, 4), 0, MainActivity.dp(ctx, 4), 0);
+            pb.setOnClickListener(v -> {
+                dndPresetRow.setVisibility(View.GONE);
+                collapse(ctx);
+                HealthReminder.startDnd(p.minutes, p.name);
+            });
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 26), 1f);
+            if (i > 0) plp.leftMargin = MainActivity.dp(ctx, 4);
+            dndPresetRow.addView(pb, plp);
+        }
+        dndPresetRow.setVisibility(View.GONE);
+        card.addView(dndPresetRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         MaxHeightScrollView scroll = new MaxHeightScrollView(ctx, MainActivity.dp(ctx, 280));
@@ -694,6 +787,8 @@ public class PhraseDockManager {
         try {
             mainHandler.removeCallbacks(hoverExpandRunnable);
             mainHandler.removeCallbacks(collapseRunnable);
+            clearEyeCareHint();
+            if (dndPresetRow != null) dndPresetRow.setVisibility(View.GONE);
 
             collapsedX = activeDockLp.x;
             collapsedY = activeDockLp.y;
@@ -740,6 +835,7 @@ public class PhraseDockManager {
         mainHandler.removeCallbacks(collapseRunnable);
 
         expandedView.setVisibility(View.GONE);
+        if (dndPresetRow != null) dndPresetRow.setVisibility(View.GONE);
         collapsedView.setVisibility(View.VISIBLE);
         isExpanded = false;
 
