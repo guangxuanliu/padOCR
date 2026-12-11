@@ -36,6 +36,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -94,6 +95,7 @@ public class RedactActivity extends Activity {
     private DockToolButton btnCrop, btnRect, btnBrush, btnArrow, btnStep, btnMosaic, btnText, btnStamp;
     private View cropSubBar, brushSubBar, arrowSubBar, stepSubBar, mosaicSubBar, textSubBar, stampSubBar;
     private TextView tvCropInfo, tvStepNext;
+    private SeekBar brushSeek, arrowSeek, mosaicSeek, textSeek;
     private final Button[] brushSizeBtns = new Button[BRUSH_SIZE_LABELS.length];
     private final View[] brushColorBtns = new View[BRUSH_COLORS.length];
     private final Button[] arrowSizeBtns = new Button[ARROW_SIZE_LABELS.length];
@@ -368,9 +370,11 @@ public class RedactActivity extends Activity {
         addDockDivider(dock);
 
         DockToolButton btnAiStudio = new DockToolButton(this, DockToolButton.ICON_AI, "AI", Color.parseColor("#38BDF8"));
+        DockToolButton btnPin = new DockToolButton(this, DockToolButton.ICON_PIN, "贴图", Color.parseColor("#38BDF8"));
         DockToolButton btnShare = new DockToolButton(this, DockToolButton.ICON_SHARE, "分享", Color.parseColor("#A5B4FC"));
         DockToolButton btnSaveCopy = new DockToolButton(this, DockToolButton.ICON_CONFIRM, "保存", Color.parseColor("#4ADE80"));
         addDockItem(dock, btnAiStudio, 2);
+        addDockItem(dock, btnPin, 2);
         addDockItem(dock, btnShare, 2);
         addDockItem(dock, btnSaveCopy, 0);
 
@@ -413,6 +417,7 @@ public class RedactActivity extends Activity {
         btnSaveCopy.setOnClickListener(v -> exportImage(false, false));
         btnAiStudio.setOnClickListener(v -> exportImage(false, true));
         btnShare.setOnClickListener(v -> exportImage(true, false));
+        btnPin.setOnClickListener(v -> pinCurrentImage());
     }
 
     private GradientDrawable makeGlassPill(int radiusDp) {
@@ -434,6 +439,27 @@ public class RedactActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(44), dp(44));
         if (rightMarginDp > 0) lp.rightMargin = dp(rightMarginDp);
         dock.addView(item, lp);
+    }
+
+    /** 连续粗细滑条：0..100，可自由选择；fromUser 才回调，避免刷新时循环触发 */
+    private SeekBar makeSizeSeek(int initial, final java.util.function.IntConsumer onChange) {
+        SeekBar sb = new SeekBar(this);
+        sb.setMax(100);
+        sb.setProgress(initial);
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                if (fromUser) onChange.accept(p);
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) {}
+            @Override public void onStopTrackingTouch(SeekBar s) {}
+        });
+        return sb;
+    }
+
+    private void addSizeSeek(LinearLayout row, SeekBar sb) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(130), dp(26));
+        lp.rightMargin = dp(2);
+        row.addView(sb, lp);
     }
 
     private void addDockDivider(LinearLayout dock) {
@@ -541,18 +567,8 @@ public class RedactActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(10), dp(6), dp(10), dp(6));
 
-        for (int i = 0; i < BRUSH_SIZE_LABELS.length; i++) {
-            final int level = i;
-            Button b = makeMiniPillBtn(BRUSH_SIZE_LABELS[i], "#334155", "#FFFFFF");
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(26));
-            lp.rightMargin = dp(4);
-            b.setOnClickListener(v -> {
-                canvasView.setBrushSizeLevel(level);
-                refreshBrushSubBar();
-            });
-            brushSizeBtns[i] = b;
-            row.addView(b, lp);
-        }
+        brushSeek = makeSizeSeek(100, p -> canvasView.setBrushSizeLevel(p));
+        addSizeSeek(row, brushSeek);
 
         addDockDivider(row);
 
@@ -584,18 +600,8 @@ public class RedactActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(10), dp(6), dp(10), dp(6));
 
-        for (int i = 0; i < ARROW_SIZE_LABELS.length; i++) {
-            final int level = i;
-            Button b = makeMiniPillBtn(ARROW_SIZE_LABELS[i], "#334155", "#FFFFFF");
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(26));
-            lp.rightMargin = dp(4);
-            b.setOnClickListener(v -> {
-                canvasView.setArrowSizeLevel(level);
-                refreshArrowSubBar();
-            });
-            arrowSizeBtns[i] = b;
-            row.addView(b, lp);
-        }
+        arrowSeek = makeSizeSeek(33, p -> canvasView.setArrowSizeLevel(p));
+        addSizeSeek(row, arrowSeek);
 
         addDockDivider(row);
 
@@ -720,18 +726,8 @@ public class RedactActivity extends Activity {
 
         addDockDivider(bar);
 
-        for (int i = 0; i < MOSAIC_SIZE_LABELS.length; i++) {
-            final int sIdx = i;
-            Button sb = makeMiniPillBtn(MOSAIC_SIZE_LABELS[i], i == 1 ? "#0EA5E9" : "#334155", "#FFFFFF");
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(26));
-            lp.rightMargin = (i == MOSAIC_SIZE_LABELS.length - 1) ? 0 : dp(4);
-            sb.setOnClickListener(v -> {
-                canvasView.setMosaicSizeLevel(sIdx);
-                refreshMosaicSubBar();
-            });
-            mosaicSizeBtns[i] = sb;
-            bar.addView(sb, lp);
-        }
+        mosaicSeek = makeSizeSeek(50, p -> canvasView.setMosaicSizeLevel(p));
+        addSizeSeek(bar, mosaicSeek);
         return bar;
     }
 
@@ -746,18 +742,8 @@ public class RedactActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(10), dp(6), dp(10), dp(6));
 
-        for (int i = 0; i < TEXT_SIZE_LABELS.length; i++) {
-            final int level = i;
-            Button b = makeMiniPillBtn(TEXT_SIZE_LABELS[i], "#334155", "#FFFFFF");
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(26));
-            lp.rightMargin = dp(4);
-            b.setOnClickListener(v -> {
-                canvasView.setTextSizeLevel(level);
-                refreshTextSubBar();
-            });
-            textSizeBtns[i] = b;
-            row.addView(b, lp);
-        }
+        textSeek = makeSizeSeek(33, p -> canvasView.setTextSizeLevel(p));
+        addSizeSeek(row, textSeek);
 
         addDockDivider(row);
 
@@ -966,9 +952,7 @@ public class RedactActivity extends Activity {
     private void refreshBrushSubBar() {
         if (canvasView == null) return;
         int curSize = canvasView.getBrushSizeLevel();
-        for (int i = 0; i < brushSizeBtns.length; i++) {
-            setBtnStyle(brushSizeBtns[i], i == curSize ? "#2563EB" : "#334155", "#FFFFFF");
-        }
+        if (brushSeek != null) brushSeek.setProgress(curSize);
         int curColor = canvasView.getBrushColor();
         for (int i = 0; i < brushColorBtns.length; i++) {
             setSwatchStyle(brushColorBtns[i], BRUSH_COLORS[i], BRUSH_COLORS[i] == curColor);
@@ -978,9 +962,7 @@ public class RedactActivity extends Activity {
     private void refreshArrowSubBar() {
         if (canvasView == null) return;
         int curSize = canvasView.getArrowSizeLevel();
-        for (int i = 0; i < arrowSizeBtns.length; i++) {
-            setBtnStyle(arrowSizeBtns[i], i == curSize ? "#2563EB" : "#334155", "#FFFFFF");
-        }
+        if (arrowSeek != null) arrowSeek.setProgress(curSize);
         int curColor = canvasView.getArrowColor();
         for (int i = 0; i < arrowColorBtns.length; i++) {
             setSwatchStyle(arrowColorBtns[i], TEXT_COLORS[i], TEXT_COLORS[i] == curColor);
@@ -1009,9 +991,7 @@ public class RedactActivity extends Activity {
             setBtnStyle(mosaicModeBtns[i], i == curMode ? "#2563EB" : "#334155", "#FFFFFF");
         }
         int curSize = canvasView.getMosaicSizeLevel();
-        for (int i = 0; i < mosaicSizeBtns.length; i++) {
-            setBtnStyle(mosaicSizeBtns[i], i == curSize ? "#0EA5E9" : "#334155", "#FFFFFF");
-        }
+        if (mosaicSeek != null) mosaicSeek.setProgress(curSize);
     }
 
     private void refreshTextSubBar() {
@@ -1020,9 +1000,7 @@ public class RedactActivity extends Activity {
     }
 
     private void refreshTextSubBarFor(int sizeLevel, int color) {
-        for (int i = 0; i < textSizeBtns.length; i++) {
-            setBtnStyle(textSizeBtns[i], i == sizeLevel ? "#2563EB" : "#334155", "#FFFFFF");
-        }
+        if (textSeek != null) textSeek.setProgress(sizeLevel);
         for (int i = 0; i < textColorBtns.length; i++) {
             setSwatchStyle(textColorBtns[i], TEXT_COLORS[i], TEXT_COLORS[i] == color);
         }
@@ -1075,6 +1053,7 @@ public class RedactActivity extends Activity {
         static final int ICON_ARROW = 10;
         static final int ICON_STEP = 11;
         static final int ICON_MOSAIC = 12;
+        static final int ICON_PIN = 13;
 
         private final int iconType;
         private final String label;
@@ -1258,6 +1237,14 @@ public class RedactActivity extends Activity {
                     canvas.drawPath(path, iconPaint);
                     break;
                 }
+                case ICON_PIN: {
+                    // 图钉：圆头 + 斜针
+                    canvas.drawCircle(cx + s * 0.28f, cy - s * 0.45f, s * 0.38f, iconPaint);
+                    path.moveTo(cx + s * 0.05f, cy - s * 0.18f);
+                    path.lineTo(cx - s * 0.80f, cy + s * 0.80f);
+                    canvas.drawPath(path, iconPaint);
+                    break;
+                }
                 case ICON_SHARE: {
                     path.moveTo(cx, cy + s * 0.20f);
                     path.lineTo(cx, cy - s * 0.85f);
@@ -1328,11 +1315,27 @@ public class RedactActivity extends Activity {
             }
 
             textPaint.setColor(active ? Color.WHITE : Color.parseColor("#94A3B8"));
-            if (iconType == ICON_CONFIRM || iconType == ICON_AI || iconType == ICON_SHARE) {
+            if (iconType == ICON_CONFIRM || iconType == ICON_AI || iconType == ICON_SHARE || iconType == ICON_PIN) {
                 textPaint.setColor(active ? Color.WHITE : baseColor);
             }
             canvas.drawText(label, cx, h * 0.84f, textPaint);
         }
+    }
+
+    /** 将当前处理结果直接贴图置顶，并结束编辑页 */
+    private void pinCurrentImage() {
+        if (isExporting) return;
+        if (canvasView != null && canvasView.getTool() == TOOL_CROP) {
+            canvasView.applyCrop();
+            selectTool(TOOL_NONE);
+        }
+        Bitmap bmp = canvasView != null ? canvasView.renderFinalBitmapSafe() : null;
+        if (bmp == null) {
+            Toast.makeText(this, "画布已释放", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        PinOverlayManager.pinBitmap(getApplicationContext(), bmp);
+        finish();
     }
 
     private void exportImage(final boolean shareToApps, final boolean openAiStudio) {
@@ -1616,7 +1619,7 @@ public class RedactActivity extends Activity {
 
         // 箭头默认：红色 + 中粗（index 1）
         private int arrowColor = TEXT_COLORS[0];
-        private int arrowSizeLevel = 1;
+        private int arrowSizeLevel = 33;
 
         // 序号默认：从 1 开始，红色 + 中号
         private int stepNumber = 1;
@@ -1625,7 +1628,7 @@ public class RedactActivity extends Activity {
 
         // 马赛克默认：框选模式(0=框选, 1=涂抹) + 中粒度(1)
         private int mosaicMode = 0;
-        private int mosaicSizeLevel = 1;
+        private int mosaicSizeLevel = 50;
 
         // 裁剪状态（使用原图像素坐标系，缩放平移后依然精确）
         private final RectF cropRectBmp = new RectF();
@@ -1649,11 +1652,11 @@ public class RedactActivity extends Activity {
 
         // 涂鸦默认：白色 + 最粗（index 3）
         private int brushColor = Color.WHITE;
-        private int brushSizeLevel = 3;
+        private int brushSizeLevel = 100;
 
         // 文字默认：红色 + 中号（index 1）
         private int textColor = TEXT_COLORS[0];
-        private int textSizeLevel = 1;
+        private int textSizeLevel = 33;
         private MaskAction selectedTextAction = null;
         private MaskAction draggingTextAction = null;
         private boolean textTouchMoved = false;
@@ -1961,14 +1964,14 @@ public class RedactActivity extends Activity {
         }
 
         int getBrushSizeLevel() { return brushSizeLevel; }
-        void setBrushSizeLevel(int level) { this.brushSizeLevel = Math.max(0, Math.min(3, level)); }
+        void setBrushSizeLevel(int level) { this.brushSizeLevel = Math.max(0, Math.min(100, level)); }
 
         int getBrushColor() { return brushColor; }
         void setBrushColor(int color) { this.brushColor = color; }
 
         int getTextSizeLevel() { return textSizeLevel; }
         void setTextSizeLevel(int level) {
-            this.textSizeLevel = Math.max(0, Math.min(3, level));
+            this.textSizeLevel = Math.max(0, Math.min(100, level));
             if (selectedTextAction != null) {
                 selectedTextAction.textSizeLevel = this.textSizeLevel;
                 selectedTextAction.textSizePx = computeTextSizePx(this.textSizeLevel);
@@ -1992,7 +1995,7 @@ public class RedactActivity extends Activity {
         void setStampSizeLevel(int level) { this.stampSizeLevel = level; }
 
         int getArrowSizeLevel() { return arrowSizeLevel; }
-        void setArrowSizeLevel(int level) { this.arrowSizeLevel = Math.max(0, Math.min(3, level)); }
+        void setArrowSizeLevel(int level) { this.arrowSizeLevel = Math.max(0, Math.min(100, level)); }
         int getArrowColor() { return arrowColor; }
         void setArrowColor(int color) { this.arrowColor = color; }
 
@@ -2006,7 +2009,7 @@ public class RedactActivity extends Activity {
         int getMosaicMode() { return mosaicMode; }
         void setMosaicMode(int mode) { this.mosaicMode = (mode == 1) ? 1 : 0; }
         int getMosaicSizeLevel() { return mosaicSizeLevel; }
-        void setMosaicSizeLevel(int level) { this.mosaicSizeLevel = Math.max(0, Math.min(2, level)); }
+        void setMosaicSizeLevel(int level) { this.mosaicSizeLevel = Math.max(0, Math.min(100, level)); }
 
         void addTextAction(float bmpX, float bmpY, String content) {
             if (originalBmp == null || originalBmp.isRecycled()) return;
@@ -2140,22 +2143,21 @@ public class RedactActivity extends Activity {
             originalBmp = null;
         }
 
+        private float lerp(float a, float b, float t) { return a + (b - a) * t; }
+
         private float computeBrushWidthBmp() {
             if (originalBmp == null || originalBmp.isRecycled()) return 32f;
             float baseDim = Math.min(originalBmp.getWidth(), originalBmp.getHeight());
-            float[] factors = {0.008f, 0.016f, 0.028f, 0.046f};
-            float[] mins = {6f, 12f, 22f, 36f};
-            int idx = Math.max(0, Math.min(factors.length - 1, brushSizeLevel));
-            return Math.max(mins[idx], baseDim * factors[idx]);
+            float t = brushSizeLevel / 100f;
+            return Math.max(lerp(4f, 36f, t), baseDim * lerp(0.005f, 0.046f, t));
         }
 
         private float computeTextSizePx(int level) {
             if (originalBmp == null || originalBmp.isRecycled()) return 36f;
             float baseDim = Math.min(originalBmp.getWidth(), originalBmp.getHeight());
-            float[] factors = {0.028f, 0.042f, 0.060f, 0.084f};
-            float[] mins = {22f, 32f, 46f, 64f};
-            int idx = Math.max(0, Math.min(factors.length - 1, level));
-            return Math.max(mins[idx], baseDim * factors[idx]);
+            float t = Math.max(0, Math.min(100, level)) / 100f;
+            // 0..33 对应原"小→中"，33..100 延伸到"特大"以上
+            return Math.max(lerp(18f, 64f, t), baseDim * lerp(0.022f, 0.084f, t));
         }
 
         private float computeStampRadius() {
@@ -2167,10 +2169,8 @@ public class RedactActivity extends Activity {
         private float computeArrowStrokeBmp() {
             if (originalBmp == null || originalBmp.isRecycled()) return 8f;
             float baseDim = Math.min(originalBmp.getWidth(), originalBmp.getHeight());
-            float[] factors = {0.0045f, 0.0080f, 0.013f, 0.020f};
-            float[] mins = {4f, 7f, 12f, 18f};
-            int idx = Math.max(0, Math.min(factors.length - 1, arrowSizeLevel));
-            return Math.max(mins[idx], baseDim * factors[idx]);
+            float t = arrowSizeLevel / 100f;
+            return Math.max(lerp(3f, 18f, t), baseDim * lerp(0.003f, 0.020f, t));
         }
 
         private float computeStepRadius() {
@@ -2183,10 +2183,8 @@ public class RedactActivity extends Activity {
         private float computeMosaicBlockSize() {
             if (originalBmp == null || originalBmp.isRecycled()) return 20f;
             float minDim = Math.min(originalBmp.getWidth(), originalBmp.getHeight());
-            float[] factors = {0.012f, 0.021f, 0.034f};
-            float[] mins = {10f, 18f, 30f};
-            int idx = Math.max(0, Math.min(factors.length - 1, mosaicSizeLevel));
-            return Math.max(mins[idx], minDim * factors[idx]);
+            float t = mosaicSizeLevel / 100f;
+            return Math.max(lerp(8f, 30f, t), minDim * lerp(0.010f, 0.034f, t));
         }
 
         private MaskAction buildRectMosaicAction(RectF rect) {
@@ -2284,20 +2282,24 @@ public class RedactActivity extends Activity {
             float shaftEndX = x2 - ux * headLen * 0.72f;
             float shaftEndY = y2 - uy * headLen * 0.72f;
 
-            arrowStrokePaint.setColor(color);
-            arrowStrokePaint.setStrokeWidth(strokeW);
-            c.drawLine(x1, y1, shaftEndX, shaftEndY, arrowStrokePaint);
-
+            // 渐粗箭头：尾端细、靠近箭头处粗，整体用一个填充多边形绘制
             float baseX = x2 - ux * headLen;
             float baseY = y2 - uy * headLen;
-            float perpX = -uy * headHalfW;
-            float perpY = ux * headHalfW;
+            float perpX = -uy;
+            float perpY = ux;
+            float tailHalf = Math.max(0.6f, strokeW * 0.12f);
+            float neckHalf = strokeW * 0.55f;
+            float headHalf = Math.max(headHalfW, neckHalf * 1.6f);
+            float sx = shaftEndX, sy = shaftEndY;
 
             arrowHeadPath.reset();
-            arrowHeadPath.moveTo(x2, y2);
-            arrowHeadPath.lineTo(baseX + perpX, baseY + perpY);
-            arrowHeadPath.lineTo(shaftEndX, shaftEndY);
-            arrowHeadPath.lineTo(baseX - perpX, baseY - perpY);
+            arrowHeadPath.moveTo(x1 + perpX * tailHalf, y1 + perpY * tailHalf);
+            arrowHeadPath.lineTo(sx + perpX * neckHalf, sy + perpY * neckHalf);
+            arrowHeadPath.lineTo(baseX + perpX * headHalf, baseY + perpY * headHalf);
+            arrowHeadPath.lineTo(x2, y2);
+            arrowHeadPath.lineTo(baseX - perpX * headHalf, baseY - perpY * headHalf);
+            arrowHeadPath.lineTo(sx - perpX * neckHalf, sy - perpY * neckHalf);
+            arrowHeadPath.lineTo(x1 - perpX * tailHalf, y1 - perpY * tailHalf);
             arrowHeadPath.close();
 
             arrowFillPaint.setColor(color);

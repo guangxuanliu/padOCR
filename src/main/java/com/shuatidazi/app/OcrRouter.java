@@ -243,6 +243,47 @@ public class OcrRouter {
         return callChatCompletionsApi(image, endpoint, route, apiKey, activeConnRef, cancelCheck);
     }
 
+    private static final String PROMPT_EXPLAIN =
+            "你是一位面向备考人群的语言老师。请对下面【文本】进行讲解，使用简体中文，纯文本输出，不要使用 Markdown 符号（如 ** # `）。\n"
+                    + "- 先自动判断语言。\n"
+                    + "- 若是外语（如英文）：给出完整中文翻译；若含生词或短语，逐个列出：音标/发音提示、常用释义（含词性）、典型使用场景与例句（附中文）、形近词与易混词（简要区分）。\n"
+                    + "- 若是中文：给出重点字词的含义、近义词、易混淆词和适用语境；若是成语/熟语，说明出处、释义、用法与常见误用。\n"
+                    + "- 条目简洁，不要开场白和结尾客套。\n\n【文本】\n";
+
+    /** 解释/翻译：以纯文本方式调用所选渠道（专用 OCR 模型不支持）。 */
+    public static String explainText(
+            String text,
+            Route route,
+            Config cfg,
+            AtomicReference<HttpURLConnection> activeConnRef,
+            CancelCheck cancelCheck) throws Exception {
+
+        if (route.dedicatedOcr || (PROVIDER_ZHIPU.equals(route.providerId) && "glm-ocr".equalsIgnoreCase(route.modelId))) {
+            throw new ApiException("「" + route.modelId + "」是专用 OCR 模型，不支持翻译讲解，请在右上角切换为通用模型", false, false);
+        }
+        String apiKey = cfg.getApiKeyForProvider(route.providerId);
+        if (apiKey == null || apiKey.trim().isEmpty()) {
+            throw new ApiException("未配置「" + route.providerName + "」API Key", false, true);
+        }
+        JSONObject payload = new JSONObject();
+        payload.put("model", route.modelId);
+        payload.put("max_tokens", 4096);
+        payload.put("temperature", 0.3);
+        if (PROVIDER_ZHIPU.equals(route.providerId)) {
+            JSONObject thinkingObj = new JSONObject();
+            thinkingObj.put("type", "disabled");
+            payload.put("thinking", thinkingObj);
+        }
+        JSONArray messages = new JSONArray();
+        JSONObject userMsg = new JSONObject();
+        userMsg.put("role", "user");
+        userMsg.put("content", PROMPT_EXPLAIN + text);
+        messages.put(userMsg);
+        payload.put("messages", messages);
+        String endpoint = normalizeChatCompletionsUrl(route.baseUrl);
+        return executeChatCompletionsRequest(endpoint, route, apiKey, payload, activeConnRef, cancelCheck);
+    }
+
     private static String resolveGlmOcrUrl(String baseUrl) {
         if (baseUrl == null || baseUrl.trim().isEmpty()) return DEFAULT_GLM_OCR_URL;
         String u = baseUrl.trim();

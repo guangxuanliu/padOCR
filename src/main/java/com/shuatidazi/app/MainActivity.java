@@ -862,6 +862,19 @@ public class MainActivity extends Activity {
         editorCol.addView(etResult, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        // 2.2b 翻译/讲解面板（默认隐藏，与编辑区互斥显示）
+        final ScrollView explainScroll = new ScrollView(ctx);
+        explainScroll.setVisibility(View.GONE);
+        final TextView tvExplain = new TextView(ctx);
+        tvExplain.setTextColor(Color.parseColor("#0F172A"));
+        tvExplain.setTextSize(14.5f);
+        tvExplain.setLineSpacing(dp(ctx, 3), 1.15f);
+        tvExplain.setTextIsSelectable(true);
+        tvExplain.setPadding(dp(ctx, 14), dp(ctx, 12), dp(ctx, 14), dp(ctx, 12));
+        explainScroll.addView(tvExplain);
+        editorCol.addView(explainScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
         bodyFrame.addView(editorCol, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -878,6 +891,8 @@ public class MainActivity extends Activity {
             }
         };
         modelMenuOverlay.setOnClickListener(v -> hideModelMenu.run());
+        // 吞掉鼠标滚轮/悬停事件，避免穿透到下层识别结果文本一起滚动
+        modelMenuOverlay.setOnGenericMotionListener((v, ev) -> true);
 
         LinearLayout menuCard = new LinearLayout(ctx);
         menuCard.setOrientation(LinearLayout.VERTICAL);
@@ -1142,6 +1157,65 @@ public class MainActivity extends Activity {
                 tvCount.setText((s == null ? 0 : s.length()) + " 字");
             }
         });
+
+        final Button btnExplain = UiKit.pillButton(ctx, "译/释", "#ECFDF5", "#047857", "#A7F3D0");
+        btnExplain.setTextSize(12f);
+        btnExplain.setSingleLine(true);
+        final boolean[] explainShowing = {false};
+        final boolean[] explaining = {false};
+        btnExplain.setOnClickListener(v -> {
+            if (explainShowing[0]) {
+                explainShowing[0] = false;
+                explainScroll.setVisibility(View.GONE);
+                etResult.setVisibility(View.VISIBLE);
+                btnExplain.setText("译/释");
+                return;
+            }
+            if (explaining[0]) return;
+            // 有选中文字则只讲解选中部分，否则讲解全文
+            int ss = Math.min(etResult.getSelectionStart(), etResult.getSelectionEnd());
+            int se = Math.max(etResult.getSelectionStart(), etResult.getSelectionEnd());
+            String full = etResult.getText().toString();
+            final String src = (ss >= 0 && se > ss ? full.substring(ss, se) : full).trim();
+            if (src.isEmpty()) return;
+            final OcrRouter.Route route = OcrRouter.findRouteByKey(currentRouteKeyRef[0], cfg);
+            if (route == null) {
+                Toast.makeText(ctx, "未找到当前模型", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            explaining[0] = true;
+            btnExplain.setText("解析中…");
+            new Thread(() -> {
+                String out;
+                boolean ok = true;
+                try {
+                    out = OcrRouter.explainText(src, route, cfg, retryConnRef, () -> dismissed[0]).trim();
+                    out = out.replace("**", "").replace("```", "").replaceAll("(?m)^#{1,6}\\s*", "");
+                } catch (Exception e) {
+                    ok = false;
+                    out = "解析失败：" + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+                }
+                final String result = out;
+                final boolean success = ok;
+                mainHandler.post(() -> {
+                    explaining[0] = false;
+                    if (dismissed[0]) return;
+                    if (!success) {
+                        btnExplain.setText("译/释");
+                        Toast.makeText(ctx, result, Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    tvExplain.setText(result);
+                    etResult.setVisibility(View.GONE);
+                    explainScroll.setVisibility(View.VISIBLE);
+                    explainShowing[0] = true;
+                    btnExplain.setText("返回原文");
+                });
+            }).start();
+        });
+        LinearLayout.LayoutParams exLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 32));
+        exLp.rightMargin = dp(ctx, 6);
+        footer.addView(btnExplain, exLp);
 
         Button btnAiStudio = UiKit.pillButton(ctx, "AI Studio", "#F1F5F9", "#334155", "#E2E8F0");
         btnAiStudio.setTextSize(12f);
