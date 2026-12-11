@@ -40,6 +40,8 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
@@ -58,6 +60,18 @@ public class RedactActivity extends Activity {
     private static final int TOOL_ARROW = 5;
     private static final int TOOL_STEP = 6;
     private static final int TOOL_MOSAIC = 7;
+    private static final int TOOL_HIGHLIGHT = 8;
+
+    private static final String PREF_STAMP_COUNT = "redact_stamp_option_count";
+
+    // 荧光高亮笔颜色（绘制时自动施加 ~37% 半透明，不遮挡原文文字）
+    private static final int[] HIGHLIGHT_COLORS = {
+            Color.parseColor("#FACC15"), // 荧光黄
+            Color.parseColor("#4ADE80"), // 荧光绿
+            Color.parseColor("#F472B6"), // 荧光粉
+            Color.parseColor("#38BDF8"), // 荧光蓝
+            Color.parseColor("#FB923C")  // 荧光橙
+    };
 
     // 涂鸦颜色（默认白色）
     private static final int[] BRUSH_COLORS = {
@@ -92,12 +106,14 @@ public class RedactActivity extends Activity {
     private static final String[] MOSAIC_SIZE_LABELS = {"细", "中", "粗"};
 
     private RedactCanvasView canvasView;
-    private DockToolButton btnCrop, btnRect, btnBrush, btnArrow, btnStep, btnMosaic, btnText, btnStamp;
-    private View cropSubBar, brushSubBar, arrowSubBar, stepSubBar, mosaicSubBar, textSubBar, stampSubBar;
+    private DockToolButton btnCrop, btnRect, btnBrush, btnHighlight, btnArrow, btnStep, btnMosaic, btnText, btnStamp;
+    private View cropSubBar, brushSubBar, highlightSubBar, arrowSubBar, stepSubBar, mosaicSubBar, textSubBar, stampSubBar;
     private TextView tvCropInfo, tvStepNext;
-    private SeekBar brushSeek, arrowSeek, mosaicSeek, textSeek;
+    private SeekBar brushSeek, highlightSeek, arrowSeek, mosaicSeek, textSeek;
     private final Button[] brushSizeBtns = new Button[BRUSH_SIZE_LABELS.length];
     private final View[] brushColorBtns = new View[BRUSH_COLORS.length];
+    private final View[] highlightColorBtns = new View[HIGHLIGHT_COLORS.length];
+    private Button btnHighlightStraight;
     private final Button[] arrowSizeBtns = new Button[ARROW_SIZE_LABELS.length];
     private final View[] arrowColorBtns = new View[TEXT_COLORS.length];
     private final Button[] stepSizeBtns = new Button[STEP_SIZE_LABELS.length];
@@ -106,7 +122,8 @@ public class RedactActivity extends Activity {
     private final Button[] mosaicSizeBtns = new Button[MOSAIC_SIZE_LABELS.length];
     private final Button[] textSizeBtns = new Button[TEXT_SIZE_LABELS.length];
     private final View[] textColorBtns = new View[TEXT_COLORS.length];
-    private final Button[] stampLetterBtns = new Button[4];
+    private final Button[] stampLetterBtns = new Button[5];
+    private Button btnStampCountMode;
     private final Button[] stampSizeBtns = new Button[3];
     private Button btnPanMode, btnZoomReset;
     private TextView tvHint;
@@ -311,6 +328,10 @@ public class RedactActivity extends Activity {
         brushSubBar.setVisibility(View.GONE);
         bottomDockStack.addView(brushSubBar, makeSubBarLp());
 
+        highlightSubBar = buildHighlightSubBar();
+        highlightSubBar.setVisibility(View.GONE);
+        bottomDockStack.addView(highlightSubBar, makeSubBarLp());
+
         arrowSubBar = buildArrowSubBar();
         arrowSubBar.setVisibility(View.GONE);
         bottomDockStack.addView(arrowSubBar, makeSubBarLp());
@@ -345,6 +366,7 @@ public class RedactActivity extends Activity {
         btnCrop = new DockToolButton(this, DockToolButton.ICON_CROP, "裁剪", Color.parseColor("#E2E8F0"));
         btnRect = new DockToolButton(this, DockToolButton.ICON_RECT, "遮框", Color.parseColor("#E2E8F0"));
         btnBrush = new DockToolButton(this, DockToolButton.ICON_BRUSH, "涂鸦", Color.parseColor("#E2E8F0"));
+        btnHighlight = new DockToolButton(this, DockToolButton.ICON_HIGHLIGHT, "荧光", Color.parseColor("#FDE047"));
         btnArrow = new DockToolButton(this, DockToolButton.ICON_ARROW, "箭头", Color.parseColor("#E2E8F0"));
         btnStep = new DockToolButton(this, DockToolButton.ICON_STEP, "序号", Color.parseColor("#E2E8F0"));
         btnMosaic = new DockToolButton(this, DockToolButton.ICON_MOSAIC, "马赛克", Color.parseColor("#E2E8F0"));
@@ -354,6 +376,7 @@ public class RedactActivity extends Activity {
         addDockItem(dock, btnCrop, 2);
         addDockItem(dock, btnRect, 2);
         addDockItem(dock, btnBrush, 2);
+        addDockItem(dock, btnHighlight, 2);
         addDockItem(dock, btnArrow, 2);
         addDockItem(dock, btnStep, 2);
         addDockItem(dock, btnMosaic, 2);
@@ -369,10 +392,12 @@ public class RedactActivity extends Activity {
 
         addDockDivider(dock);
 
+        DockToolButton btnOcr = new DockToolButton(this, DockToolButton.ICON_OCR, "识字", Color.parseColor("#60A5FA"));
         DockToolButton btnAiStudio = new DockToolButton(this, DockToolButton.ICON_AI, "AI", Color.parseColor("#38BDF8"));
         DockToolButton btnPin = new DockToolButton(this, DockToolButton.ICON_PIN, "贴图", Color.parseColor("#38BDF8"));
         DockToolButton btnShare = new DockToolButton(this, DockToolButton.ICON_SHARE, "分享", Color.parseColor("#A5B4FC"));
         DockToolButton btnSaveCopy = new DockToolButton(this, DockToolButton.ICON_CONFIRM, "保存", Color.parseColor("#4ADE80"));
+        addDockItem(dock, btnOcr, 2);
         addDockItem(dock, btnAiStudio, 2);
         addDockItem(dock, btnPin, 2);
         addDockItem(dock, btnShare, 2);
@@ -389,7 +414,11 @@ public class RedactActivity extends Activity {
 
         setContentView(root);
 
+        int savedStampCount = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE).getInt(PREF_STAMP_COUNT, 4);
+        canvasView.setStampOptionCount(savedStampCount == 5 ? 5 : 4);
+
         refreshBrushSubBar();
+        refreshHighlightSubBar();
         refreshArrowSubBar();
         refreshStepSubBar();
         refreshMosaicSubBar();
@@ -400,6 +429,7 @@ public class RedactActivity extends Activity {
         btnCrop.setOnClickListener(v -> toggleTool(TOOL_CROP));
         btnRect.setOnClickListener(v -> toggleTool(TOOL_RECT));
         btnBrush.setOnClickListener(v -> toggleTool(TOOL_BRUSH));
+        btnHighlight.setOnClickListener(v -> toggleTool(TOOL_HIGHLIGHT));
         btnArrow.setOnClickListener(v -> toggleTool(TOOL_ARROW));
         btnStep.setOnClickListener(v -> toggleTool(TOOL_STEP));
         btnMosaic.setOnClickListener(v -> toggleTool(TOOL_MOSAIC));
@@ -414,6 +444,7 @@ public class RedactActivity extends Activity {
             refreshTextSubBar();
         });
 
+        btnOcr.setOnClickListener(v -> sendCurrentImageToOcr());
         btnSaveCopy.setOnClickListener(v -> exportImage(false, false));
         btnAiStudio.setOnClickListener(v -> exportImage(false, true));
         btnShare.setOnClickListener(v -> exportImage(true, false));
@@ -494,6 +525,9 @@ public class RedactActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if ((keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT) && canvasView != null) {
+            canvasView.setShiftHeld(true);
+        }
         if (canvasView != null && canvasView.getTool() == TOOL_CROP) {
             if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
                 confirmCurrentCrop();
@@ -505,6 +539,14 @@ public class RedactActivity extends Activity {
             }
         }
         return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if ((keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT) && canvasView != null) {
+            canvasView.setShiftHeld(false);
+        }
+        return super.onKeyUp(keyCode, event);
     }
 
     private View buildCropSubBar() {
@@ -582,6 +624,53 @@ public class RedactActivity extends Activity {
                 refreshBrushSubBar();
             });
             brushColorBtns[i] = swatch;
+            row.addView(swatch, lp);
+        }
+
+        hsv.addView(row);
+        return hsv;
+    }
+
+    private View buildHighlightSubBar() {
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        hsv.setBackground(makeGlassPill(12));
+        hsv.setElevation(dp(8));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(10), dp(6), dp(10), dp(6));
+
+        btnHighlightStraight = makeMiniPillBtn("直线", "#334155", "#E2E8F0");
+        btnHighlightStraight.setOnClickListener(v -> {
+            canvasView.setHighlightStraight(!canvasView.isHighlightStraight());
+            refreshHighlightSubBar();
+            if (canvasView.getTool() == TOOL_HIGHLIGHT) {
+                tvHint.setText(canvasView.isHighlightStraight()
+                        ? "荧光笔 · 直线划重点模式"
+                        : "荧光笔 · 半透明划重点（按住 Shift 可画直线）");
+            }
+        });
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(26));
+        stLp.rightMargin = dp(6);
+        row.addView(btnHighlightStraight, stLp);
+
+        highlightSeek = makeSizeSeek(55, p -> canvasView.setHighlightSizeLevel(p));
+        addSizeSeek(row, highlightSeek);
+
+        addDockDivider(row);
+
+        for (int i = 0; i < HIGHLIGHT_COLORS.length; i++) {
+            final int color = HIGHLIGHT_COLORS[i];
+            View swatch = new View(this);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(22), dp(22));
+            lp.rightMargin = (i == HIGHLIGHT_COLORS.length - 1) ? 0 : dp(7);
+            swatch.setOnClickListener(v -> {
+                canvasView.setHighlightColor(color);
+                refreshHighlightSubBar();
+            });
+            highlightColorBtns[i] = swatch;
             row.addView(swatch, lp);
         }
 
@@ -765,26 +854,47 @@ public class RedactActivity extends Activity {
     }
 
     private View buildStampSubBar() {
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        hsv.setBackground(makeGlassPill(12));
+        hsv.setElevation(dp(8));
+
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setBackground(makeGlassPill(12));
-        bar.setElevation(dp(8));
         bar.setPadding(dp(10), dp(6), dp(10), dp(6));
 
-        final String[] letters = {"A", "B", "C", "D"};
-        for (int i = 0; i < 4; i++) {
+        final String[] letters = {"A", "B", "C", "D", "E"};
+        for (int i = 0; i < letters.length; i++) {
             final int idx = i;
             Button lb = makeMiniPillBtn(letters[i], i == 0 ? "#2563EB" : "#334155", "#FFFFFF");
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(26));
             lp.rightMargin = dp(4);
             lb.setOnClickListener(v -> {
+                if (idx == 4 && canvasView.getStampOptionCount() < 5) {
+                    canvasView.setStampOptionCount(5);
+                    getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE).edit().putInt(PREF_STAMP_COUNT, 5).apply();
+                }
                 canvasView.setStampIndex(idx);
                 refreshStampSubBar();
             });
             stampLetterBtns[i] = lb;
             bar.addView(lb, lp);
         }
+
+        btnStampCountMode = makeMiniPillBtn("4项", "#475569", "#E2E8F0");
+        btnStampCountMode.setOnClickListener(v -> {
+            int next = (canvasView.getStampOptionCount() == 5) ? 4 : 5;
+            canvasView.setStampOptionCount(next);
+            getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE).edit().putInt(PREF_STAMP_COUNT, next).apply();
+            refreshStampSubBar();
+            if (canvasView.getTool() == TOOL_STAMP) {
+                tvHint.setText(next == 5 ? "印章 · 点击依次盖 A/B/C/D/E（医考五选一）" : "印章 · 点击依次盖 A/B/C/D");
+            }
+        });
+        LinearLayout.LayoutParams mcLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(26));
+        mcLp.leftMargin = dp(2);
+        bar.addView(btnStampCountMode, mcLp);
 
         addDockDivider(bar);
 
@@ -801,30 +911,17 @@ public class RedactActivity extends Activity {
             stampSizeBtns[i] = sb;
             bar.addView(sb, lp);
         }
-        return bar;
+        hsv.addView(bar);
+        return hsv;
     }
 
     private void showTextInputDialog(final MaskAction editingAction, final float bmpX, final float bmpY) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(UiKit.rounded(this, "#FFFFFF", 16, "#E2E8F0"));
-        card.setElevation(dp(12));
-        card.setMinimumWidth(dp(300));
-        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout card = UiKit.createDialogCard(this, 300);
 
-        card.addView(UiKit.text(this, editingAction == null ? "添加文字" : "编辑文字", 15f, UiKit.TEXT_MAIN, true));
+        card.addView(UiKit.text(this, editingAction == null ? "添加文字" : "编辑文字", 15f, UiKit.textMain(this), true));
 
-        final EditText input = new EditText(this);
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        input.setMinLines(2);
+        final EditText input = UiKit.multilineInput(this, "输入文字内容...", 2);
         input.setMaxLines(5);
-        input.setGravity(Gravity.TOP | Gravity.START);
-        input.setHint("输入文字内容...");
-        input.setHintTextColor(Color.parseColor("#94A3B8"));
-        input.setTextColor(Color.parseColor(UiKit.TEXT_MAIN));
-        input.setTextSize(14.5f);
-        input.setPadding(dp(12), dp(10), dp(12), dp(10));
-        input.setBackground(UiKit.rounded(this, "#F8FAFC", 10, "#CBD5E1"));
         if (editingAction != null && editingAction.textContent != null) {
             input.setText(editingAction.textContent);
             input.setSelection(editingAction.textContent.length());
@@ -838,7 +935,7 @@ public class RedactActivity extends Activity {
         final Dialog[] dlgRef = new Dialog[1];
 
         if (editingAction != null) {
-            Button btnDel = UiKit.pillButton(this, "删除", "#FEF2F2", "#DC2626", "#FECACA");
+            Button btnDel = UiKit.pillButton(this, "删除", UiKit.redSoftBg(this), UiKit.redText(this), UiKit.redSoftStroke(this));
             btnDel.setOnClickListener(v -> {
                 canvasView.removeAction(editingAction);
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
@@ -848,7 +945,7 @@ public class RedactActivity extends Activity {
 
         actions.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
 
-        Button btnCancel = UiKit.pillButton(this, "取消", "#F1F5F9", "#475569", "#E2E8F0");
+        Button btnCancel = UiKit.pillButton(this, "取消", UiKit.bgSubtle(this), UiKit.textBody(this), UiKit.border(this));
         btnCancel.setOnClickListener(v -> {
             if (dlgRef[0] != null) dlgRef[0].dismiss();
         });
@@ -899,6 +996,7 @@ public class RedactActivity extends Activity {
         btnCrop.setSelectedState(tool == TOOL_CROP);
         btnRect.setSelectedState(tool == TOOL_RECT);
         btnBrush.setSelectedState(tool == TOOL_BRUSH);
+        btnHighlight.setSelectedState(tool == TOOL_HIGHLIGHT);
         btnArrow.setSelectedState(tool == TOOL_ARROW);
         btnStep.setSelectedState(tool == TOOL_STEP);
         btnMosaic.setSelectedState(tool == TOOL_MOSAIC);
@@ -908,6 +1006,7 @@ public class RedactActivity extends Activity {
 
         cropSubBar.setVisibility(tool == TOOL_CROP ? View.VISIBLE : View.GONE);
         brushSubBar.setVisibility(tool == TOOL_BRUSH ? View.VISIBLE : View.GONE);
+        highlightSubBar.setVisibility(tool == TOOL_HIGHLIGHT ? View.VISIBLE : View.GONE);
         arrowSubBar.setVisibility(tool == TOOL_ARROW ? View.VISIBLE : View.GONE);
         stepSubBar.setVisibility(tool == TOOL_STEP ? View.VISIBLE : View.GONE);
         mosaicSubBar.setVisibility(tool == TOOL_MOSAIC ? View.VISIBLE : View.GONE);
@@ -923,6 +1022,11 @@ public class RedactActivity extends Activity {
         } else if (tool == TOOL_BRUSH) {
             refreshBrushSubBar();
             tvHint.setText("涂鸦 · 自由涂抹覆盖");
+        } else if (tool == TOOL_HIGHLIGHT) {
+            refreshHighlightSubBar();
+            tvHint.setText(canvasView.isHighlightStraight()
+                    ? "荧光笔 · 直线划重点模式"
+                    : "荧光笔 · 半透明划重点（按住 Shift 可画直线）");
         } else if (tool == TOOL_ARROW) {
             refreshArrowSubBar();
             tvHint.setText("箭头 · 拖拽绘制指向箭头");
@@ -939,7 +1043,9 @@ public class RedactActivity extends Activity {
             tvHint.setText("文字 · 点击添加，拖动移位");
         } else {
             refreshStampSubBar();
-            tvHint.setText("印章 · 点击依次盖 A/B/C/D");
+            tvHint.setText(canvasView.getStampOptionCount() == 5
+                    ? "印章 · 点击依次盖 A/B/C/D/E（医考五选一）"
+                    : "印章 · 点击依次盖 A/B/C/D");
         }
     }
 
@@ -956,6 +1062,19 @@ public class RedactActivity extends Activity {
         int curColor = canvasView.getBrushColor();
         for (int i = 0; i < brushColorBtns.length; i++) {
             setSwatchStyle(brushColorBtns[i], BRUSH_COLORS[i], BRUSH_COLORS[i] == curColor);
+        }
+    }
+
+    private void refreshHighlightSubBar() {
+        if (canvasView == null) return;
+        if (btnHighlightStraight != null) {
+            boolean st = canvasView.isHighlightStraight();
+            setBtnStyle(btnHighlightStraight, st ? "#2563EB" : "#334155", "#FFFFFF");
+        }
+        if (highlightSeek != null) highlightSeek.setProgress(canvasView.getHighlightSizeLevel());
+        int curColor = canvasView.getHighlightColor();
+        for (int i = 0; i < highlightColorBtns.length; i++) {
+            setSwatchStyle(highlightColorBtns[i], HIGHLIGHT_COLORS[i], HIGHLIGHT_COLORS[i] == curColor);
         }
     }
 
@@ -1009,8 +1128,16 @@ public class RedactActivity extends Activity {
     private void refreshStampSubBar() {
         if (canvasView == null) return;
         int curIdx = canvasView.getStampIndex();
-        for (int i = 0; i < 4; i++) {
-            setBtnStyle(stampLetterBtns[i], i == curIdx ? "#2563EB" : "#334155", "#FFFFFF");
+        int count = canvasView.getStampOptionCount();
+        for (int i = 0; i < stampLetterBtns.length; i++) {
+            boolean dim = (i == 4 && count < 5);
+            setBtnStyle(stampLetterBtns[i],
+                    i == curIdx ? "#2563EB" : (dim ? "#1E293B" : "#334155"),
+                    dim ? "#64748B" : "#FFFFFF");
+        }
+        if (btnStampCountMode != null) {
+            btnStampCountMode.setText(count == 5 ? "5项" : "4项");
+            setBtnStyle(btnStampCountMode, count == 5 ? "#0D9488" : "#475569", "#FFFFFF");
         }
         int curSize = canvasView.getStampSizeLevel();
         for (int i = 0; i < 3; i++) {
@@ -1054,6 +1181,8 @@ public class RedactActivity extends Activity {
         static final int ICON_STEP = 11;
         static final int ICON_MOSAIC = 12;
         static final int ICON_PIN = 13;
+        static final int ICON_HIGHLIGHT = 14;
+        static final int ICON_OCR = 15;
 
         private final int iconType;
         private final String label;
@@ -1310,16 +1439,112 @@ public class RedactActivity extends Activity {
                     canvas.drawRect(x0, y0, x0 + cell * 3f, y0 + cell * 3f, iconPaint);
                     break;
                 }
+                case ICON_HIGHLIGHT: {
+                    // 荧光马克笔斜笔头 + 底部高亮横条
+                    path.moveTo(cx - s * 0.65f, cy + s * 0.45f);
+                    path.lineTo(cx + s * 0.25f, cy - s * 0.78f);
+                    path.lineTo(cx + s * 0.85f, cy - s * 0.30f);
+                    path.lineTo(cx - s * 0.05f, cy + s * 0.90f);
+                    path.close();
+                    canvas.drawPath(path, iconPaint);
+                    iconPaint.setStyle(Paint.Style.FILL);
+                    iconPaint.setAlpha(130);
+                    canvas.drawRoundRect(cx - s * 0.95f, cy + s * 0.62f, cx + s * 0.95f, cy + s * 1.02f, s * 0.18f, s * 0.18f, iconPaint);
+                    iconPaint.setAlpha(255);
+                    break;
+                }
+                case ICON_OCR: {
+                    // 取景框 + 居中 T
+                    float r0 = s * 0.92f;
+                    float leg = s * 0.42f;
+                    path.moveTo(cx - r0, cy - r0 + leg);
+                    path.lineTo(cx - r0, cy - r0);
+                    path.lineTo(cx - r0 + leg, cy - r0);
+                    path.moveTo(cx + r0 - leg, cy - r0);
+                    path.lineTo(cx + r0, cy - r0);
+                    path.lineTo(cx + r0, cy - r0 + leg);
+                    path.moveTo(cx - r0, cy + r0 - leg);
+                    path.lineTo(cx - r0, cy + r0);
+                    path.lineTo(cx - r0 + leg, cy + r0);
+                    path.moveTo(cx + r0 - leg, cy + r0);
+                    path.lineTo(cx + r0, cy + r0);
+                    path.lineTo(cx + r0, cy + r0 - leg);
+                    path.moveTo(cx - s * 0.44f, cy - s * 0.38f);
+                    path.lineTo(cx + s * 0.44f, cy - s * 0.38f);
+                    path.moveTo(cx, cy - s * 0.38f);
+                    path.lineTo(cx, cy + s * 0.46f);
+                    canvas.drawPath(path, iconPaint);
+                    break;
+                }
                 default:
                     break;
             }
 
             textPaint.setColor(active ? Color.WHITE : Color.parseColor("#94A3B8"));
-            if (iconType == ICON_CONFIRM || iconType == ICON_AI || iconType == ICON_SHARE || iconType == ICON_PIN) {
+            if (iconType == ICON_CONFIRM || iconType == ICON_AI || iconType == ICON_SHARE
+                    || iconType == ICON_PIN || iconType == ICON_OCR) {
                 textPaint.setColor(active ? Color.WHITE : baseColor);
             }
             canvas.drawText(label, cx, h * 0.84f, textPaint);
         }
+    }
+
+    /** 将当前处理后的图片直接送入文字识别（OCR），打通裁剪/遮挡 -> 提字闭环 */
+    private void sendCurrentImageToOcr() {
+        if (isExporting) return;
+        if (canvasView != null && canvasView.getTool() == TOOL_CROP) {
+            canvasView.applyCrop();
+            selectTool(TOOL_NONE);
+        }
+        isExporting = true;
+        exportHud = UiKit.showLoadingHud(this, "准备识别...", null);
+
+        new Thread(() -> {
+            Bitmap finalBmp = null;
+            File outFile = null;
+            Exception error = null;
+            try {
+                finalBmp = canvasView != null ? canvasView.renderFinalBitmapSafe() : null;
+                if (finalBmp == null) throw new Exception("画布已释放");
+                outFile = new File(getCacheDir(), "area_crop_redact_" + System.currentTimeMillis() + ".png");
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    if (!finalBmp.compress(Bitmap.CompressFormat.PNG, 100, fos)) {
+                        throw new Exception("写入临时图片失败");
+                    }
+                    fos.flush();
+                }
+            } catch (Exception e) {
+                error = e;
+                if (outFile != null && outFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    outFile.delete();
+                }
+                outFile = null;
+            } finally {
+                if (finalBmp != null && !finalBmp.isRecycled()) {
+                    finalBmp.recycle();
+                }
+            }
+            final File readyFile = outFile;
+            final Exception finalErr = error;
+            runOnUiThread(() -> {
+                isExporting = false;
+                if (exportHud != null) {
+                    exportHud.dismiss();
+                    exportHud = null;
+                }
+                if (isFinishing() || isDestroyed()) return;
+                if (finalErr != null || readyFile == null) {
+                    Toast.makeText(this, "转 OCR 失败: " + (finalErr != null ? finalErr.getMessage() : "未知错误"), Toast.LENGTH_LONG).show();
+                    return;
+                }
+                Intent intent = new Intent(this, MainActivity.class);
+                intent.putExtra(MainActivity.EXTRA_LOCAL_IMAGE_PATH, readyFile.getAbsolutePath());
+                intent.putExtra(MainActivity.EXTRA_DIRECT_OCR, true);
+                startActivity(intent);
+                finish();
+            });
+        }).start();
     }
 
     /** 将当前处理结果直接贴图置顶，并结束编辑页 */
@@ -1475,6 +1700,7 @@ public class RedactActivity extends Activity {
         static final int TYPE_ARROW = 5;
         static final int TYPE_STEP = 6;
         static final int TYPE_MOSAIC = 7;
+        static final int TYPE_HIGHLIGHT = 8;
 
         final int type;
         final RectF rect;
@@ -1582,6 +1808,19 @@ public class RedactActivity extends Activity {
             return a;
         }
 
+        static MaskAction createHighlight(Path path, float strokeWidth, int colorWithAlpha) {
+            return new MaskAction(TYPE_HIGHLIGHT, path, strokeWidth, colorWithAlpha);
+        }
+
+        private MaskAction(int type, Path path, float strokeWidth, int fillColor) {
+            this.type = type;
+            this.rect = null;
+            this.path = path;
+            this.strokeWidth = strokeWidth;
+            this.cx = 0; this.cy = 0; this.radius = 0; this.label = null;
+            this.fillColor = fillColor;
+        }
+
         private MaskAction(int type) {
             this.type = type;
             this.rect = null;
@@ -1592,7 +1831,7 @@ public class RedactActivity extends Activity {
     }
 
     private static class RedactCanvasView extends View {
-        private static final String[] LETTERS = {"A", "B", "C", "D"};
+        private static final String[] LETTERS = {"A", "B", "C", "D", "E"};
         private static final int CROP_MODE_NONE = 0;
         private static final int CROP_MODE_RESIZE = 1;
         private static final int CROP_MODE_MOVE = 2;
@@ -1615,7 +1854,14 @@ public class RedactActivity extends Activity {
         private int currentTool = TOOL_NONE;
         private boolean panMode = true;
         private int stampIndex = 0;
+        private int stampOptionCount = 4;
         private int stampSizeLevel = 1;
+
+        // 荧光高亮笔默认：荧光黄 + 半透明 + 中宽
+        private int highlightColor = HIGHLIGHT_COLORS[0];
+        private int highlightSizeLevel = 55;
+        private boolean highlightStraight = false;
+        private boolean shiftHeld = false;
 
         // 箭头默认：红色 + 中粗（index 1）
         private int arrowColor = TEXT_COLORS[0];
@@ -1670,6 +1916,7 @@ public class RedactActivity extends Activity {
 
         private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint brushPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint highlightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint previewFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint previewBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint stampBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1693,6 +1940,11 @@ public class RedactActivity extends Activity {
         private Path activePath;
         private int activeBrushColor = Color.WHITE;
         private float activeBrushWidth = 36f;
+        private Path activeHighlightPath;
+        private int activeHighlightColor = Color.argb(95, 250, 204, 21);
+        private float activeHighlightWidth = 40f;
+        private boolean activeHighlightIsStraight = false;
+        private float activeHighlightEndX, activeHighlightEndY;
 
         // 箭头拖拽实时预览
         private boolean drawingArrow = false;
@@ -1734,6 +1986,10 @@ public class RedactActivity extends Activity {
             brushPaint.setStyle(Paint.Style.STROKE);
             brushPaint.setStrokeCap(Paint.Cap.ROUND);
             brushPaint.setStrokeJoin(Paint.Join.ROUND);
+
+            highlightPaint.setStyle(Paint.Style.STROKE);
+            highlightPaint.setStrokeCap(Paint.Cap.SQUARE);
+            highlightPaint.setStrokeJoin(Paint.Join.ROUND);
 
             previewFillPaint.setColor(Color.parseColor("#B3FFFFFF"));
             previewFillPaint.setStyle(Paint.Style.FILL);
@@ -1867,7 +2123,7 @@ public class RedactActivity extends Activity {
             for (MaskAction m : masks) {
                 if (m.type == MaskAction.TYPE_RECT && m.rect != null) {
                     m.rect.offset(dx, dy);
-                } else if (m.type == MaskAction.TYPE_BRUSH && m.path != null) {
+                } else if ((m.type == MaskAction.TYPE_BRUSH || m.type == MaskAction.TYPE_HIGHLIGHT) && m.path != null) {
                     m.path.offset(dx, dy);
                 } else if (m.type == MaskAction.TYPE_STAMP) {
                     m.cx += dx;
@@ -1969,6 +2225,14 @@ public class RedactActivity extends Activity {
         int getBrushColor() { return brushColor; }
         void setBrushColor(int color) { this.brushColor = color; }
 
+        int getHighlightSizeLevel() { return highlightSizeLevel; }
+        void setHighlightSizeLevel(int level) { this.highlightSizeLevel = Math.max(0, Math.min(100, level)); }
+        int getHighlightColor() { return highlightColor; }
+        void setHighlightColor(int color) { this.highlightColor = color; }
+        boolean isHighlightStraight() { return highlightStraight; }
+        void setHighlightStraight(boolean straight) { this.highlightStraight = straight; }
+        void setShiftHeld(boolean held) { this.shiftHeld = held; }
+
         int getTextSizeLevel() { return textSizeLevel; }
         void setTextSizeLevel(int level) {
             this.textSizeLevel = Math.max(0, Math.min(100, level));
@@ -1989,7 +2253,17 @@ public class RedactActivity extends Activity {
         }
 
         int getStampIndex() { return stampIndex; }
-        void setStampIndex(int idx) { this.stampIndex = idx % 4; }
+        void setStampIndex(int idx) {
+            int max = Math.max(4, Math.min(LETTERS.length, stampOptionCount));
+            this.stampIndex = ((idx % max) + max) % max;
+        }
+        int getStampOptionCount() { return stampOptionCount; }
+        void setStampOptionCount(int count) {
+            this.stampOptionCount = (count == 5) ? 5 : 4;
+            if (this.stampIndex >= this.stampOptionCount) {
+                this.stampIndex = 0;
+            }
+        }
 
         int getStampSizeLevel() { return stampSizeLevel; }
         void setStampSizeLevel(int level) { this.stampSizeLevel = level; }
@@ -2070,7 +2344,7 @@ public class RedactActivity extends Activity {
                         resetCropRect();
                     }
                 } else if (removed.type == MaskAction.TYPE_STAMP) {
-                    stampIndex = (stampIndex + 3) % 4;
+                    stampIndex = (stampIndex + stampOptionCount - 1) % stampOptionCount;
                     if (onStampAdvanced != null) onStampAdvanced.run();
                 } else if (removed.type == MaskAction.TYPE_STEP) {
                     stepNumber = Math.max(1, removed.stepNum);
@@ -2150,6 +2424,17 @@ public class RedactActivity extends Activity {
             float baseDim = Math.min(originalBmp.getWidth(), originalBmp.getHeight());
             float t = brushSizeLevel / 100f;
             return Math.max(lerp(4f, 36f, t), baseDim * lerp(0.005f, 0.046f, t));
+        }
+
+        private float computeHighlightWidthBmp() {
+            if (originalBmp == null || originalBmp.isRecycled()) return 38f;
+            float baseDim = Math.min(originalBmp.getWidth(), originalBmp.getHeight());
+            float t = highlightSizeLevel / 100f;
+            return Math.max(lerp(12f, 54f, t), baseDim * lerp(0.014f, 0.064f, t));
+        }
+
+        private static int toHighlighterColor(int rgbColor) {
+            return Color.argb(95, Color.red(rgbColor), Color.green(rgbColor), Color.blue(rgbColor));
         }
 
         private float computeTextSizePx(int level) {
@@ -2418,6 +2703,10 @@ public class RedactActivity extends Activity {
                 brushPaint.setColor(m.fillColor);
                 brushPaint.setStrokeWidth(m.strokeWidth);
                 c.drawPath(m.path, brushPaint);
+            } else if (m.type == MaskAction.TYPE_HIGHLIGHT) {
+                highlightPaint.setColor(m.fillColor);
+                highlightPaint.setStrokeWidth(m.strokeWidth);
+                c.drawPath(m.path, highlightPaint);
             } else if (m.type == MaskAction.TYPE_TEXT) {
                 userTextPaint.setColor(m.fillColor);
                 userTextPaint.setTextSize(m.textSizePx);
@@ -2562,6 +2851,15 @@ public class RedactActivity extends Activity {
                 brushPaint.setColor(activeBrushColor);
                 brushPaint.setStrokeWidth(activeBrushWidth);
                 canvas.drawPath(activePath, brushPaint);
+            }
+            if (activeHighlightPath != null) {
+                highlightPaint.setColor(activeHighlightColor);
+                highlightPaint.setStrokeWidth(activeHighlightWidth);
+                if (activeHighlightIsStraight) {
+                    canvas.drawLine(downBmpX, downBmpY, activeHighlightEndX, activeHighlightEndY, highlightPaint);
+                } else {
+                    canvas.drawPath(activeHighlightPath, highlightPaint);
+                }
             }
             if (drawingArrow) {
                 drawArrow(canvas, downBmpX, downBmpY, activeArrowX2, activeArrowY2,
@@ -2709,6 +3007,7 @@ public class RedactActivity extends Activity {
         private void cancelInProgressDraw() {
             activeRect = null;
             activePath = null;
+            activeHighlightPath = null;
             drawingArrow = false;
             activeMosaicRect = null;
             activeMosaicCount = 0;
@@ -2862,7 +3161,7 @@ public class RedactActivity extends Activity {
                     float radius = computeStampRadius();
                     int bgColor = sampleAdaptiveRingBg(bx, by, radius + 6f);
                     masks.add(new MaskAction(bx, by, radius, LETTERS[stampIndex], bgColor));
-                    stampIndex = (stampIndex + 1) % 4;
+                    stampIndex = (stampIndex + 1) % stampOptionCount;
                     if (onStampAdvanced != null) onStampAdvanced.run();
                     invalidate();
                 }
@@ -2948,6 +3247,16 @@ public class RedactActivity extends Activity {
                         activePath = new Path();
                         activePath.moveTo(bx, by);
                         activePath.lineTo(bx + 0.1f, by + 0.1f);
+                    } else if (currentTool == TOOL_HIGHLIGHT) {
+                        activeHighlightColor = toHighlighterColor(highlightColor);
+                        activeHighlightWidth = computeHighlightWidthBmp();
+                        boolean metaShift = (event.getMetaState() & KeyEvent.META_SHIFT_ON) != 0;
+                        activeHighlightIsStraight = highlightStraight || shiftHeld || metaShift;
+                        activeHighlightEndX = bx;
+                        activeHighlightEndY = by;
+                        activeHighlightPath = new Path();
+                        activeHighlightPath.moveTo(bx, by);
+                        activeHighlightPath.lineTo(bx + 0.1f, by + 0.1f);
                     } else if (currentTool == TOOL_ARROW) {
                         drawingArrow = true;
                         activeArrowX2 = bx;
@@ -2975,6 +3284,26 @@ public class RedactActivity extends Activity {
                                 Math.max(downBmpY, by));
                     } else if (currentTool == TOOL_BRUSH && activePath != null) {
                         activePath.lineTo(bx, by);
+                    } else if (currentTool == TOOL_HIGHLIGHT && activeHighlightPath != null) {
+                        boolean metaShift = (event.getMetaState() & KeyEvent.META_SHIFT_ON) != 0;
+                        if (highlightStraight || shiftHeld || metaShift) {
+                            activeHighlightIsStraight = true;
+                            // 接近水平时自动磁吸水平直线，划重点更整齐
+                            float dx = bx - downBmpX;
+                            float dy = by - downBmpY;
+                            if (Math.abs(dx) > Math.abs(dy) * 2.2f) {
+                                activeHighlightEndX = bx;
+                                activeHighlightEndY = downBmpY;
+                            } else if (Math.abs(dy) > Math.abs(dx) * 2.2f) {
+                                activeHighlightEndX = downBmpX;
+                                activeHighlightEndY = by;
+                            } else {
+                                activeHighlightEndX = bx;
+                                activeHighlightEndY = by;
+                            }
+                        } else {
+                            activeHighlightPath.lineTo(bx, by);
+                        }
                     } else if (currentTool == TOOL_ARROW && drawingArrow) {
                         activeArrowX2 = bx;
                         activeArrowY2 = by;
@@ -3005,6 +3334,17 @@ public class RedactActivity extends Activity {
                     } else if (currentTool == TOOL_BRUSH && activePath != null) {
                         masks.add(new MaskAction(activePath, activeBrushWidth, activeBrushColor));
                         activePath = null;
+                    } else if (currentTool == TOOL_HIGHLIGHT && activeHighlightPath != null) {
+                        if (activeHighlightIsStraight) {
+                            Path straight = new Path();
+                            straight.moveTo(downBmpX, downBmpY);
+                            straight.lineTo(activeHighlightEndX, activeHighlightEndY);
+                            masks.add(MaskAction.createHighlight(straight, activeHighlightWidth, activeHighlightColor));
+                        } else {
+                            masks.add(MaskAction.createHighlight(activeHighlightPath, activeHighlightWidth, activeHighlightColor));
+                        }
+                        activeHighlightPath = null;
+                        activeHighlightIsStraight = false;
                     } else if (currentTool == TOOL_ARROW && drawingArrow) {
                         float distView = (float) Math.hypot(activeArrowX2 - downBmpX, activeArrowY2 - downBmpY) * scale;
                         if (distView >= 8f) {

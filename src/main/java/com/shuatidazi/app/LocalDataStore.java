@@ -198,6 +198,8 @@ public final class LocalDataStore {
         health.put("dockLink", hc.dockLink);
         health.put("postureAlt", hc.postureAlt);
         health.put("eyeCare20", hc.eyeCare20);
+        health.put("restEndSound", hc.restEndSound);
+        health.put("dailyGoalMin", hc.dailyGoalMin);
         health.put("stretch", hc.stretch == null ? "" : hc.stretch);
         root.put("health", health);
 
@@ -223,9 +225,29 @@ public final class LocalDataStore {
             o.put("y", e.year);
             o.put("m", e.month);
             o.put("d", e.day);
+            o.put("star", e.starred);
+            if (e.hasStartDate()) {
+                o.put("sy", e.startYear);
+                o.put("sm", e.startMonth);
+                o.put("sd", e.startDay);
+            }
             cdArr.put(o);
         }
         root.put("countdowns", cdArr);
+
+        // 4.5 生词速记本
+        JSONArray vocabArr = new JSONArray();
+        for (VocabStore.Entry ve : VocabStore.load(ctx)) {
+            JSONObject o = new JSONObject();
+            o.put("id", ve.id);
+            o.put("w", ve.word);
+            o.put("ph", ve.phonetic);
+            o.put("m", ve.meaning);
+            o.put("ok", ve.mastered);
+            o.put("t", ve.createdAt);
+            vocabArr.put(o);
+        }
+        root.put("vocab", vocabArr);
 
         // 5. 快捷功能开关
         JSONObject prefs = new JSONObject();
@@ -343,6 +365,8 @@ public final class LocalDataStore {
                 hc.dockLink = health.optBoolean("dockLink", d.dockLink);
                 hc.postureAlt = health.optBoolean("postureAlt", d.postureAlt);
                 hc.eyeCare20 = health.optBoolean("eyeCare20", d.eyeCare20);
+                hc.restEndSound = health.optBoolean("restEndSound", d.restEndSound);
+                hc.dailyGoalMin = Math.max(0, health.optInt("dailyGoalMin", d.dailyGoalMin));
                 hc.stretch = health.optString("stretch", d.stretch);
                 HealthReminder.saveConfig(ctx, hc);
             }
@@ -379,10 +403,33 @@ public final class LocalDataStore {
                     int d = o.optInt("d", 0);
                     if (!name.isEmpty() && y > 0 && m > 0 && d > 0) {
                         events.add(new CountdownStore.Event(
-                                o.optLong("id", System.nanoTime() + i), name, y, m, d));
+                                o.optLong("id", System.nanoTime() + i), name, y, m, d,
+                                o.optBoolean("star", false),
+                                o.optInt("sy", 0), o.optInt("sm", 0), o.optInt("sd", 0)));
                     }
                 }
                 CountdownStore.save(ctx, events);
+            }
+
+            // 4.5 生词速记本
+            JSONArray vocabArr = root.optJSONArray("vocab");
+            if (vocabArr != null) {
+                List<VocabStore.Entry> vocabList = new ArrayList<>();
+                for (int i = 0; i < vocabArr.length(); i++) {
+                    JSONObject o = vocabArr.optJSONObject(i);
+                    if (o == null) continue;
+                    String w = o.optString("w", "").trim();
+                    if (!w.isEmpty()) {
+                        vocabList.add(new VocabStore.Entry(
+                                o.optLong("id", System.nanoTime() + i),
+                                w,
+                                o.optString("ph", ""),
+                                o.optString("m", ""),
+                                o.optBoolean("ok", false),
+                                o.optLong("t", System.currentTimeMillis())));
+                    }
+                }
+                VocabStore.save(ctx, vocabList);
             }
 
             // 5. 快捷开关

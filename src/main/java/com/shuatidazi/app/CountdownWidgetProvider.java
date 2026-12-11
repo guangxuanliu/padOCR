@@ -135,7 +135,7 @@ public class CountdownWidgetProvider extends AppWidgetProvider {
 
         long bound = bindingFor(ctx, widgetId);
         CountdownStore.Event e = bound >= 0 ? CountdownStore.findById(ctx, bound) : null;
-        if (e == null) e = CountdownStore.nextUpcoming(ctx);
+        if (e == null) e = CountdownStore.primaryEvent(ctx);
 
         if (e == null) {
             rv.setTextViewText(R.id.widget_title, "倒数日");

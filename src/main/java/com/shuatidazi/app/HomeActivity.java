@@ -1,7 +1,7 @@
 package com.shuatidazi.app;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
@@ -11,19 +11,19 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
-/** 应用首页：备考仪表盘（倒数日 + 今日专注）+ 权限向导 + 快捷开关 + 各功能入口。 */
+/** 应用首页：备考仪表盘（星标主目标 + 备考进度 + 今日专注与目标进度）+ 权限向导 + 现代开关 + 双栏平板适配。 */
 public class HomeActivity extends Activity {
     private LinearLayout dashboardContainer;
     private LinearLayout permContainer;
     private SharedPreferences sp;
-    private CheckBox cbAltA;
-    private CheckBox cbPhraseDock;
+    private Switch swAltA;
+    private Switch swPhraseDock;
     private boolean syncingUi = false;
     private boolean autoReboundTried = false;
     private int a11yPollCount = 0;
@@ -37,61 +37,93 @@ public class HomeActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         MainActivity.installCrashHandler(this);
+        UiKit.applySystemBars(this);
         sp = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
 
-        ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(Color.parseColor(UiKit.BG_PAGE));
+        boolean twoCol = UiKit.isTabletLandscape(this);
+
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         int pad = UiKit.dp(this, 16);
-        body.setPadding(pad, UiKit.dp(this, 28), pad, pad);
-        sv.addView(body);
+        body.setPadding(pad, UiKit.dp(this, 22), pad, UiKit.dp(this, 24));
 
         // 标题 + 快捷截屏入口
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        titleRow.addView(UiKit.text(this, "刷题搭子", 26, UiKit.TEXT_MAIN, true),
+        titleRow.addView(UiKit.text(this, "刷题搭子", 26, UiKit.textMain(this), true),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button btnQuickShot = UiKit.smallButton(this, "📸 截屏", "#DBEAFE", "#1D4ED8");
+        Button btnQuickShot = UiKit.pillButton(this, "📸 区域截屏", UiKit.bluePillBg(this), UiKit.bluePillText(this), UiKit.blueSoftStroke(this));
         btnQuickShot.setOnClickListener(v -> ShortcutAccessibilityService.triggerAreaScreenshotFromUi(this));
         titleRow.addView(btnQuickShot, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34)));
         body.addView(titleRow, UiKit.matchWrap(this, 0));
 
-        // 备考仪表盘（主考试倒数日 + 今日专注概览）
+        // 备考仪表盘容器
         dashboardContainer = new LinearLayout(this);
         dashboardContainer.setOrientation(LinearLayout.VERTICAL);
-        body.addView(dashboardContainer, UiKit.matchWrap(this, 12));
 
-        // 权限向导
+        // 权限向导容器
         permContainer = new LinearLayout(this);
         permContainer.setOrientation(LinearLayout.VERTICAL);
-        body.addView(permContainer, UiKit.matchWrap(this, 12));
 
-        // 快捷开关
+        // 快捷开关卡片（统一使用现代 UiKit.toggle）
         LinearLayout toggles = UiKit.card(this);
-        toggles.addView(UiKit.text(this, "快捷功能", 14.5f, UiKit.TEXT_MAIN, true));
-        cbAltA = switchRow("键盘 Alt + A 全局区域截屏直达软件", MainActivity.KEY_ENABLE_ALT_A, false);
-        cbPhraseDock = switchRow("桌面悬浮常用语球（点击展开，直接插入光标）", MainActivity.KEY_ENABLE_PHRASE_DOCK, true);
-        toggles.addView(cbAltA);
-        toggles.addView(cbPhraseDock);
-        body.addView(toggles, UiKit.matchWrap(this, 12));
+        toggles.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 6));
+        toggles.addView(UiKit.text(this, "快捷功能", 14.5f, UiKit.textMain(this), true));
+        swAltA = UiKit.addSwitchRow(this, toggles, "键盘快捷键（Alt+A 截屏 · Alt+Q 常用语）",
+                "外接键盘免切软件直达区域截屏与数字键 1~9 快捷插入",
+                sp.getBoolean(MainActivity.KEY_ENABLE_ALT_A, true),
+                checked -> onSwitchChanged(MainActivity.KEY_ENABLE_ALT_A, checked, false));
+        toggles.addView(UiKit.hairline(this, 0));
+        swPhraseDock = UiKit.addSwitchRow(this, toggles, "桌面悬浮常用语球",
+                "单击展开 · 双击/长按区域截屏 · 闲置自动贴边半隐",
+                sp.getBoolean(MainActivity.KEY_ENABLE_PHRASE_DOCK, true),
+                checked -> onSwitchChanged(MainActivity.KEY_ENABLE_PHRASE_DOCK, checked, true));
 
-        // 功能入口
+        // 功能入口卡片
         LinearLayout menu = UiKit.card(this);
         menu.setPadding(UiKit.dp(this, 4), UiKit.dp(this, 4), UiKit.dp(this, 4), UiKit.dp(this, 4));
-        menu.addView(menuRow("🔍", "文字识别设置", "API Key · 渠道与模型 · 识别行为", OcrSettingsActivity.class));
+        menu.addView(menuRow("🔍", "文字识别设置", "API Key 测速 · 拉取模型 · 识别行为", OcrSettingsActivity.class));
         menu.addView(divider());
-        menu.addView(menuRow("💬", "常用语管理", "编辑 · 排序 · 自动本地持久化", PhraseManagerActivity.class));
+        menu.addView(menuRow("💬", "常用语管理", "编辑 · 排序 · Alt+Q 键盘快捷唤出", PhraseManagerActivity.class));
         menu.addView(divider());
-        menu.addView(menuRow("🧘", "久坐提醒", "专注热力图 · 场景预设 · 护眼提醒", HealthSettingsActivity.class));
+        menu.addView(menuRow("📖", "生词速记本", "英语发音 · 遮挡自测 · 导出 CSV/Markdown", VocabActivity.class));
         menu.addView(divider());
-        menu.addView(menuRow("⏳", "倒数日", "考试日期倒计时 · 桌面小部件", CountdownActivity.class));
+        menu.addView(menuRow("🧘", "久坐提醒", "专注热力图 · 每日目标 · 考场涂卡倒计时", HealthSettingsActivity.class));
+        menu.addView(divider());
+        menu.addView(menuRow("⏳", "倒数日", "星标主目标 · 备考进度 · 桌面小部件", CountdownActivity.class));
         menu.addView(divider());
         menu.addView(menuRow("ℹ️", "关于", "版本信息 · 功能简介 · 使用方法", AboutActivity.class));
-        body.addView(menu, UiKit.matchWrap(this, 12));
 
+        if (twoCol) {
+            // 平板横屏双栏清爽排版
+            LinearLayout columns = new LinearLayout(this);
+            columns.setOrientation(LinearLayout.HORIZONTAL);
+
+            LinearLayout leftCol = new LinearLayout(this);
+            leftCol.setOrientation(LinearLayout.VERTICAL);
+            leftCol.addView(dashboardContainer, UiKit.matchWrap(this, 0));
+            leftCol.addView(permContainer, UiKit.matchWrap(this, 12));
+
+            LinearLayout rightCol = new LinearLayout(this);
+            rightCol.setOrientation(LinearLayout.VERTICAL);
+            rightCol.addView(toggles, UiKit.matchWrap(this, 0));
+            rightCol.addView(menu, UiKit.matchWrap(this, 12));
+
+            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.04f);
+            lLp.rightMargin = UiKit.dp(this, 14);
+            columns.addView(leftCol, lLp);
+            columns.addView(rightCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.96f));
+            body.addView(columns, UiKit.matchWrap(this, 14));
+        } else {
+            body.addView(dashboardContainer, UiKit.matchWrap(this, 12));
+            body.addView(permContainer, UiKit.matchWrap(this, 12));
+            body.addView(toggles, UiKit.matchWrap(this, 12));
+            body.addView(menu, UiKit.matchWrap(this, 12));
+        }
+
+        ScrollView sv = UiKit.wrapResponsiveScroll(this, body, twoCol ? 980 : 680);
         setContentView(sv);
         MainActivity.showLastCrashIfAny(this);
     }
@@ -127,10 +159,22 @@ public class HomeActivity extends Activity {
         }
     }
 
+    private void onSwitchChanged(String key, boolean checked, boolean needsOverlay) {
+        if (syncingUi) return;
+        sp.edit().putBoolean(key, checked).apply();
+        LocalDataStore.saveAsync(this);
+        if (needsOverlay) {
+            PhraseDockManager.syncWithPreference(getApplicationContext());
+            if (checked && !PermissionHelper.isOverlayGranted(this)) {
+                Toast.makeText(this, "请先开启悬浮窗权限以显示常用语球", Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
     private void refreshToggleStates() {
         syncingUi = true;
-        if (cbAltA != null) cbAltA.setChecked(sp.getBoolean(MainActivity.KEY_ENABLE_ALT_A, true));
-        if (cbPhraseDock != null) cbPhraseDock.setChecked(sp.getBoolean(MainActivity.KEY_ENABLE_PHRASE_DOCK, true));
+        if (swAltA != null) swAltA.setChecked(sp.getBoolean(MainActivity.KEY_ENABLE_ALT_A, true));
+        if (swPhraseDock != null) swPhraseDock.setChecked(sp.getBoolean(MainActivity.KEY_ENABLE_PHRASE_DOCK, true));
         syncingUi = false;
     }
 
@@ -142,22 +186,26 @@ public class HomeActivity extends Activity {
 
         LinearLayout card = UiKit.card(this);
 
-        // 1. 主考试倒数日区
-        CountdownStore.Event nextExam = CountdownStore.nextUpcoming(this);
+        // 1. 主考试倒数日区（支持星标主目标 + 备考进度条 + 近期临近节点提示）
+        CountdownStore.Event primaryExam = CountdownStore.primaryEvent(this);
+        LinearLayout examWrap = new LinearLayout(this);
+        examWrap.setOrientation(LinearLayout.VERTICAL);
+        examWrap.setOnClickListener(v -> startActivity(new Intent(this, CountdownActivity.class)));
+
         LinearLayout examRow = new LinearLayout(this);
         examRow.setOrientation(LinearLayout.HORIZONTAL);
         examRow.setGravity(Gravity.CENTER_VERTICAL);
-        examRow.setOnClickListener(v -> startActivity(new Intent(this, CountdownActivity.class)));
 
-        if (nextExam != null) {
-            int days = nextExam.daysLeft();
-            String accent = days <= 7 ? "#DC2626" : (days <= 30 ? "#EA580C" : UiKit.BLUE);
+        if (primaryExam != null) {
+            int days = primaryExam.daysLeft();
+            String accent = days <= 7 ? "#DC2626" : (days <= 30 ? "#EA580C" : UiKit.blueText(this));
 
             LinearLayout left = new LinearLayout(this);
             left.setOrientation(LinearLayout.VERTICAL);
-            left.addView(UiKit.text(this, "🎯 " + nextExam.name, 16, UiKit.TEXT_MAIN, true));
-            left.addView(UiKit.text(this, nextExam.dateWithWeekday() + " · 点击管理倒数日",
-                    12, UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 2));
+            String prefixIcon = primaryExam.starred ? "⭐ " : "🎯 ";
+            left.addView(UiKit.text(this, prefixIcon + primaryExam.name, 16, UiKit.textMain(this), true));
+            left.addView(UiKit.text(this, primaryExam.dateWithWeekday() + " · 点击管理倒数日",
+                    12, UiKit.textSub(this), false), UiKit.matchWrap(this, 2));
             examRow.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             LinearLayout right = new LinearLayout(this);
@@ -170,24 +218,55 @@ public class HomeActivity extends Activity {
                 right.addView(unit);
             }
             examRow.addView(right);
+            examWrap.addView(examRow);
+
+            // 备考进度条
+            int pct = primaryExam.progressPercent();
+            if (pct >= 0) {
+                LinearLayout progInfo = new LinearLayout(this);
+                progInfo.setOrientation(LinearLayout.HORIZONTAL);
+                progInfo.addView(UiKit.text(this, "备考进度 " + pct + "% · " + CountdownStore.daysLabel(primaryExam),
+                        11.5f, UiKit.textSub(this), false),
+                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                examWrap.addView(progInfo, UiKit.matchWrap(this, 6));
+
+                CountdownActivity.SlimProgressBar bar = new CountdownActivity.SlimProgressBar(
+                        this, pct / 100f, Color.parseColor(UiKit.BLUE), Color.parseColor(UiKit.bgSubtle(this)));
+                LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 5));
+                bLp.topMargin = UiKit.dp(this, 4);
+                examWrap.addView(bar, bLp);
+            }
+
+            // 近期临近节点提示（如打印准考证、报名截止等）
+            CountdownStore.Event secondary = CountdownStore.nextSecondaryUpcoming(this, primaryExam.id);
+            if (secondary != null) {
+                TextView tvSubNode = UiKit.text(this,
+                        "📌 近期节点：" + secondary.name + " · " + CountdownStore.daysLabel(secondary),
+                        11.5f, UiKit.amberText(this), true);
+                tvSubNode.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 4), UiKit.dp(this, 8), UiKit.dp(this, 4));
+                tvSubNode.setBackground(UiKit.rounded(this, UiKit.amberSoftBg(this), 8, UiKit.amberSoftStroke(this)));
+                examWrap.addView(tvSubNode, UiKit.matchWrap(this, 8));
+            }
         } else {
-            examRow.addView(UiKit.text(this, "🎯 添加目标考试倒数日，让备考更有节奏", 14, UiKit.TEXT_MAIN, true),
+            examRow.addView(UiKit.text(this, "🎯 添加目标考试倒数日，让备考更有节奏", 14, UiKit.textMain(this), true),
                     new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            examRow.addView(UiKit.text(this, "去添加 ›", 13, UiKit.BLUE, true));
+            examRow.addView(UiKit.text(this, "去添加 ›", 13, UiKit.blueText(this), true));
+            examWrap.addView(examRow);
         }
-        card.addView(examRow);
+        card.addView(examWrap);
 
         // 分隔线
-        View sep = new View(this);
-        sep.setBackgroundColor(Color.parseColor("#F1F5F9"));
-        LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 2);
+        View sep = UiKit.hairline(this, 0);
+        LinearLayout.LayoutParams sepLp = (LinearLayout.LayoutParams) sep.getLayoutParams();
         sepLp.topMargin = UiKit.dp(this, 10);
         sepLp.bottomMargin = UiKit.dp(this, 10);
-        card.addView(sep, sepLp);
+        card.addView(sep);
 
-        // 2. 今日专注概览 + 模考免打扰快捷切换
+        // 2. 今日专注概览 + 每日目标进度条 + 模考免打扰快捷切换
         long todayMs = HealthReminder.getTodayFocusMs(this);
         int todayRounds = HealthReminder.getTodayRounds(this);
+        int dailyGoalMin = HealthReminder.getDailyGoalMin(this);
         boolean hrOn = HealthReminder.isEnabled(this);
         boolean dndOn = HealthReminder.isDndActive();
 
@@ -199,9 +278,23 @@ public class HomeActivity extends Activity {
         focusInfo.setOrientation(LinearLayout.VERTICAL);
         focusInfo.setOnClickListener(v -> startActivity(new Intent(this, HealthSettingsActivity.class)));
 
+        LinearLayout focusTitleLine = new LinearLayout(this);
+        focusTitleLine.setOrientation(LinearLayout.HORIZONTAL);
+        focusTitleLine.setGravity(Gravity.CENTER_VERTICAL);
         String focusTitle = "⏱ 今日专注 " + HealthReminder.formatDurationShort(todayMs);
         if (todayRounds > 0) focusTitle += " · " + todayRounds + " 轮";
-        focusInfo.addView(UiKit.text(this, focusTitle, 13.5f, UiKit.TEXT_MAIN, true));
+        focusTitleLine.addView(UiKit.text(this, focusTitle, 13.5f, UiKit.textMain(this), true));
+
+        if (dailyGoalMin > 0 && todayMs >= dailyGoalMin * 60000L) {
+            TextView badge = UiKit.text(this, "🏆 已达标", 10.5f, UiKit.greenText(this), true);
+            badge.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 1), UiKit.dp(this, 6), UiKit.dp(this, 1));
+            badge.setBackground(UiKit.rounded(this, UiKit.greenSoftBg(this), 8, null));
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            bLp.leftMargin = UiKit.dp(this, 6);
+            focusTitleLine.addView(badge, bLp);
+        }
+        focusInfo.addView(focusTitleLine);
 
         String subText;
         if (!hrOn) {
@@ -212,16 +305,17 @@ public class HomeActivity extends Activity {
         } else {
             subText = "🧘 久坐护脊计时运行中 · 点击查看统计与设置";
         }
-        focusInfo.addView(UiKit.text(this, subText, 12, dndOn ? "#EA580C" : UiKit.TEXT_SUB, false),
+        focusInfo.addView(UiKit.text(this, subText, 12, dndOn ? "#EA580C" : UiKit.textSub(this), false),
                 UiKit.matchWrap(this, 2));
         focusRow.addView(focusInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         if (hrOn) {
-            Button btnDnd = UiKit.smallButton(
+            Button btnDnd = UiKit.pillButton(
                     this,
-                    dndOn ? "🔔 恢复" : "🔕 模考预设",
-                    dndOn ? "#DCFCE7" : "#F1F5F9",
-                    dndOn ? "#15803D" : "#334155");
+                    dndOn ? "🔔 恢复" : "🔕 考场预设",
+                    dndOn ? UiKit.greenSoftBg(this) : UiKit.bgSubtle(this),
+                    dndOn ? UiKit.greenText(this) : UiKit.textBody(this),
+                    dndOn ? UiKit.greenSoftStroke(this) : UiKit.border(this));
             btnDnd.setOnClickListener(v -> {
                 if (HealthReminder.isDndActive()) {
                     HealthReminder.cancelDnd();
@@ -235,24 +329,53 @@ public class HomeActivity extends Activity {
         }
 
         card.addView(focusRow);
+
+        // 每日目标极简进度条
+        if (dailyGoalMin > 0) {
+            float ratio = (float) todayMs / (dailyGoalMin * 60000f);
+            int pct = Math.min(100, Math.round(ratio * 100f));
+            boolean reached = todayMs >= dailyGoalMin * 60000L;
+            TextView tvGoal = UiKit.text(this,
+                    "每日目标 " + HealthReminder.formatDurationShort(dailyGoalMin * 60000L) + " · " + pct + "%",
+                    11f, reached ? UiKit.greenText(this) : UiKit.textMuted(this), false);
+            card.addView(tvGoal, UiKit.matchWrap(this, 7));
+
+            CountdownActivity.SlimProgressBar goalBar = new CountdownActivity.SlimProgressBar(
+                    this, ratio,
+                    Color.parseColor(reached ? "#16A34A" : UiKit.BLUE),
+                    Color.parseColor(UiKit.bgSubtle(this)));
+            LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 5));
+            gLp.topMargin = UiKit.dp(this, 4);
+            card.addView(goalBar, gLp);
+        }
+
         dashboardContainer.addView(card);
     }
 
     private void showExamPresetDialog() {
         HealthReminder.ExamDndPreset[] presets = HealthReminder.EXAM_DND_PRESETS;
-        String[] items = new String[presets.length];
+        String[] items = new String[presets.length + 1];
+        String[] subs = new String[presets.length + 1];
         for (int i = 0; i < presets.length; i++) {
-            items[i] = presets[i].name + "（" + presets[i].minutes + " 分钟免打扰）";
+            items[i] = presets[i].name + "（" + presets[i].minutes + " 分钟）";
+            subs[i] = presets[i].minutes > 15 ? "免打扰计时 · 剩 15 分钟悬浮球轻闪提醒涂卡" : "短时倒计时免打扰";
         }
-        new AlertDialog.Builder(this)
-                .setTitle("🔕 选择模考免打扰场景")
-                .setItems(items, (d, which) -> {
-                    HealthReminder.ExamDndPreset p = presets[which];
-                    HealthReminder.startDnd(p.minutes, p.name);
+        items[presets.length] = "+ 自定义考场时长...";
+        subs[presets.length] = "自由输入名称与分钟数";
+
+        UiKit.showOptionListDialog(this, "🔕 选择无感考场倒计时", items, subs, which -> {
+            if (which == presets.length) {
+                HealthSettingsActivity.showCustomExamDialog(this, (name, mins) -> {
+                    HealthReminder.startDnd(mins, name);
                     renderDashboard();
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                });
+            } else {
+                HealthReminder.ExamDndPreset p = presets[which];
+                HealthReminder.startDnd(p.minutes, p.name);
+                renderDashboard();
+            }
+        });
     }
 
     // ---------------- 权限向导 ----------------
@@ -267,19 +390,19 @@ public class HomeActivity extends Activity {
 
         LinearLayout card = UiKit.card(this);
         if (overlayOk && a11yRunning && storageOk) {
-            card.addView(UiKit.text(this, "✅ 权限已全部就绪", 14, UiKit.GREEN, true));
+            card.addView(UiKit.text(this, "✅ 权限已全部就绪", 14, UiKit.greenText(this), true));
             card.addView(UiKit.text(this,
                     "💾 本地持久化已开启（" + LocalDataStore.getDisplayPath() + "），卸载重装后自动恢复",
-                    11.5f, UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 3));
+                    11.5f, UiKit.textSub(this), false), UiKit.matchWrap(this, 3));
             permContainer.addView(card);
             return;
         }
         int readyCount = (overlayOk ? 1 : 0) + (a11yRunning ? 1 : 0) + (storageOk ? 1 : 0);
-        card.addView(UiKit.text(this, "🔐 权限设置（" + readyCount + "/3）", 14.5f, UiKit.TEXT_MAIN, true));
+        card.addView(UiKit.text(this, "🔐 权限设置（" + readyCount + "/3）", 14.5f, UiKit.textMain(this), true));
         card.addView(UiKit.text(this, "完成下面步骤后，核对浮窗、常用语球、截屏、久坐提醒与跨卸载数据持久化才能正常工作。",
-                12, UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 2));
+                12, UiKit.textSub(this), false), UiKit.matchWrap(this, 2));
 
-        card.addView(permRow("悬浮窗权限", "核对浮窗 / 常用语悬浮球", overlayOk, "去开启",
+        card.addView(permRow("悬浮窗权限", "核对浮窗 / 常用语悬浮球 / 屏幕贴图", overlayOk, "去开启",
                 v -> PermissionHelper.openOverlaySettings(this)), UiKit.matchWrap(this, 10));
 
         if (!a11yRunning && a11ySettingOn) {
@@ -287,7 +410,6 @@ public class HomeActivity extends Activity {
                 autoReboundTried = true;
                 PermissionHelper.restartA11yService(this);
             }
-            // 覆盖安装后系统列表仍为“已开启”，但系统可能延迟几秒或需重开才会重新绑定服务
             card.addView(permRow(
                     "无障碍服务（等待系统重连）",
                     PermissionHelper.canSelfEnable(this)
@@ -301,11 +423,11 @@ public class HomeActivity extends Activity {
                 permContainer.postDelayed(a11yRefreshTask, 1200);
             }
         } else {
-            card.addView(permRow("无障碍服务", "Alt+A 截屏 / 直接插入文字 / 久坐计时", a11yRunning,
+            card.addView(permRow("无障碍服务", "Alt+A/Q 快捷键 / 状态栏磁贴截屏 / 久坐计时", a11yRunning,
                     PermissionHelper.canSelfEnable(this) ? "一键开启" : "开启向导",
                     v -> onA11yClick()), UiKit.matchWrap(this, 8));
         }
-        card.addView(permRow("本地数据持久化", "卸载重装自动恢复配置、常用语与倒数日", storageOk, "去开启",
+        card.addView(permRow("本地数据持久化", "卸载重装自动恢复配置、常用语、生词本与倒数日", storageOk, "去开启",
                 v -> PermissionHelper.requestStoragePermission(this)), UiKit.matchWrap(this, 8));
         permContainer.addView(card);
     }
@@ -327,13 +449,13 @@ public class HomeActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
-        left.addView(UiKit.text(this, (ok ? "✅ " : "⭕ ") + title, 14, UiKit.TEXT_MAIN, true));
-        left.addView(UiKit.text(this, sub, 12, UiKit.TEXT_SUB, false));
+        left.addView(UiKit.text(this, (ok ? "✅ " : "⭕ ") + title, 14, UiKit.textMain(this), true));
+        left.addView(UiKit.text(this, sub, 12, UiKit.textSub(this), false));
         row.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         if (!ok) {
-            Button b = UiKit.smallButton(this, btnText, UiKit.BLUE, "#FFFFFF");
+            Button b = UiKit.pillButton(this, btnText, UiKit.BLUE, "#FFFFFF", null);
             b.setOnClickListener(l);
-            row.addView(b, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 36)));
+            row.addView(b, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34)));
         }
         return row;
     }
@@ -351,18 +473,21 @@ public class HomeActivity extends Activity {
         }
     }
 
-    /** 无障碍权限向导：把「受限制的设置」的多步操作按顺序列出，每步一个按钮。 */
+    /** 无障碍权限向导（统一使用 UiKit 圆角弹窗）。 */
     private void showA11yGuide() {
+        LinearLayout card = UiKit.createDialogCard(this, 320);
+        card.addView(UiKit.text(this, "♿ 开启无障碍服务", 15.5f, UiKit.textMain(this), true));
+
+        ScrollView scroll = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        int pad = UiKit.dp(this, 18);
-        box.setPadding(pad, UiKit.dp(this, 8), pad, 0);
+        scroll.addView(box);
 
         boolean restricted = Build.VERSION.SDK_INT >= 33;
         if (restricted) {
             box.addView(UiKit.text(this,
                     "Android 13+ 对手动安装的应用默认限制无障碍，需要先「允许受限制的设置」，请依次操作：",
-                    13, "#334155", false));
+                    13, UiKit.textBody(this), false), UiKit.matchWrap(this, 8));
             addStep(box, "① 先打开无障碍设置，点一下「刷题搭子」（会提示受限，点确定即可）",
                     "打开无障碍设置", v -> PermissionHelper.openAccessibilitySettings(this));
             addStep(box, "② 打开应用信息页，点右上角 ⋮ →「允许受限制的设置」（需验证锁屏密码）",
@@ -370,58 +495,57 @@ public class HomeActivity extends Activity {
             addStep(box, "③ 回到无障碍设置，打开「刷题搭子快捷键」开关并允许",
                     "再次打开无障碍设置", v -> PermissionHelper.openAccessibilitySettings(this));
         } else {
-            box.addView(UiKit.text(this, "在无障碍设置中找到「刷题搭子快捷键」并开启即可。", 13, "#334155", false));
+            box.addView(UiKit.text(this, "在无障碍设置中找到「刷题搭子快捷键」并开启即可。",
+                    13, UiKit.textBody(this), false), UiKit.matchWrap(this, 8));
             addStep(box, "打开无障碍设置", "前往开启", v -> PermissionHelper.openAccessibilitySettings(this));
         }
 
         TextView adb = UiKit.text(this,
-                "\n💡 一劳永逸：用电脑执行一次下面的命令（USB 调试），之后点「一键开启」即可，无需再进系统设置：\n"
+                "\n💡 一劳永逸：用电脑执行一次下面的命令（USB 调试），之后点「一键开启」即可：\n"
                         + PermissionHelper.adbGrantCommand(this),
-                11.5f, UiKit.TEXT_SUB, false);
+                11.5f, UiKit.textSub(this), false);
         adb.setTextIsSelectable(true);
         box.addView(adb);
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(box);
+        LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        svLp.weight = 1f;
+        card.addView(scroll, svLp);
 
-        new AlertDialog.Builder(this)
-                .setTitle("♿ 开启无障碍服务")
-                .setView(scroll)
-                .setPositiveButton("复制 ADB 命令", (d, w) ->
-                        MainActivity.copyText(this, PermissionHelper.adbGrantCommand(this), "✅ 已复制 ADB 命令"))
-                .setNegativeButton("关闭", null)
-                .show();
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.END);
+        final Dialog[] dlgRef = new Dialog[1];
+
+        Button btnClose = UiKit.pillButton(this, "关闭", UiKit.bgSubtle(this), UiKit.textBody(this), UiKit.border(this));
+        btnClose.setOnClickListener(v -> {
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+        });
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34));
+        cLp.rightMargin = UiKit.dp(this, 8);
+        actions.addView(btnClose, cLp);
+
+        Button btnCopy = UiKit.pillButton(this, "复制 ADB 命令", UiKit.BLUE, "#FFFFFF", null);
+        btnCopy.setOnClickListener(v -> {
+            MainActivity.copyText(this, PermissionHelper.adbGrantCommand(this), "✅ 已复制 ADB 命令");
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+        });
+        actions.addView(btnCopy, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34)));
+        card.addView(actions, UiKit.matchWrap(this, 14));
+
+        Dialog dlg = UiKit.createCleanDialog(this, card, true, 0.30f);
+        dlgRef[0] = dlg;
+        dlg.show();
     }
 
     private void addStep(LinearLayout box, String desc, String btnText, View.OnClickListener l) {
-        box.addView(UiKit.text(this, desc, 13, UiKit.TEXT_MAIN, true), UiKit.matchWrap(this, 12));
-        Button b = UiKit.button(this, btnText, "#DBEAFE", "#1D4ED8");
+        box.addView(UiKit.text(this, desc, 13, UiKit.textMain(this), true), UiKit.matchWrap(this, 10));
+        Button b = UiKit.pillButton(this, btnText, UiKit.blueSoftBg(this), UiKit.blueText(this), UiKit.blueSoftStroke(this));
         b.setTextSize(13);
         b.setOnClickListener(l);
         LinearLayout.LayoutParams lp = UiKit.matchWrap(this, 6);
-        lp.height = UiKit.dp(this, 38);
+        lp.height = UiKit.dp(this, 36);
         box.addView(b, lp);
-    }
-
-    // ---------------- 通用行 ----------------
-
-    private CheckBox switchRow(String text, final String key, final boolean needsOverlay) {
-        CheckBox cb = new CheckBox(this);
-        cb.setText(text);
-        cb.setTextSize(13.5f);
-        cb.setChecked(sp.getBoolean(key, true));
-        cb.setOnCheckedChangeListener((b, checked) -> {
-            if (syncingUi) return;
-            sp.edit().putBoolean(key, checked).apply();
-            LocalDataStore.saveAsync(this);
-            if (needsOverlay) {
-                PhraseDockManager.syncWithPreference(getApplicationContext());
-                if (checked && !PermissionHelper.isOverlayGranted(this)) {
-                    Toast.makeText(this, "请先开启悬浮窗权限以显示常用语球", Toast.LENGTH_LONG).show();
-                }
-            }
-        });
-        return cb;
     }
 
     private View menuRow(String icon, String title, String sub, final Class<?> target) {
@@ -431,26 +555,21 @@ public class HomeActivity extends Activity {
         int p = UiKit.dp(this, 12);
         row.setPadding(p, p, p, p);
 
-        row.addView(UiKit.text(this, icon, 22, UiKit.TEXT_MAIN, false),
+        row.addView(UiKit.text(this, icon, 22, UiKit.textMain(this), false),
                 new LinearLayout.LayoutParams(UiKit.dp(this, 40), ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout mid = new LinearLayout(this);
         mid.setOrientation(LinearLayout.VERTICAL);
-        mid.addView(UiKit.text(this, title, 15.5f, UiKit.TEXT_MAIN, true));
-        mid.addView(UiKit.text(this, sub, 12, UiKit.TEXT_SUB, false));
+        mid.addView(UiKit.text(this, title, 15.5f, UiKit.textMain(this), true));
+        mid.addView(UiKit.text(this, sub, 12, UiKit.textSub(this), false));
         row.addView(mid, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        row.addView(UiKit.text(this, "›", 22, "#94A3B8", false));
+        row.addView(UiKit.text(this, "›", 22, UiKit.textMuted(this), false));
         row.setOnClickListener(v -> startActivity(new Intent(this, target)));
         return row;
     }
 
     private View divider() {
-        View v = new View(this);
-        v.setBackgroundColor(Color.parseColor("#F1F5F9"));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 2);
-        lp.leftMargin = UiKit.dp(this, 52);
-        v.setLayoutParams(lp);
-        return v;
+        return UiKit.hairline(this, 52);
     }
 }

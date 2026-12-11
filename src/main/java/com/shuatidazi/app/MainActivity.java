@@ -1,14 +1,12 @@
 package com.shuatidazi.app;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -27,22 +25,19 @@ import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.DisplayMetrics;
 import android.util.Log;
-import android.view.ContextThemeWrapper;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
-import android.widget.ArrayAdapter;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -52,9 +47,12 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
     public static final String PREFS = "zhipu_ocr_prefs";
@@ -62,6 +60,7 @@ public class MainActivity extends Activity {
     public static final String KEY_ENABLE_PHRASE_DOCK = "enable_phrase_dock";
     public static final String EXTRA_LOCAL_IMAGE_PATH = "local_image_path";
     public static final String EXTRA_DIRECT_OCR = "direct_ocr";
+    public static final String EXTRA_TRIGGER_AREA_SCREENSHOT = "trigger_area_screenshot";
     public static final String AI_STUDIO_URL = "https://aistudio.google.com/prompts/new_chat";
 
     public static final String KEY_SHOW_VERIFY = "show_verify_dialog";
@@ -188,6 +187,16 @@ public class MainActivity extends Activity {
     }
 
     private void handleIntent(Intent intent) {
+        // 0. 来自状态栏快捷磁贴（TileService）的一键区域截屏
+        if (intent != null && intent.getBooleanExtra(EXTRA_TRIGGER_AREA_SCREENSHOT, false)) {
+            final Context app = getApplicationContext();
+            finish();
+            overridePendingTransition(0, 0);
+            new Handler(Looper.getMainLooper()).postDelayed(
+                    () -> ShortcutAccessibilityService.triggerAreaScreenshotFromUi(app), 360L);
+            return;
+        }
+
         OcrRouter.Config cfg = OcrRouter.loadConfig(this);
 
         // 1. 来自 Alt+A 区域截屏页的直达请求
@@ -232,20 +241,16 @@ public class MainActivity extends Activity {
     }
 
     private void showModeChooserDialog(final Uri imageUri, final OcrRouter.Config cfg) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(UiKit.rounded(this, "#FFFFFF", 16, "#E2E8F0"));
-        card.setElevation(dp(this, 12));
-        card.setMinimumWidth(dp(this, 290));
+        LinearLayout card = UiKit.createDialogCard(this, 290);
         card.setPadding(dp(this, 8), dp(this, 12), dp(this, 8), dp(this, 8));
 
-        TextView tvHeader = UiKit.text(this, "选择处理方式", 14.5f, UiKit.TEXT_MAIN, true);
+        TextView tvHeader = UiKit.text(this, "选择处理方式", 14.5f, UiKit.textMain(this), true);
         tvHeader.setPadding(dp(this, 12), dp(this, 2), dp(this, 12), dp(this, 10));
         card.addView(tvHeader);
 
         final Dialog[] dlgRef = new Dialog[1];
 
-        card.addView(buildChooserRow("T", "#EFF6FF", "#2563EB", "提取文字", "自动优选模型识别并复制", v -> {
+        card.addView(buildChooserRow("T", UiKit.blueSoftBg(this), UiKit.blueText(this), "提取文字", "自动优选模型识别并复制", v -> {
             if (dlgRef[0] != null) dlgRef[0].dismiss();
             if (!cfg.hasAnyConfiguredProvider()) {
                 openConfigThenContinue(imageUri, null);
@@ -254,12 +259,12 @@ public class MainActivity extends Activity {
             }
         }));
         card.addView(UiKit.hairline(this, 56));
-        card.addView(buildChooserRow("✂", "#F5F3FF", "#6D28D9", "裁剪选区", "先框选题目区域再处理", v -> {
+        card.addView(buildChooserRow("✂", UiKit.isDark(this) ? "#2E1065" : "#F5F3FF", UiKit.isDark(this) ? "#C4B5FD" : "#6D28D9", "裁剪选区", "先框选题目区域再处理", v -> {
             if (dlgRef[0] != null) dlgRef[0].dismiss();
             launchCropFromUri(imageUri);
         }));
         card.addView(UiKit.hairline(this, 56));
-        card.addView(buildChooserRow("✎", "#ECFDF5", "#0F766E", "图片处理", "遮框 · 涂鸦 · 文字 · 印章", v -> {
+        card.addView(buildChooserRow("✎", UiKit.greenSoftBg(this), UiKit.greenText(this), "图片处理", "遮框 · 涂鸦 · 荧光 · 印章", v -> {
             if (dlgRef[0] != null) dlgRef[0].dismiss();
             Intent redactIntent = new Intent(this, RedactActivity.class);
             redactIntent.setData(imageUri);
@@ -269,7 +274,7 @@ public class MainActivity extends Activity {
         }));
 
         card.addView(UiKit.hairline(this, 0));
-        TextView btnCancel = UiKit.text(this, "取消", 14f, UiKit.TEXT_SUB, false);
+        TextView btnCancel = UiKit.text(this, "取消", 14f, UiKit.textSub(this), false);
         btnCancel.setGravity(Gravity.CENTER);
         btnCancel.setPadding(0, dp(this, 11), 0, dp(this, 8));
         btnCancel.setOnClickListener(v -> {
@@ -302,11 +307,11 @@ public class MainActivity extends Activity {
 
         LinearLayout mid = new LinearLayout(this);
         mid.setOrientation(LinearLayout.VERTICAL);
-        mid.addView(UiKit.text(this, title, 14.5f, UiKit.TEXT_MAIN, true));
-        mid.addView(UiKit.text(this, sub, 11.5f, UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 1));
+        mid.addView(UiKit.text(this, title, 14.5f, UiKit.textMain(this), true));
+        mid.addView(UiKit.text(this, sub, 11.5f, UiKit.textSub(this), false), UiKit.matchWrap(this, 1));
         row.addView(mid, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        row.addView(UiKit.text(this, "›", 18f, "#94A3B8", false));
+        row.addView(UiKit.text(this, "›", 18f, UiKit.textMuted(this), false));
         return row;
     }
 
@@ -501,22 +506,17 @@ public class MainActivity extends Activity {
     }
 
     private void showCopyableErrorDialog(String title, final String errorText) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(UiKit.rounded(this, "#FFFFFF", 16, "#E2E8F0"));
-        card.setElevation(dp(this, 12));
-        card.setMinimumWidth(dp(this, 300));
-        card.setPadding(dp(this, 16), dp(this, 14), dp(this, 16), dp(this, 14));
+        LinearLayout card = UiKit.createDialogCard(this, 300);
 
-        TextView tvTitle = UiKit.text(this, title, 15f, "#B91C1C", true);
+        TextView tvTitle = UiKit.text(this, title, 15f, UiKit.redText(this), true);
         card.addView(tvTitle);
 
         ScrollView sv = new ScrollView(this);
-        TextView tv = UiKit.text(this, errorText, 13f, "#475569", false);
+        TextView tv = UiKit.text(this, errorText, 13f, UiKit.textBody(this), false);
         tv.setTextIsSelectable(true);
         tv.setPadding(dp(this, 10), dp(this, 8), dp(this, 10), dp(this, 8));
         sv.addView(tv);
-        sv.setBackground(UiKit.rounded(this, "#FEF2F2", 10, "#FECACA"));
+        sv.setBackground(UiKit.rounded(this, UiKit.redSoftBg(this), 10, UiKit.redSoftStroke(this)));
         LinearLayout.LayoutParams svLp = UiKit.matchWrap(this, 10);
         svLp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
         card.addView(sv, svLp);
@@ -527,7 +527,7 @@ public class MainActivity extends Activity {
 
         final Dialog[] dlgRef = new Dialog[1];
 
-        Button btnCopy = UiKit.pillButton(this, "复制信息", "#F1F5F9", "#334155", "#E2E8F0");
+        Button btnCopy = UiKit.pillButton(this, "复制信息", UiKit.bgSubtle(this), UiKit.textBody(this), UiKit.border(this));
         btnCopy.setOnClickListener(v -> copyText(MainActivity.this, errorText, "已复制错误信息"));
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(this, 34));
         cLp.rightMargin = dp(this, 8);
@@ -584,8 +584,7 @@ public class MainActivity extends Activity {
 
         if (Settings.canDrawOverlays(this)) {
             removeActiveOverlay();
-            final Context appCtx = new ContextThemeWrapper(
-                    getApplicationContext(), android.R.style.Theme_DeviceDefault_Light);
+            final Context appCtx = UiKit.themedOverlayContext(this);
             final WindowManager wm = (WindowManager) appCtx.getSystemService(Context.WINDOW_SERVICE);
 
             int overlayType = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
@@ -708,7 +707,7 @@ public class MainActivity extends Activity {
                 }
             };
 
-            Context themedCtx = new ContextThemeWrapper(this, android.R.style.Theme_DeviceDefault_Light);
+            Context themedCtx = UiKit.themedOverlayContext(this);
             View card = buildVerifyCardView(themedCtx, initialText, usedRoute, cachedImage, cfg, screenW, screenH, statusBarH, controller);
             holder[0] = card;
             root.addView(card, flp);
@@ -734,51 +733,100 @@ public class MainActivity extends Activity {
         final boolean[] isRetrying = {false};
         final boolean[] dismissed = {false};
         final AtomicReference<HttpURLConnection> retryConnRef = new AtomicReference<>();
+        final Bitmap[] previewBmpRef = {null};
+        final boolean[] explainShowing = {false};
+        final boolean[] explaining = {false};
+        final boolean[] tapWordMode = {false};
+        final String[] lastExplainSourceRef = {""};
+        final String[] lastExplainResultRef = {""};
+        final LinkedHashSet<Integer> selectedTokenIndices = new LinkedHashSet<>();
+        final List<String> tapTokens = new ArrayList<>();
+
+        final boolean dark = UiKit.isDark(ctx);
 
         final LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setElevation(dp(ctx, 14));
 
         GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(Color.parseColor("#FFFFFF"));
+        cardBg.setColor(Color.parseColor(UiKit.bgCard(ctx)));
         cardBg.setCornerRadius(dp(ctx, 14));
-        cardBg.setStroke(dp(ctx, 1), Color.parseColor("#CBD5E1"));
+        cardBg.setStroke(dp(ctx, 1), Color.parseColor(UiKit.border(ctx)));
         card.setBackground(cardBg);
 
         float r = dp(ctx, 14);
 
-        // 1. 极简顶栏（左侧拖动区 + 右侧模型切换胶囊 + 关闭）
+        // 1. 极简顶栏（左侧拖动区 + 原图对照 + 合并换行 + 朗读 + 模型切换胶囊 + 关闭）
         LinearLayout header = new LinearLayout(ctx);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(ctx, 12), dp(ctx, 8), dp(ctx, 6), dp(ctx, 8));
+        header.setPadding(dp(ctx, 10), dp(ctx, 7), dp(ctx, 6), dp(ctx, 7));
 
         GradientDrawable headerBg = new GradientDrawable();
-        headerBg.setColor(Color.parseColor("#FAFBFC"));
+        headerBg.setColor(Color.parseColor(UiKit.bgHeader(ctx)));
         headerBg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
         header.setBackground(headerBg);
 
         TextView tvDrag = new TextView(ctx);
         tvDrag.setText("⠿");
-        tvDrag.setTextColor(Color.parseColor("#94A3B8"));
+        tvDrag.setTextColor(Color.parseColor(UiKit.textMuted(ctx)));
         tvDrag.setTextSize(15f);
-        tvDrag.setPadding(0, 0, dp(ctx, 6), 0);
+        tvDrag.setPadding(0, 0, dp(ctx, 5), 0);
         header.addView(tvDrag);
 
-        TextView tvHeaderLabel = UiKit.text(ctx, "识别结果", 13f, "#475569", true);
+        TextView tvHeaderLabel = UiKit.text(ctx, "识别结果", 12.5f, UiKit.textSub(ctx), true);
         tvHeaderLabel.setSingleLine(true);
         header.addView(tvHeaderLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        // 顶栏微型功能按钮：原图对照 / 合并换行 / 朗读
+        final TextView btnOrigImg = new TextView(ctx);
+        btnOrigImg.setText("🖼原图");
+        btnOrigImg.setTextColor(Color.parseColor(UiKit.textBody(ctx)));
+        btnOrigImg.setTextSize(11.5f);
+        btnOrigImg.setTypeface(null, Typeface.BOLD);
+        btnOrigImg.setSingleLine(true);
+        btnOrigImg.setPadding(dp(ctx, 7), dp(ctx, 4), dp(ctx, 7), dp(ctx, 4));
+        btnOrigImg.setBackground(UiKit.rounded(ctx, UiKit.bgSubtle(ctx), 10, UiKit.border(ctx)));
+        LinearLayout.LayoutParams oiLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        oiLp.rightMargin = dp(ctx, 4);
+        header.addView(btnOrigImg, oiLp);
+
+        final TextView btnMergeLines = new TextView(ctx);
+        btnMergeLines.setText("¶合并");
+        btnMergeLines.setTextColor(Color.parseColor(UiKit.textBody(ctx)));
+        btnMergeLines.setTextSize(11.5f);
+        btnMergeLines.setTypeface(null, Typeface.BOLD);
+        btnMergeLines.setSingleLine(true);
+        btnMergeLines.setPadding(dp(ctx, 7), dp(ctx, 4), dp(ctx, 7), dp(ctx, 4));
+        btnMergeLines.setBackground(UiKit.rounded(ctx, UiKit.bgSubtle(ctx), 10, UiKit.border(ctx)));
+        LinearLayout.LayoutParams mlLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlLp.rightMargin = dp(ctx, 4);
+        header.addView(btnMergeLines, mlLp);
+
+        final TextView btnSpeak = new TextView(ctx);
+        btnSpeak.setText("🔊");
+        btnSpeak.setTextColor(Color.parseColor(UiKit.blueText(ctx)));
+        btnSpeak.setTextSize(12.5f);
+        btnSpeak.setSingleLine(true);
+        btnSpeak.setPadding(dp(ctx, 7), dp(ctx, 3), dp(ctx, 7), dp(ctx, 3));
+        btnSpeak.setBackground(UiKit.rounded(ctx, UiKit.blueSoftBg(ctx), 10, UiKit.blueSoftStroke(ctx)));
+        LinearLayout.LayoutParams spkLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        spkLp.rightMargin = dp(ctx, 4);
+        header.addView(btnSpeak, spkLp);
+
         final TextView tvModelChip = new TextView(ctx);
         tvModelChip.setText(currentShortRef[0] + " ▾");
-        tvModelChip.setTextColor(Color.parseColor("#1D4ED8"));
-        tvModelChip.setTextSize(12f);
+        tvModelChip.setTextColor(Color.parseColor(UiKit.blueText(ctx)));
+        tvModelChip.setTextSize(11.5f);
         tvModelChip.setTypeface(null, Typeface.BOLD);
         tvModelChip.setSingleLine(true);
-        tvModelChip.setMaxWidth(dp(ctx, 155));
+        tvModelChip.setMaxWidth(dp(ctx, 130));
         tvModelChip.setEllipsize(TextUtils.TruncateAt.END);
-        tvModelChip.setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 4));
-        tvModelChip.setBackground(UiKit.rounded(ctx, "#EFF6FF", 12, "#BFDBFE"));
+        tvModelChip.setPadding(dp(ctx, 8), dp(ctx, 4), dp(ctx, 8), dp(ctx, 4));
+        tvModelChip.setBackground(UiKit.rounded(ctx, UiKit.blueSoftBg(ctx), 12, UiKit.blueSoftStroke(ctx)));
         LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         chipLp.rightMargin = dp(ctx, 2);
@@ -786,16 +834,21 @@ public class MainActivity extends Activity {
 
         Runnable closeWindow = () -> {
             dismissed[0] = true;
+            TtsHelper.stop();
             disconnectInBackground(retryConnRef.getAndSet(null));
+            if (previewBmpRef[0] != null && !previewBmpRef[0].isRecycled()) {
+                previewBmpRef[0].recycle();
+                previewBmpRef[0] = null;
+            }
             controller.dismiss();
         };
 
         TextView btnClose = new TextView(ctx);
         btnClose.setText("✕");
-        btnClose.setTextColor(Color.parseColor("#94A3B8"));
+        btnClose.setTextColor(Color.parseColor(UiKit.textMuted(ctx)));
         btnClose.setTextSize(15f);
         btnClose.setGravity(Gravity.CENTER);
-        btnClose.setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 8), dp(ctx, 4));
+        btnClose.setPadding(dp(ctx, 8), dp(ctx, 4), dp(ctx, 6), dp(ctx, 4));
         btnClose.setOnClickListener(v -> closeWindow.run());
         header.addView(btnClose);
 
@@ -803,11 +856,78 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(UiKit.hairline(ctx, 0));
 
-        // 2. 主体容器（底层：状态条 + 编辑区；顶层：右侧按厂家分组的模型下拉列表，支持鼠标滚轮）
+        // 1.5 英语学习辅助条（仅文本含英文时自动显现：点词 / 词汇词根 / 长难句 / +生词本）
+        final HorizontalScrollView englishBarWrap = new HorizontalScrollView(ctx);
+        englishBarWrap.setHorizontalScrollBarEnabled(false);
+        englishBarWrap.setBackgroundColor(Color.parseColor(UiKit.bgSurface(ctx)));
+        LinearLayout englishBar = new LinearLayout(ctx);
+        englishBar.setOrientation(LinearLayout.HORIZONTAL);
+        englishBar.setGravity(Gravity.CENTER_VERTICAL);
+        englishBar.setPadding(dp(ctx, 10), dp(ctx, 5), dp(ctx, 10), dp(ctx, 5));
+
+        final Button btnTapWord = UiKit.pillButton(ctx, "👆 点词", UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+        btnTapWord.setTextSize(11.5f);
+        LinearLayout.LayoutParams twLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 26));
+        twLp.rightMargin = dp(ctx, 6);
+        englishBar.addView(btnTapWord, twLp);
+
+        final Button btnVocabRoot = UiKit.pillButton(ctx, "词汇/词根", UiKit.blueSoftBg(ctx), UiKit.blueText(ctx), UiKit.blueSoftStroke(ctx));
+        btnVocabRoot.setTextSize(11.5f);
+        LinearLayout.LayoutParams vrLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 26));
+        vrLp.rightMargin = dp(ctx, 6);
+        englishBar.addView(btnVocabRoot, vrLp);
+
+        final Button btnLongSent = UiKit.pillButton(ctx, "长难句拆解",
+                dark ? "#2E1065" : "#F5F3FF", dark ? "#C4B5FD" : "#6D28D9", dark ? "#5B21B6" : "#DDD6FE");
+        btnLongSent.setTextSize(11.5f);
+        LinearLayout.LayoutParams lsLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 26));
+        lsLp.rightMargin = dp(ctx, 6);
+        englishBar.addView(btnLongSent, lsLp);
+
+        final Button btnAddVocab = UiKit.pillButton(ctx, "+ 生词本", UiKit.amberSoftBg(ctx), UiKit.amberText(ctx), UiKit.amberSoftStroke(ctx));
+        btnAddVocab.setTextSize(11.5f);
+        englishBar.addView(btnAddVocab, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 26)));
+
+        englishBarWrap.addView(englishBar);
+        final View englishBarDivider = UiKit.hairline(ctx, 0);
+        boolean hasEnInit = TtsHelper.containsEnglishWord(initialText);
+        englishBarWrap.setVisibility(hasEnInit ? View.VISIBLE : View.GONE);
+        englishBarDivider.setVisibility(hasEnInit ? View.VISIBLE : View.GONE);
+        card.addView(englishBarWrap, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        card.addView(englishBarDivider);
+
+        // 2. 主体容器（底层：原图对照区 + 状态条 + 编辑区/点词区/流式解析区；顶层：右侧模型列表）
         FrameLayout bodyFrame = new FrameLayout(ctx);
 
         LinearLayout editorCol = new LinearLayout(ctx);
         editorCol.setOrientation(LinearLayout.VERTICAL);
+
+        // 2.0 原图对照预览区（默认隐藏，点击顶栏「🖼原图」展开上下分屏对照）
+        final FrameLayout origPreviewWrap = new FrameLayout(ctx);
+        origPreviewWrap.setBackgroundColor(Color.parseColor(dark ? "#090E1A" : "#F1F5F9"));
+        origPreviewWrap.setVisibility(View.GONE);
+        final ImageView ivOrigPreview = new ImageView(ctx);
+        ivOrigPreview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        ivOrigPreview.setPadding(dp(ctx, 6), dp(ctx, 6), dp(ctx, 6), dp(ctx, 6));
+        origPreviewWrap.addView(ivOrigPreview, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        TextView tvPreviewHint = UiKit.text(ctx, "原图对照（点击收起）", 10.5f, "#FFFFFF", false);
+        tvPreviewHint.setPadding(dp(ctx, 7), dp(ctx, 2), dp(ctx, 7), dp(ctx, 2));
+        tvPreviewHint.setBackground(UiKit.rounded(ctx, "#990F172A", 8, null));
+        FrameLayout.LayoutParams phLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        phLp.gravity = Gravity.TOP | Gravity.END;
+        phLp.topMargin = dp(ctx, 6);
+        phLp.rightMargin = dp(ctx, 8);
+        origPreviewWrap.addView(tvPreviewHint, phLp);
+
+        final View origPreviewDivider = UiKit.hairline(ctx, 0);
+        origPreviewDivider.setVisibility(View.GONE);
+        editorCol.addView(origPreviewWrap, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.72f));
+        editorCol.addView(origPreviewDivider);
 
         // 2.1 极简状态条（仅重识中/失败时显示，成功后自动收起）
         final LinearLayout retryStatusBar = new LinearLayout(ctx);
@@ -822,7 +942,7 @@ public class MainActivity extends Activity {
         retryStatusBar.addView(tvRetryStatus, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        final Button btnCopyStatus = UiKit.pillButton(ctx, "复制", "#FFFFFF", "#334155", "#CBD5E1");
+        final Button btnCopyStatus = UiKit.pillButton(ctx, "复制", UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
         btnCopyStatus.setTextSize(11f);
         btnCopyStatus.setPadding(dp(ctx, 8), 0, dp(ctx, 8), 0);
         btnCopyStatus.setOnClickListener(v -> {
@@ -840,7 +960,7 @@ public class MainActivity extends Activity {
 
         TextView btnCloseStatus = new TextView(ctx);
         btnCloseStatus.setText("✕");
-        btnCloseStatus.setTextColor(Color.parseColor("#94A3B8"));
+        btnCloseStatus.setTextColor(Color.parseColor(UiKit.textMuted(ctx)));
         btnCloseStatus.setTextSize(13f);
         btnCloseStatus.setPadding(dp(ctx, 6), dp(ctx, 2), dp(ctx, 4), dp(ctx, 2));
         btnCloseStatus.setOnClickListener(v -> retryStatusBar.setVisibility(View.GONE));
@@ -852,7 +972,7 @@ public class MainActivity extends Activity {
         // 2.2 纯净无边框文本编辑区
         final EditText etResult = new EditText(ctx);
         etResult.setText(initialText);
-        etResult.setTextColor(Color.parseColor("#0F172A"));
+        etResult.setTextColor(Color.parseColor(UiKit.textMain(ctx)));
         etResult.setTextSize(15.5f);
         etResult.setLineSpacing(dp(ctx, 3), 1.2f);
         etResult.setGravity(Gravity.TOP | Gravity.START);
@@ -862,17 +982,70 @@ public class MainActivity extends Activity {
         editorCol.addView(etResult, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // 2.2b 翻译/讲解面板（默认隐藏，与编辑区互斥显示）
+        // 2.2a 英文分词点选区（默认隐藏，点击「👆 点词」切换）
+        final ScrollView tapWordScroll = new ScrollView(ctx);
+        tapWordScroll.setVisibility(View.GONE);
+        final LinearLayout tapWordWrap = new LinearLayout(ctx);
+        tapWordWrap.setOrientation(LinearLayout.VERTICAL);
+        tapWordWrap.setPadding(dp(ctx, 12), dp(ctx, 8), dp(ctx, 12), dp(ctx, 10));
+
+        LinearLayout tapHintRow = new LinearLayout(ctx);
+        tapHintRow.setOrientation(LinearLayout.HORIZONTAL);
+        tapHintRow.setGravity(Gravity.CENTER_VERTICAL);
+        final TextView tvTapSelected = UiKit.text(ctx, "轻点英文词块选取（支持连点多个词）", 11.5f, UiKit.textSub(ctx), false);
+        tvTapSelected.setSingleLine(true);
+        tvTapSelected.setEllipsize(TextUtils.TruncateAt.END);
+        tapHintRow.addView(tvTapSelected, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView btnClearTap = UiKit.text(ctx, "清空", 11.5f, UiKit.blueText(ctx), true);
+        btnClearTap.setPadding(dp(ctx, 8), dp(ctx, 2), dp(ctx, 4), dp(ctx, 2));
+        tapHintRow.addView(btnClearTap);
+        tapWordWrap.addView(tapHintRow, UiKit.matchWrap(ctx, 0));
+
+        final WordFlowLayout wordFlow = new WordFlowLayout(ctx, dp(ctx, 6), dp(ctx, 6));
+        tapWordWrap.addView(wordFlow, UiKit.matchWrap(ctx, 8));
+        tapWordScroll.addView(tapWordWrap);
+        editorCol.addView(tapWordScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // 2.2b 翻译/词根/长难句 流式讲解面板（默认隐藏，与编辑区互斥显示）
+        final LinearLayout explainPanel = new LinearLayout(ctx);
+        explainPanel.setOrientation(LinearLayout.VERTICAL);
+        explainPanel.setVisibility(View.GONE);
+
+        LinearLayout explainTopBar = new LinearLayout(ctx);
+        explainTopBar.setOrientation(LinearLayout.HORIZONTAL);
+        explainTopBar.setGravity(Gravity.CENTER_VERTICAL);
+        explainTopBar.setPadding(dp(ctx, 12), dp(ctx, 6), dp(ctx, 10), dp(ctx, 6));
+        explainTopBar.setBackgroundColor(Color.parseColor(UiKit.bgSurface(ctx)));
+
+        final TextView tvExplainMode = UiKit.text(ctx, "AI 讲解", 12f, UiKit.greenText(ctx), true);
+        explainTopBar.addView(tvExplainMode, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button btnSaveExplainVocab = UiKit.pillButton(ctx, "+ 生词本", UiKit.amberSoftBg(ctx), UiKit.amberText(ctx), UiKit.amberSoftStroke(ctx));
+        btnSaveExplainVocab.setTextSize(11f);
+        LinearLayout.LayoutParams sevLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 25));
+        sevLp.rightMargin = dp(ctx, 6);
+        explainTopBar.addView(btnSaveExplainVocab, sevLp);
+
+        Button btnCopyExplain = UiKit.pillButton(ctx, "复制解析", UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+        btnCopyExplain.setTextSize(11f);
+        explainTopBar.addView(btnCopyExplain, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 25)));
+        explainPanel.addView(explainTopBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        explainPanel.addView(UiKit.hairline(ctx, 0));
+
         final ScrollView explainScroll = new ScrollView(ctx);
-        explainScroll.setVisibility(View.GONE);
         final TextView tvExplain = new TextView(ctx);
-        tvExplain.setTextColor(Color.parseColor("#0F172A"));
+        tvExplain.setTextColor(Color.parseColor(UiKit.textMain(ctx)));
         tvExplain.setTextSize(14.5f);
-        tvExplain.setLineSpacing(dp(ctx, 3), 1.15f);
+        tvExplain.setLineSpacing(dp(ctx, 3), 1.18f);
         tvExplain.setTextIsSelectable(true);
-        tvExplain.setPadding(dp(ctx, 14), dp(ctx, 12), dp(ctx, 14), dp(ctx, 12));
+        tvExplain.setPadding(dp(ctx, 14), dp(ctx, 10), dp(ctx, 14), dp(ctx, 14));
         explainScroll.addView(tvExplain);
-        editorCol.addView(explainScroll, new LinearLayout.LayoutParams(
+        explainPanel.addView(explainScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        editorCol.addView(explainPanel, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         bodyFrame.addView(editorCol, new FrameLayout.LayoutParams(
@@ -880,7 +1053,7 @@ public class MainActivity extends Activity {
 
         // 2.3 右侧悬浮分组模型列表（点击外部自动关闭，原生支持鼠标滚轮纵向滚动）
         final FrameLayout modelMenuOverlay = new FrameLayout(ctx);
-        modelMenuOverlay.setBackgroundColor(Color.parseColor("#140F172A"));
+        modelMenuOverlay.setBackgroundColor(Color.parseColor(dark ? "#55000000" : "#140F172A"));
         modelMenuOverlay.setVisibility(View.GONE);
         modelMenuOverlay.setClickable(true);
 
@@ -891,12 +1064,11 @@ public class MainActivity extends Activity {
             }
         };
         modelMenuOverlay.setOnClickListener(v -> hideModelMenu.run());
-        // 吞掉鼠标滚轮/悬停事件，避免穿透到下层识别结果文本一起滚动
         modelMenuOverlay.setOnGenericMotionListener((v, ev) -> true);
 
         LinearLayout menuCard = new LinearLayout(ctx);
         menuCard.setOrientation(LinearLayout.VERTICAL);
-        menuCard.setBackground(UiKit.rounded(ctx, "#FFFFFF", 12, "#CBD5E1"));
+        menuCard.setBackground(UiKit.rounded(ctx, UiKit.bgCard(ctx), 12, UiKit.border(ctx)));
         menuCard.setElevation(dp(ctx, 10));
         menuCard.setClickable(true);
 
@@ -923,6 +1095,162 @@ public class MainActivity extends Activity {
         card.addView(bodyFrame, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        // 辅助方法：获取当前目标选区文本（优先点词选中 → EditText 选中 → 全文）
+        final java.util.function.Supplier<String> getSelectedOrAll = () -> {
+            if (tapWordMode[0] && !selectedTokenIndices.isEmpty()) {
+                StringBuilder sb = new StringBuilder();
+                for (Integer idx : selectedTokenIndices) {
+                    if (idx >= 0 && idx < tapTokens.size()) {
+                        if (sb.length() > 0) sb.append(' ');
+                        sb.append(tapTokens.get(idx));
+                    }
+                }
+                String res = sb.toString().trim();
+                if (!res.isEmpty()) return res;
+            }
+            int ss = Math.min(etResult.getSelectionStart(), etResult.getSelectionEnd());
+            int se = Math.max(etResult.getSelectionStart(), etResult.getSelectionEnd());
+            String full = etResult.getText().toString();
+            if (ss >= 0 && se > ss && se <= full.length()) {
+                String sel = full.substring(ss, se).trim();
+                if (!sel.isEmpty()) return sel;
+            }
+            return full.trim();
+        };
+
+        final Runnable updateTapSelectedSummary = () -> {
+            if (selectedTokenIndices.isEmpty()) {
+                tvTapSelected.setText("轻点英文词块选取（支持连点多个词）");
+                tvTapSelected.setTextColor(Color.parseColor(UiKit.textSub(ctx)));
+            } else {
+                tvTapSelected.setText("已选：" + getSelectedOrAll.get());
+                tvTapSelected.setTextColor(Color.parseColor(UiKit.blueText(ctx)));
+            }
+        };
+
+        final Runnable rebuildTapWordChips = () -> {
+            wordFlow.removeAllViews();
+            tapTokens.clear();
+            selectedTokenIndices.clear();
+            String text = etResult.getText().toString();
+            Matcher m = Pattern.compile("[A-Za-z]+(?:['’\\-][A-Za-z]+)*|[\\u4E00-\\u9FFF]+|\\d+(?:\\.\\d+)?").matcher(text);
+            while (m.find()) {
+                final int tokenIdx = tapTokens.size();
+                final String tok = m.group();
+                tapTokens.add(tok);
+                final TextView chip = new TextView(ctx);
+                chip.setText(tok);
+                chip.setTextSize(14f);
+                chip.setTextColor(Color.parseColor(UiKit.textMain(ctx)));
+                chip.setPadding(dp(ctx, 8), dp(ctx, 5), dp(ctx, 8), dp(ctx, 5));
+                chip.setBackground(UiKit.rounded(ctx, UiKit.bgSurface(ctx), 8, UiKit.border(ctx)));
+                chip.setOnClickListener(v -> {
+                    if (selectedTokenIndices.contains(tokenIdx)) {
+                        selectedTokenIndices.remove(tokenIdx);
+                        chip.setBackground(UiKit.rounded(ctx, UiKit.bgSurface(ctx), 8, UiKit.border(ctx)));
+                        chip.setTextColor(Color.parseColor(UiKit.textMain(ctx)));
+                    } else {
+                        selectedTokenIndices.add(tokenIdx);
+                        chip.setBackground(UiKit.rounded(ctx, UiKit.BLUE, 8, null));
+                        chip.setTextColor(Color.WHITE);
+                    }
+                    updateTapSelectedSummary.run();
+                });
+                wordFlow.addView(chip);
+                if (tapTokens.size() >= 220) break;
+            }
+            updateTapSelectedSummary.run();
+        };
+
+        btnClearTap.setOnClickListener(v -> rebuildTapWordChips.run());
+
+        // 原图对照开关
+        final Runnable toggleOrigPreview = () -> {
+            boolean showing = origPreviewWrap.getVisibility() == View.VISIBLE;
+            if (showing) {
+                origPreviewWrap.setVisibility(View.GONE);
+                origPreviewDivider.setVisibility(View.GONE);
+                btnOrigImg.setBackground(UiKit.rounded(ctx, UiKit.bgSubtle(ctx), 10, UiKit.border(ctx)));
+                btnOrigImg.setTextColor(Color.parseColor(UiKit.textBody(ctx)));
+            } else {
+                if (cachedImage == null || cachedImage.bytes == null || cachedImage.bytes.length == 0) {
+                    Toast.makeText(ctx, "暂无原图缓存", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (previewBmpRef[0] == null || previewBmpRef[0].isRecycled()) {
+                    try {
+                        previewBmpRef[0] = BitmapFactory.decodeByteArray(cachedImage.bytes, 0, cachedImage.bytes.length);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (previewBmpRef[0] == null) {
+                    Toast.makeText(ctx, "原图解码失败", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                ivOrigPreview.setImageBitmap(previewBmpRef[0]);
+                origPreviewWrap.setVisibility(View.VISIBLE);
+                origPreviewDivider.setVisibility(View.VISIBLE);
+                btnOrigImg.setBackground(UiKit.rounded(ctx, UiKit.blueSoftBg(ctx), 10, UiKit.blueSoftStroke(ctx)));
+                btnOrigImg.setTextColor(Color.parseColor(UiKit.blueText(ctx)));
+            }
+        };
+        btnOrigImg.setOnClickListener(v -> toggleOrigPreview.run());
+        origPreviewWrap.setOnClickListener(v -> toggleOrigPreview.run());
+
+        // 合并多余换行
+        btnMergeLines.setOnClickListener(v -> {
+            String merged = OcrRouter.mergeLineBreaks(etResult.getText().toString());
+            etResult.setText(merged);
+            etResult.setSelection(merged.length());
+            if (tapWordMode[0]) rebuildTapWordChips.run();
+            copyText(ctx, merged, "已合并多余换行并复制");
+        });
+
+        // 原生 TTS 朗读
+        btnSpeak.setOnClickListener(v -> {
+            if (TtsHelper.isSpeaking()) {
+                TtsHelper.stop();
+                Toast.makeText(ctx, "已停止朗读", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String toRead = explainShowing[0]
+                    ? (lastExplainSourceRef[0].isEmpty() ? etResult.getText().toString().trim() : lastExplainSourceRef[0])
+                    : getSelectedOrAll.get();
+            if (toRead.isEmpty()) {
+                Toast.makeText(ctx, "没有可朗读的内容", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            TtsHelper.speak(ctx, toRead);
+        });
+
+        // 存入生词本操作
+        final Runnable saveCurrentToVocab = () -> {
+            String word = explainShowing[0] ? lastExplainSourceRef[0] : getSelectedOrAll.get();
+            if (word == null) word = "";
+            word = word.trim();
+            if (word.isEmpty()) {
+                Toast.makeText(ctx, "请先点选或选中要收藏的英文单词/短语", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (word.length() > 80) {
+                Toast.makeText(ctx, "选中内容过长，请先点击「👆 点词」选取具体单词或短语", Toast.LENGTH_LONG).show();
+                return;
+            }
+            String explainForWord = word.equalsIgnoreCase(lastExplainSourceRef[0]) ? lastExplainResultRef[0] : "";
+            String[] meta = VocabStore.parseWordMetaFromExplain(word, explainForWord);
+            boolean isNew = VocabStore.upsert(ctx, word, meta[0], meta[1]);
+            Toast.makeText(ctx,
+                    (isNew ? "⭐ 已加入生词本：" : "⭐ 已更新生词本：") + word
+                            + (meta[1].isEmpty() ? "（点词汇/词根可自动补全释义）" : ""),
+                    Toast.LENGTH_SHORT).show();
+        };
+        btnAddVocab.setOnClickListener(v -> saveCurrentToVocab.run());
+        btnSaveExplainVocab.setOnClickListener(v -> saveCurrentToVocab.run());
+        btnCopyExplain.setOnClickListener(v -> {
+            String txt = tvExplain.getText().toString().trim();
+            if (!txt.isEmpty()) copyText(ctx, txt, "已复制解析内容");
+        });
+
         // 按厂家分组构建纵向列表（已配置渠道在前，未配置渠道在后）
         final List<LinearLayout> allModelRows = new ArrayList<>();
         final List<TextView> allModelChecks = new ArrayList<>();
@@ -939,13 +1267,13 @@ public class MainActivity extends Activity {
                 boolean ready = allModelHasKey.get(i);
                 boolean isCurrent = rInfo.routeKey.equalsIgnoreCase(currentRouteKeyRef[0]);
                 if (isCurrent) {
-                    rowView.setBackground(UiKit.rounded(ctx, "#EFF6FF", 8, "#BFDBFE"));
-                    tvName.setTextColor(Color.parseColor("#1D4ED8"));
+                    rowView.setBackground(UiKit.rounded(ctx, UiKit.blueSoftBg(ctx), 8, UiKit.blueSoftStroke(ctx)));
+                    tvName.setTextColor(Color.parseColor(UiKit.blueText(ctx)));
                     tvName.setTypeface(null, Typeface.BOLD);
                     tvCheck.setVisibility(View.VISIBLE);
                 } else {
                     rowView.setBackground(null);
-                    tvName.setTextColor(Color.parseColor(ready ? "#1E293B" : "#94A3B8"));
+                    tvName.setTextColor(Color.parseColor(ready ? UiKit.textMain(ctx) : UiKit.textMuted(ctx)));
                     tvName.setTypeface(null, Typeface.NORMAL);
                     tvCheck.setVisibility(View.INVISIBLE);
                 }
@@ -970,7 +1298,6 @@ public class MainActivity extends Activity {
                 }
                 addedAnyGroup = true;
 
-                // 厂家分组头
                 LinearLayout groupHeader = new LinearLayout(ctx);
                 groupHeader.setOrientation(LinearLayout.HORIZONTAL);
                 groupHeader.setGravity(Gravity.CENTER_VERTICAL);
@@ -982,17 +1309,17 @@ public class MainActivity extends Activity {
                 String dotColor = ModelStore.PROVIDER_MODELSCOPE.equals(prov.id) ? "#2563EB"
                         : (ModelStore.PROVIDER_SILICONFLOW.equals(prov.id) ? "#0D9488"
                         : (ModelStore.PROVIDER_ZHIPU.equals(prov.id) ? "#4F46E5" : "#64748B"));
-                dotBg.setColor(Color.parseColor(hasKey ? dotColor : "#CBD5E1"));
+                dotBg.setColor(Color.parseColor(hasKey ? dotColor : UiKit.border(ctx)));
                 dot.setBackground(dotBg);
                 LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(ctx, 7), dp(ctx, 7));
                 dotLp.rightMargin = dp(ctx, 6);
                 groupHeader.addView(dot, dotLp);
 
-                groupHeader.addView(UiKit.text(ctx, prov.name, 11f, hasKey ? "#475569" : "#94A3B8", true),
+                groupHeader.addView(UiKit.text(ctx, prov.name, 11f, hasKey ? UiKit.textSub(ctx) : UiKit.textMuted(ctx), true),
                         new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
                 if (!hasKey) {
-                    groupHeader.addView(UiKit.text(ctx, "未配置", 10f, "#94A3B8", false));
+                    groupHeader.addView(UiKit.text(ctx, "未配置", 10f, UiKit.textMuted(ctx), false));
                 }
                 menuList.addView(groupHeader);
 
@@ -1003,23 +1330,23 @@ public class MainActivity extends Activity {
                     itemRow.setPadding(dp(ctx, 10), dp(ctx, 7), dp(ctx, 8), dp(ctx, 7));
 
                     final TextView tvName = UiKit.text(ctx, targetRoute.shortLabel, 12.5f,
-                            hasKey ? "#1E293B" : "#94A3B8", false);
+                            hasKey ? UiKit.textMain(ctx) : UiKit.textMuted(ctx), false);
                     tvName.setSingleLine(true);
                     tvName.setEllipsize(TextUtils.TruncateAt.END);
                     itemRow.addView(tvName, new LinearLayout.LayoutParams(
                             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
                     if (targetRoute.paid) {
-                        TextView paidTag = UiKit.text(ctx, "付费", 9.5f, "#92400E", true);
+                        TextView paidTag = UiKit.text(ctx, "付费", 9.5f, UiKit.amberText(ctx), true);
                         paidTag.setPadding(dp(ctx, 5), dp(ctx, 1), dp(ctx, 5), dp(ctx, 1));
-                        paidTag.setBackground(UiKit.rounded(ctx, "#FEF3C7", 6, null));
+                        paidTag.setBackground(UiKit.rounded(ctx, UiKit.amberSoftBg(ctx), 6, null));
                         LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
                                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                         pLp.leftMargin = dp(ctx, 4);
                         itemRow.addView(paidTag, pLp);
                     }
 
-                    final TextView tvCheck = UiKit.text(ctx, "✓", 13f, "#2563EB", true);
+                    final TextView tvCheck = UiKit.text(ctx, "✓", 13f, UiKit.blueText(ctx), true);
                     tvCheck.setPadding(dp(ctx, 6), 0, 0, 0);
                     itemRow.addView(tvCheck);
 
@@ -1029,11 +1356,10 @@ public class MainActivity extends Activity {
                     allModelRoutes.add(targetRoute);
                     allModelHasKey.add(hasKey);
 
-                    // 鼠标悬停高亮
                     itemRow.setOnHoverListener((v, event) -> {
                         boolean isCurrent = targetRoute.routeKey.equalsIgnoreCase(currentRouteKeyRef[0]);
                         if (event.getActionMasked() == MotionEvent.ACTION_HOVER_ENTER && !isCurrent) {
-                            itemRow.setBackground(UiKit.rounded(ctx, "#F1F5F9", 8, null));
+                            itemRow.setBackground(UiKit.rounded(ctx, UiKit.bgSubtle(ctx), 8, null));
                         } else if (event.getActionMasked() == MotionEvent.ACTION_HOVER_EXIT && !isCurrent) {
                             itemRow.setBackground(null);
                         }
@@ -1051,8 +1377,8 @@ public class MainActivity extends Activity {
                         modelMenuOverlay.setVisibility(View.GONE);
                         tvModelChip.setText("重识中 · " + targetRoute.shortLabel);
                         lastStatusCopyRef[0] = "";
-                        retryStatusBar.setBackgroundColor(Color.parseColor("#EFF6FF"));
-                        tvRetryStatus.setTextColor(Color.parseColor("#1D4ED8"));
+                        retryStatusBar.setBackgroundColor(Color.parseColor(UiKit.blueSoftBg(ctx)));
+                        tvRetryStatus.setTextColor(Color.parseColor(UiKit.blueText(ctx)));
                         tvRetryStatus.setText("正在使用 " + targetRoute.shortLabel + " 重新识别...");
                         btnCopyStatus.setVisibility(View.GONE);
                         retryStatusBar.setVisibility(View.VISIBLE);
@@ -1067,10 +1393,11 @@ public class MainActivity extends Activity {
                                     currentRouteKeyRef[0] = targetRoute.routeKey;
                                     refreshRowHighlights.run();
                                     etResult.setText(cleaned);
+                                    if (tapWordMode[0]) rebuildTapWordChips.run();
                                     tvModelChip.setText(currentShortRef[0] + " ▾");
                                     lastStatusCopyRef[0] = cleaned;
-                                    retryStatusBar.setBackgroundColor(Color.parseColor("#ECFDF5"));
-                                    tvRetryStatus.setTextColor(Color.parseColor("#047857"));
+                                    retryStatusBar.setBackgroundColor(Color.parseColor(UiKit.greenSoftBg(ctx)));
+                                    tvRetryStatus.setTextColor(Color.parseColor(UiKit.greenText(ctx)));
                                     tvRetryStatus.setText("已切换为 " + targetRoute.shortLabel + " 并自动复制");
                                     btnCopyStatus.setVisibility(View.GONE);
                                     retryStatusBar.setVisibility(View.VISIBLE);
@@ -1092,8 +1419,8 @@ public class MainActivity extends Activity {
                                     tvModelChip.setText(currentShortRef[0] + " ▾");
                                     String fullErr = targetRoute.shortLabel + " 重识失败: " + errMsg;
                                     lastStatusCopyRef[0] = fullErr;
-                                    retryStatusBar.setBackgroundColor(Color.parseColor("#FEF2F2"));
-                                    tvRetryStatus.setTextColor(Color.parseColor("#B91C1C"));
+                                    retryStatusBar.setBackgroundColor(Color.parseColor(UiKit.redSoftBg(ctx)));
+                                    tvRetryStatus.setTextColor(Color.parseColor(UiKit.redText(ctx)));
                                     tvRetryStatus.setText(fullErr);
                                     btnCopyStatus.setVisibility(View.VISIBLE);
                                     retryStatusBar.setVisibility(View.VISIBLE);
@@ -1137,11 +1464,11 @@ public class MainActivity extends Activity {
         footer.setPadding(dp(ctx, 12), dp(ctx, 7), dp(ctx, 4), dp(ctx, 7));
 
         GradientDrawable footerBg = new GradientDrawable();
-        footerBg.setColor(Color.parseColor("#FAFBFC"));
+        footerBg.setColor(Color.parseColor(UiKit.bgHeader(ctx)));
         footerBg.setCornerRadii(new float[]{0, 0, 0, 0, r, r, r, r});
         footer.setBackground(footerBg);
 
-        final TextView tvCount = UiKit.text(ctx, initialText.length() + " 字 · 已复制", 11.5f, "#94A3B8", false);
+        final TextView tvCount = UiKit.text(ctx, initialText.length() + " 字 · 已复制", 11.5f, UiKit.textMuted(ctx), false);
         tvCount.setSingleLine(true);
         footer.addView(tvCount, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -1154,70 +1481,143 @@ public class MainActivity extends Activity {
 
             @Override
             public void afterTextChanged(Editable s) {
-                tvCount.setText((s == null ? 0 : s.length()) + " 字");
+                String txt = s == null ? "" : s.toString();
+                tvCount.setText(txt.length() + " 字");
+                boolean hasEn = TtsHelper.containsEnglishWord(txt);
+                englishBarWrap.setVisibility(hasEn ? View.VISIBLE : View.GONE);
+                englishBarDivider.setVisibility(hasEn ? View.VISIBLE : View.GONE);
             }
         });
 
-        final Button btnExplain = UiKit.pillButton(ctx, "译/释", "#ECFDF5", "#047857", "#A7F3D0");
+        final Button btnExplain = UiKit.pillButton(ctx, "译/释", UiKit.greenSoftBg(ctx), UiKit.greenText(ctx), UiKit.greenSoftStroke(ctx));
         btnExplain.setTextSize(12f);
         btnExplain.setSingleLine(true);
-        final boolean[] explainShowing = {false};
-        final boolean[] explaining = {false};
-        btnExplain.setOnClickListener(v -> {
-            if (explainShowing[0]) {
-                explainShowing[0] = false;
-                explainScroll.setVisibility(View.GONE);
-                etResult.setVisibility(View.VISIBLE);
-                btnExplain.setText("译/释");
-                return;
+
+        final int[] explainSeq = {0};
+
+        final Runnable exitExplainView = () -> {
+            explainSeq[0]++;
+            if (explaining[0]) {
+                disconnectInBackground(retryConnRef.getAndSet(null));
+                explaining[0] = false;
             }
-            if (explaining[0]) return;
-            // 有选中文字则只讲解选中部分，否则讲解全文
-            int ss = Math.min(etResult.getSelectionStart(), etResult.getSelectionEnd());
-            int se = Math.max(etResult.getSelectionStart(), etResult.getSelectionEnd());
-            String full = etResult.getText().toString();
-            final String src = (ss >= 0 && se > ss ? full.substring(ss, se) : full).trim();
+            explainShowing[0] = false;
+            explainPanel.setVisibility(View.GONE);
+            if (tapWordMode[0]) {
+                tapWordScroll.setVisibility(View.VISIBLE);
+                etResult.setVisibility(View.GONE);
+            } else {
+                etResult.setVisibility(View.VISIBLE);
+                tapWordScroll.setVisibility(View.GONE);
+            }
+            btnExplain.setText("译/释");
+        };
+
+        // 统一起动 SSE 流式解析（支持普通译/释、英语词汇/词根、英语长难句拆解）
+        final java.util.function.IntConsumer startStreamingExplain = mode -> {
+            final int mySeq = ++explainSeq[0];
+            if (explaining[0]) {
+                disconnectInBackground(retryConnRef.getAndSet(null));
+            }
+            final String src = getSelectedOrAll.get();
             if (src.isEmpty()) return;
             final OcrRouter.Route route = OcrRouter.findRouteByKey(currentRouteKeyRef[0], cfg);
             if (route == null) {
                 Toast.makeText(ctx, "未找到当前模型", Toast.LENGTH_SHORT).show();
                 return;
             }
+            String modeTitle = mode == OcrRouter.EXPLAIN_MODE_VOCAB ? "📖 词汇与词根精讲"
+                    : (mode == OcrRouter.EXPLAIN_MODE_SENTENCE ? "🧩 长难句结构拆解" : "✨ AI 翻译与讲解");
+            tvExplainMode.setText(modeTitle + " · " + route.shortLabel);
+            lastExplainSourceRef[0] = src;
+            lastExplainResultRef[0] = "";
+
             explaining[0] = true;
-            btnExplain.setText("解析中…");
+            explainShowing[0] = true;
+            etResult.setVisibility(View.GONE);
+            tapWordScroll.setVisibility(View.GONE);
+            explainPanel.setVisibility(View.VISIBLE);
+            tvExplain.setText("⏳ 正在流式生成...");
+            btnExplain.setText("返回原文");
+
             new Thread(() -> {
-                String out;
+                String finalOut = "";
                 boolean ok = true;
                 try {
-                    out = OcrRouter.explainText(src, route, cfg, retryConnRef, () -> dismissed[0]).trim();
-                    out = out.replace("**", "").replace("```", "").replaceAll("(?m)^#{1,6}\\s*", "");
+                    finalOut = OcrRouter.explainTextStream(
+                            src,
+                            mode,
+                            route,
+                            cfg,
+                            retryConnRef,
+                            () -> dismissed[0] || mySeq != explainSeq[0],
+                            accumulated -> mainHandler.post(() -> {
+                                if (dismissed[0] || mySeq != explainSeq[0]) return;
+                                lastExplainResultRef[0] = accumulated;
+                                tvExplain.setText(accumulated);
+                            }));
                 } catch (Exception e) {
                     ok = false;
-                    out = "解析失败：" + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+                    finalOut = "解析失败：" + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
                 }
-                final String result = out;
+                final String result = finalOut;
                 final boolean success = ok;
                 mainHandler.post(() -> {
+                    if (mySeq != explainSeq[0]) return;
                     explaining[0] = false;
-                    if (dismissed[0]) return;
+                    if (dismissed[0] || !explainShowing[0]) return;
                     if (!success) {
-                        btnExplain.setText("译/释");
-                        Toast.makeText(ctx, result, Toast.LENGTH_LONG).show();
+                        if (lastExplainResultRef[0].isEmpty()) {
+                            exitExplainView.run();
+                            Toast.makeText(ctx, result, Toast.LENGTH_LONG).show();
+                        } else {
+                            tvExplain.setText(lastExplainResultRef[0] + "\n\n[" + result + "]");
+                        }
                         return;
                     }
-                    tvExplain.setText(result);
-                    etResult.setVisibility(View.GONE);
-                    explainScroll.setVisibility(View.VISIBLE);
-                    explainShowing[0] = true;
-                    btnExplain.setText("返回原文");
+                    lastExplainResultRef[0] = result;
+                    tvExplain.setText(result.isEmpty() ? "（模型未返回内容）" : result);
                 });
             }).start();
+        };
+
+        // 点词切换按钮
+        btnTapWord.setOnClickListener(v -> {
+            if (explainShowing[0]) {
+                exitExplainView.run();
+            }
+            tapWordMode[0] = !tapWordMode[0];
+            if (tapWordMode[0]) {
+                rebuildTapWordChips.run();
+                etResult.setVisibility(View.GONE);
+                tapWordScroll.setVisibility(View.VISIBLE);
+                btnTapWord.setBackground(UiKit.rounded(ctx, UiKit.BLUE, 18, null));
+                btnTapWord.setTextColor(Color.WHITE);
+                btnTapWord.setText("✎ 编辑");
+            } else {
+                tapWordScroll.setVisibility(View.GONE);
+                etResult.setVisibility(View.VISIBLE);
+                btnTapWord.setBackground(UiKit.rounded(ctx, UiKit.bgCard(ctx), 18, UiKit.border(ctx)));
+                btnTapWord.setTextColor(Color.parseColor(UiKit.textBody(ctx)));
+                btnTapWord.setText("👆 点词");
+            }
+        });
+
+        btnVocabRoot.setOnClickListener(v -> startStreamingExplain.accept(OcrRouter.EXPLAIN_MODE_VOCAB));
+        btnLongSent.setOnClickListener(v -> startStreamingExplain.accept(OcrRouter.EXPLAIN_MODE_SENTENCE));
+
+        btnExplain.setOnClickListener(v -> {
+            if (explainShowing[0]) {
+                exitExplainView.run();
+                return;
+            }
+            startStreamingExplain.accept(OcrRouter.EXPLAIN_MODE_GENERAL);
         });
         LinearLayout.LayoutParams exLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 32));
         exLp.rightMargin = dp(ctx, 6);
         footer.addView(btnExplain, exLp);
 
-        Button btnAiStudio = UiKit.pillButton(ctx, "AI Studio", "#F1F5F9", "#334155", "#E2E8F0");
+        Button btnAiStudio = UiKit.pillButton(ctx, "AI Studio", UiKit.bgSubtle(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
         btnAiStudio.setTextSize(12f);
         btnAiStudio.setSingleLine(true);
         btnAiStudio.setOnClickListener(v -> {
@@ -1232,7 +1632,7 @@ public class MainActivity extends Activity {
         aiLp.rightMargin = dp(ctx, 6);
         footer.addView(btnAiStudio, aiLp);
 
-        Button btnShare = UiKit.pillButton(ctx, "分享", "#F1F5F9", "#334155", "#E2E8F0");
+        Button btnShare = UiKit.pillButton(ctx, "分享", UiKit.bgSubtle(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
         btnShare.setTextSize(12f);
         btnShare.setSingleLine(true);
         btnShare.setOnClickListener(v -> {
@@ -1375,15 +1775,112 @@ public class MainActivity extends Activity {
     public static void showLastCrashIfAny(final Activity act) {
         if (act == null || act.isFinishing()) return;
         SharedPreferences sp = act.getSharedPreferences(PREFS, MODE_PRIVATE);
-        String log = sp.getString(KEY_LAST_CRASH, "");
+        final String log = sp.getString(KEY_LAST_CRASH, "");
         if (log == null || log.trim().isEmpty()) return;
         sp.edit().remove(KEY_LAST_CRASH).apply();
-        new AlertDialog.Builder(act)
-                .setTitle("检测到上次运行异常日志")
-                .setMessage(log)
-                .setPositiveButton("复制日志", (d, w) -> copyText(act, log, "已复制异常日志"))
-                .setNegativeButton("关闭", null)
-                .show();
+
+        LinearLayout card = UiKit.createDialogCard(act, 310);
+        card.addView(UiKit.text(act, "检测到上次运行异常日志", 15.5f, UiKit.redText(act), true));
+
+        ScrollView sv = new ScrollView(act);
+        TextView tv = UiKit.text(act, log, 11.5f, UiKit.textBody(act), false);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(dp(act, 10), dp(act, 8), dp(act, 10), dp(act, 8));
+        sv.addView(tv);
+        sv.setBackground(UiKit.rounded(act, UiKit.bgSurface(act), 10, UiKit.border(act)));
+        LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(act, 240));
+        svLp.topMargin = dp(act, 10);
+        card.addView(sv, svLp);
+
+        LinearLayout actions = new LinearLayout(act);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.END);
+        final Dialog[] dlgRef = new Dialog[1];
+
+        Button btnCopy = UiKit.pillButton(act, "复制日志", UiKit.blueSoftBg(act), UiKit.blueText(act), UiKit.blueSoftStroke(act));
+        btnCopy.setOnClickListener(v -> copyText(act, log, "已复制异常日志"));
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(act, 34));
+        cLp.rightMargin = dp(act, 8);
+        actions.addView(btnCopy, cLp);
+
+        Button btnClose = UiKit.pillButton(act, "关闭", UiKit.bgSubtle(act), UiKit.textBody(act), UiKit.border(act));
+        btnClose.setOnClickListener(v -> {
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+        });
+        actions.addView(btnClose, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(act, 34)));
+        card.addView(actions, UiKit.matchWrap(act, 12));
+
+        Dialog dlg = UiKit.createCleanDialog(act, card, true, 0.30f);
+        dlgRef[0] = dlg;
+        dlg.show();
+    }
+
+    /** 零依赖轻量流式布局：用于英文「分词点选」词块自动换行排布。 */
+    private static final class WordFlowLayout extends ViewGroup {
+        private final int hGap;
+        private final int vGap;
+
+        WordFlowLayout(Context context, int hGapPx, int vGapPx) {
+            super(context);
+            this.hGap = hGapPx;
+            this.vGap = vGapPx;
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int maxW = MeasureSpec.getSize(widthMeasureSpec);
+            int widthMode = MeasureSpec.getMode(widthMeasureSpec);
+            if (widthMode == MeasureSpec.UNSPECIFIED || maxW <= 0) {
+                maxW = getResources().getDisplayMetrics().widthPixels;
+            }
+            int availW = Math.max(1, maxW - getPaddingLeft() - getPaddingRight());
+            int x = 0;
+            int y = 0;
+            int rowH = 0;
+            int childCount = getChildCount();
+            for (int i = 0; i < childCount; i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() == GONE) continue;
+                child.measure(
+                        MeasureSpec.makeMeasureSpec(availW, MeasureSpec.AT_MOST),
+                        MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+                int cw = child.getMeasuredWidth();
+                int ch = child.getMeasuredHeight();
+                if (x > 0 && x + cw > availW) {
+                    x = 0;
+                    y += rowH + vGap;
+                    rowH = 0;
+                }
+                x += cw + hGap;
+                if (ch > rowH) rowH = ch;
+            }
+            int totalH = y + rowH + getPaddingTop() + getPaddingBottom();
+            setMeasuredDimension(resolveSize(maxW, widthMeasureSpec), resolveSize(totalH, heightMeasureSpec));
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int availW = Math.max(1, (r - l) - getPaddingLeft() - getPaddingRight());
+            int x = getPaddingLeft();
+            int y = getPaddingTop();
+            int rowH = 0;
+            int childCount = getChildCount();
+            for (int i = 0; i < childCount; i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() == GONE) continue;
+                int cw = child.getMeasuredWidth();
+                int ch = child.getMeasuredHeight();
+                if (x > getPaddingLeft() && (x - getPaddingLeft()) + cw > availW) {
+                    x = getPaddingLeft();
+                    y += rowH + vGap;
+                    rowH = 0;
+                }
+                child.layout(x, y, x + cw, y + ch);
+                x += cw + hGap;
+                if (ch > rowH) rowH = ch;
+            }
+        }
     }
 
     public static void copyText(Context ctx, String text, String toastMsg) {

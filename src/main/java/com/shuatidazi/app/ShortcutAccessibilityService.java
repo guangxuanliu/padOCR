@@ -30,6 +30,7 @@ public class ShortcutAccessibilityService extends AccessibilityService {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile boolean isCapturing = false;
     private boolean consumedAltA = false;
+    private boolean consumedAltQ = false;
 
     public interface LongShotCallback {
         void onCaptured(Bitmap bmp);
@@ -272,6 +273,42 @@ public class ShortcutAccessibilityService extends AccessibilityService {
             }
         }
 
+        // 2. 键盘全局唤出常用语（Alt + Q）及 1~9 快速插入 / Esc 收起
+        if (PhraseDockManager.isKeyboardPickActive()) {
+            if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    PhraseDockManager.collapseFromKeyboard(getApplicationContext());
+                }
+                return true;
+            }
+            if (!event.isAltPressed() && !event.isCtrlPressed() && !event.isShiftPressed()) {
+                int digit = keyCodeToDigit1to9(keyCode);
+                if (digit >= 1) {
+                    if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                        PhraseDockManager.pickPhraseByNumber(getApplicationContext(), digit);
+                    }
+                    return true;
+                }
+            }
+        }
+
+        if (keyCode == KeyEvent.KEYCODE_Q) {
+            if (action == KeyEvent.ACTION_DOWN
+                    && event.isAltPressed()
+                    && !event.isCtrlPressed()
+                    && !event.isShiftPressed()) {
+                consumedAltQ = true;
+                if (event.getRepeatCount() == 0) {
+                    PhraseDockManager.toggleFromKeyboard(getApplicationContext());
+                }
+                return true;
+            }
+            if (action == KeyEvent.ACTION_UP && consumedAltQ) {
+                consumedAltQ = false;
+                return true;
+            }
+        }
+
         SharedPreferences sp = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
 
         // 1. Alt + A 全局区域截屏
@@ -294,6 +331,16 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         }
 
         return super.onKeyEvent(event);
+    }
+
+    private static int keyCodeToDigit1to9(int keyCode) {
+        if (keyCode >= KeyEvent.KEYCODE_1 && keyCode <= KeyEvent.KEYCODE_9) {
+            return keyCode - KeyEvent.KEYCODE_1 + 1;
+        }
+        if (keyCode >= KeyEvent.KEYCODE_NUMPAD_1 && keyCode <= KeyEvent.KEYCODE_NUMPAD_9) {
+            return keyCode - KeyEvent.KEYCODE_NUMPAD_1 + 1;
+        }
+        return -1;
     }
 
     private void triggerAreaScreenshot() {

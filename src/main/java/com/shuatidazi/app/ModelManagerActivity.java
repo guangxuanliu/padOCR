@@ -43,11 +43,14 @@ public class ModelManagerActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor(UiKit.BG_PAGE));
+        root.setBackgroundColor(Color.parseColor(UiKit.bgPage(this)));
 
         Button btnAdd = UiKit.pillButton(this, "+ 添加", UiKit.BLUE, "#FFFFFF", null);
         btnAdd.setOnClickListener(v -> showEditModelDialog(-1));
         root.addView(UiKit.topBar(this, "模型列表与优先级", btnAdd));
+
+        LinearLayout contentWrap = new LinearLayout(this);
+        contentWrap.setOrientation(LinearLayout.VERTICAL);
 
         // 轻量操作条
         LinearLayout subBar = new LinearLayout(this);
@@ -55,10 +58,10 @@ public class ModelManagerActivity extends Activity {
         subBar.setGravity(Gravity.CENTER_VERTICAL);
         subBar.setPadding(dp(14), dp(10), dp(14), dp(4));
 
-        TextView tvTip = UiKit.text(this, "按住 ⠿ 排序 · 点击行编辑", 12f, UiKit.TEXT_SUB, false);
+        TextView tvTip = UiKit.text(this, "按住 ⠿ 排序 · 点击行编辑", 12f, UiKit.textSub(this), false);
         subBar.addView(tvTip, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button btnSort = UiKit.pillButton(this, "按渠道整理", "#FFFFFF", "#334155", "#CBD5E1");
+        Button btnSort = UiKit.pillButton(this, "按渠道整理", UiKit.bgCard(this), UiKit.textBody(this), UiKit.border(this));
         btnSort.setTextSize(11.5f);
         btnSort.setOnClickListener(v -> {
             ModelStore.sortModelsByProviderOrder(models, providers);
@@ -70,19 +73,21 @@ public class ModelManagerActivity extends Activity {
         sLp.rightMargin = dp(6);
         subBar.addView(btnSort, sLp);
 
-        Button btnReset = UiKit.pillButton(this, "恢复预设", "#FEF2F2", "#B91C1C", "#FECACA");
+        Button btnReset = UiKit.pillButton(this, "恢复预设", UiKit.redSoftBg(this), UiKit.redText(this), UiKit.redSoftStroke(this));
         btnReset.setTextSize(11.5f);
         btnReset.setOnClickListener(v -> showResetConfirmDialog());
         subBar.addView(btnReset, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)));
 
-        root.addView(subBar, new LinearLayout.LayoutParams(
+        contentWrap.addView(subBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        scrollView = new ScrollView(this);
         listContainer = new LinearLayout(this);
         listContainer.setOrientation(LinearLayout.VERTICAL);
         listContainer.setPadding(dp(14), dp(8), dp(14), dp(20));
-        scrollView.addView(listContainer);
+        contentWrap.addView(listContainer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        scrollView = UiKit.wrapResponsiveScroll(this, contentWrap);
 
         root.addView(scrollView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -98,47 +103,19 @@ public class ModelManagerActivity extends Activity {
     }
 
     private void showResetConfirmDialog() {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(UiKit.rounded(this, "#FFFFFF", 16, "#E2E8F0"));
-        card.setElevation(dp(12));
-        card.setMinimumWidth(dp(290));
-        card.setPadding(dp(16), dp(14), dp(16), dp(14));
-
-        card.addView(UiKit.text(this, "恢复预设模型列表？", 15f, UiKit.TEXT_MAIN, true));
-        card.addView(UiKit.text(this, "将恢复默认模型清单与顺序，已填写的 API Key 不会丢失。",
-                13f, UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 8));
-
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setGravity(Gravity.END);
-
-        final Dialog[] dlgRef = new Dialog[1];
-
-        Button btnCancel = UiKit.pillButton(this, "取消", "#F1F5F9", "#475569", "#E2E8F0");
-        btnCancel.setOnClickListener(v -> {
-            if (dlgRef[0] != null) dlgRef[0].dismiss();
-        });
-        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-        cLp.rightMargin = dp(8);
-        actions.addView(btnCancel, cLp);
-
-        Button btnOk = UiKit.pillButton(this, "恢复", "#DC2626", "#FFFFFF", null);
-        btnOk.setOnClickListener(v -> {
-            models = new ArrayList<>(ModelStore.getDefaultModels());
-            ModelStore.sortModelsByProviderOrder(models, providers);
-            persistModels();
-            renderModelList();
-            if (dlgRef[0] != null) dlgRef[0].dismiss();
-            Toast.makeText(this, "已恢复预设模型列表", Toast.LENGTH_SHORT).show();
-        });
-        actions.addView(btnOk, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
-
-        card.addView(actions, UiKit.matchWrap(this, 16));
-
-        Dialog dlg = UiKit.createCleanDialog(this, card, true, 0.25f);
-        dlgRef[0] = dlg;
-        dlg.show();
+        UiKit.showConfirmDialog(
+                this,
+                "恢复预设模型列表？",
+                "将恢复默认模型清单与顺序，已填写的 API Key 不会丢失。",
+                "恢复",
+                true,
+                () -> {
+                    models = new ArrayList<>(ModelStore.getDefaultModels());
+                    ModelStore.sortModelsByProviderOrder(models, providers);
+                    persistModels();
+                    renderModelList();
+                    Toast.makeText(this, "已恢复预设模型列表", Toast.LENGTH_SHORT).show();
+                });
     }
 
     private void renderModelList() {
@@ -193,7 +170,7 @@ public class ModelManagerActivity extends Activity {
             bLp.rightMargin = dp(6);
             headLine.addView(badge, bLp);
 
-            TextView tvName = UiKit.text(this, (i + 1) + ". " + item.shortLabel, 14f, UiKit.TEXT_MAIN, true);
+            TextView tvName = UiKit.text(this, (i + 1) + ". " + item.shortLabel, 14f, UiKit.textMain(this), true);
             tvName.setSingleLine(true);
             tvName.setEllipsize(TextUtils.TruncateAt.END);
             headLine.addView(tvName, new LinearLayout.LayoutParams(
@@ -204,7 +181,7 @@ public class ModelManagerActivity extends Activity {
             if (item.dedicatedOcr) sub.append(" · OCR");
             if (item.disableThinking) sub.append(" · 关思考");
             if (item.paid) sub.append(" · 付费");
-            TextView tvSub = UiKit.text(this, sub.toString(), 11.5f, UiKit.TEXT_SUB, false);
+            TextView tvSub = UiKit.text(this, sub.toString(), 11.5f, UiKit.textSub(this), false);
             tvSub.setSingleLine(true);
             tvSub.setEllipsize(TextUtils.TruncateAt.END);
             infoCol.addView(tvSub, UiKit.matchWrap(this, 2));
@@ -216,9 +193,9 @@ public class ModelManagerActivity extends Activity {
 
             Button btnAuto = UiKit.pillButton(this,
                     item.autoFallback ? "自动" : "手动",
-                    item.autoFallback ? "#DCFCE7" : "#F1F5F9",
-                    item.autoFallback ? "#15803D" : "#64748B",
-                    item.autoFallback ? "#BBF7D0" : "#E2E8F0");
+                    item.autoFallback ? UiKit.greenSoftBg(this) : UiKit.bgSubtle(this),
+                    item.autoFallback ? UiKit.greenText(this) : UiKit.textSub(this),
+                    item.autoFallback ? UiKit.greenSoftStroke(this) : UiKit.border(this));
             btnAuto.setTextSize(11.5f);
             btnAuto.setOnClickListener(v -> {
                 item.autoFallback = !item.autoFallback;
@@ -365,21 +342,16 @@ public class ModelManagerActivity extends Activity {
         final ModelStore.ModelItem existing = (editIdx >= 0 && editIdx < models.size())
                 ? models.get(editIdx) : null;
 
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(UiKit.rounded(this, "#FFFFFF", 16, "#E2E8F0"));
-        card.setElevation(dp(12));
-        card.setMinimumWidth(dp(310));
-        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout card = UiKit.createDialogCard(this, 320);
 
-        card.addView(UiKit.text(this, existing == null ? "添加模型" : "编辑模型", 15.5f, UiKit.TEXT_MAIN, true));
+        card.addView(UiKit.text(this, existing == null ? "添加模型" : "编辑模型", 15.5f, UiKit.textMain(this), true));
 
         ScrollView sv = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         sv.addView(box);
 
-        box.addView(UiKit.text(this, "所属渠道", 12.5f, "#334155", true), UiKit.matchWrap(this, 10));
+        box.addView(UiKit.text(this, "所属渠道", 12.5f, UiKit.textBody(this), true), UiKit.matchWrap(this, 10));
         final List<String> pids = new ArrayList<>();
         final List<String> pnames = new ArrayList<>();
         for (ModelStore.ProviderConfig p : providers) {
@@ -390,7 +362,7 @@ public class ModelManagerActivity extends Activity {
         ArrayAdapter<String> pAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, pnames);
         pAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         spProvider.setAdapter(pAdapter);
-        spProvider.setBackground(UiKit.rounded(this, "#F8FAFC", 10, "#CBD5E1"));
+        spProvider.setBackground(UiKit.rounded(this, UiKit.bgSurface(this), 10, UiKit.inputBorder(this)));
         spProvider.setPadding(dp(8), dp(6), dp(8), dp(6));
         if (existing != null) {
             int sel = pids.indexOf(existing.providerId);
@@ -398,15 +370,38 @@ public class ModelManagerActivity extends Activity {
         }
         box.addView(spProvider, UiKit.matchWrap(this, 4));
 
-        box.addView(UiKit.text(this, "模型 ID", 12.5f, "#334155", true), UiKit.matchWrap(this, 10));
+        LinearLayout midLabelRow = new LinearLayout(this);
+        midLabelRow.setOrientation(LinearLayout.HORIZONTAL);
+        midLabelRow.setGravity(Gravity.CENTER_VERTICAL);
+        midLabelRow.addView(UiKit.text(this, "模型 ID", 12.5f, UiKit.textBody(this), true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button btnFetch = UiKit.pillButton(this, "📋 拉取列表", UiKit.blueSoftBg(this), UiKit.blueText(this), UiKit.blueSoftStroke(this));
+        btnFetch.setTextSize(11.5f);
+        midLabelRow.addView(btnFetch, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)));
+        box.addView(midLabelRow, UiKit.matchWrap(this, 10));
+
         final EditText etModelId = UiKit.input(this, "例如 Qwen/Qwen4-35B-A3B");
         if (existing != null) etModelId.setText(existing.modelId);
         box.addView(etModelId, UiKit.matchWrap(this, 4));
 
-        box.addView(UiKit.text(this, "短名称", 12.5f, "#334155", true), UiKit.matchWrap(this, 10));
+        box.addView(UiKit.text(this, "短名称", 12.5f, UiKit.textBody(this), true), UiKit.matchWrap(this, 10));
         final EditText etShort = UiKit.input(this, "例如 Qwen4-35B");
         if (existing != null) etShort.setText(existing.shortLabel);
         box.addView(etShort, UiKit.matchWrap(this, 4));
+
+        btnFetch.setOnClickListener(v -> {
+            int pos = spProvider.getSelectedItemPosition();
+            if (pos < 0 || pos >= pids.size()) return;
+            ModelStore.ProviderConfig prov = ModelStore.findProvider(providers, pids.get(pos));
+            if (prov == null) return;
+            OcrSettingsActivity.fetchAndPickModel(this, prov.baseUrl, prov.apiKey, picked -> {
+                etModelId.setText(picked);
+                if (etShort.getText().toString().trim().isEmpty()) {
+                    int slash = picked.lastIndexOf('/');
+                    etShort.setText(slash >= 0 && slash < picked.length() - 1 ? picked.substring(slash + 1) : picked);
+                }
+            });
+        });
 
         final Switch swAuto = addDialogSwitch(box, "参与自动调度与兜底", existing == null || existing.autoFallback);
         final Switch swDedicated = addDialogSwitch(box, "专用 OCR 模型提示词", existing != null && existing.dedicatedOcr);
@@ -424,7 +419,7 @@ public class ModelManagerActivity extends Activity {
         final Dialog[] dlgRef = new Dialog[1];
 
         if (existing != null) {
-            Button btnDel = UiKit.pillButton(this, "删除", "#FEF2F2", "#DC2626", "#FECACA");
+            Button btnDel = UiKit.pillButton(this, "删除", UiKit.redSoftBg(this), UiKit.redText(this), UiKit.redSoftStroke(this));
             btnDel.setOnClickListener(v -> {
                 models.remove(editIdx);
                 persistModels();
@@ -436,7 +431,7 @@ public class ModelManagerActivity extends Activity {
 
         actions.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
 
-        Button btnCancel = UiKit.pillButton(this, "取消", "#F1F5F9", "#475569", "#E2E8F0");
+        Button btnCancel = UiKit.pillButton(this, "取消", UiKit.bgSubtle(this), UiKit.textBody(this), UiKit.border(this));
         btnCancel.setOnClickListener(v -> {
             if (dlgRef[0] != null) dlgRef[0].dismiss();
         });
@@ -489,7 +484,7 @@ public class ModelManagerActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(0, dp(8), 0, dp(2));
-        row.addView(UiKit.text(this, label, 13f, UiKit.TEXT_MAIN, false),
+        row.addView(UiKit.text(this, label, 13f, UiKit.textMain(this), false),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Switch sw = UiKit.toggle(this, checked);
         row.addView(sw);
@@ -504,7 +499,7 @@ public class ModelManagerActivity extends Activity {
     private TextView createDragHandle() {
         TextView dragHandle = new TextView(this);
         dragHandle.setText("⠿");
-        dragHandle.setTextColor(Color.parseColor("#94A3B8"));
+        dragHandle.setTextColor(Color.parseColor(UiKit.textMuted(this)));
         dragHandle.setTextSize(18);
         dragHandle.setGravity(Gravity.CENTER);
         dragHandle.setMinHeight(dp(40));
@@ -514,9 +509,9 @@ public class ModelManagerActivity extends Activity {
 
     private void applyRowStyle(View row, boolean active) {
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor(active ? "#EFF6FF" : "#FFFFFF"));
+        bg.setColor(Color.parseColor(active ? UiKit.blueSoftBg(this) : UiKit.bgCard(this)));
         bg.setCornerRadius(dp(12));
-        bg.setStroke(dp(1), Color.parseColor(active ? "#3B82F6" : "#E2E8F0"));
+        bg.setStroke(dp(1), Color.parseColor(active ? "#3B82F6" : UiKit.border(this)));
         row.setBackground(bg);
     }
 

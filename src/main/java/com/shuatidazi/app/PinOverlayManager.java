@@ -1,9 +1,11 @@
 package com.shuatidazi.app;
 
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -11,7 +13,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
-import android.view.ContextThemeWrapper;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -26,12 +27,17 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * 仿 PixPin / Snipaste 屏幕贴图悬浮窗：
- * 支持多张同时置顶、拖拽移动、双指/滚轮缩放、透明度循环切换、一键保存复制、双击关闭。
+ * - 多张同时置顶、拖拽移动、双指/滚轮缩放、透明度循环切换；
+ * - 折叠贴边小浮标（暂不查看时缩到屏幕边缘，点击原位展开）；
+ * - 锁定触摸穿透（Click-through，仅保留角落解锁小徽标，也可从悬浮球一键解锁）；
+ * - 一键转 OCR 提字（T）、转标注编辑（✎）、保存复制（💾）、双击关闭。
  */
 public final class PinOverlayManager {
     private static final int MAX_PINS = 6;
@@ -41,9 +47,7 @@ public final class PinOverlayManager {
 
     private PinOverlayManager() {}
 
-    /**
-     * 将位图置顶贴到屏幕上（方法接管 bmp 所有权，若失败会自动回收）。
-     */
+    /** 将位图置顶贴到屏幕上（方法接管 bmp 所有权，若失败会自动回收）。 */
     public static void pinBitmap(Context ctx, Bitmap bmp) {
         if (ctx == null || bmp == null || bmp.isRecycled()) return;
         final Context app = ctx.getApplicationContext();
@@ -62,6 +66,7 @@ public final class PinOverlayManager {
                 pw.close();
             }
             activePins.clear();
+            PhraseDockManager.refreshPinUnlockBar();
         };
         if (Looper.myLooper() == Looper.getMainLooper()) {
             task.run();
@@ -72,6 +77,34 @@ public final class PinOverlayManager {
 
     public static int activeCount() {
         return activePins.size();
+    }
+
+    public static boolean hasLockedPins() {
+        for (PinWindow pw : activePins) {
+            if (!pw.closed && pw.locked) return true;
+        }
+        return false;
+    }
+
+    public static void unlockAll() {
+        Runnable task = () -> {
+            int unlocked = 0;
+            for (PinWindow pw : new ArrayList<>(activePins)) {
+                if (!pw.closed && pw.locked) {
+                    pw.setClickThroughLocked(false);
+                    unlocked++;
+                }
+            }
+            PhraseDockManager.refreshPinUnlockBar();
+            if (unlocked > 0 && !activePins.isEmpty()) {
+                Toast.makeText(activePins.get(0).ctx, "🔓 已解锁全部穿透贴图", Toast.LENGTH_SHORT).show();
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            mainHandler.post(task);
+        }
     }
 
     private static int resolveOverlayType(Context app) {
@@ -94,7 +127,7 @@ public final class PinOverlayManager {
             Toast.makeText(app, "贴图需要悬浮窗或无障碍权限", Toast.LENGTH_LONG).show();
             return;
         }
-        Context themed = new ContextThemeWrapper(app, android.R.style.Theme_DeviceDefault_Light);
+        Context themed = UiKit.themedOverlayContext(app);
         Context wmCtx = (winType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
                 && ShortcutAccessibilityService.getInstance() != null)
                 ? ShortcutAccessibilityService.getInstance()
@@ -105,7 +138,6 @@ public final class PinOverlayManager {
             return;
         }
 
-        // 超出上限时自动关闭最早的一张贴图，防止内存堆积
         while (activePins.size() >= MAX_PINS) {
             activePins.get(0).close();
         }
@@ -113,7 +145,7 @@ public final class PinOverlayManager {
         PinWindow pw = new PinWindow(themed, wm, winType, bmp);
         if (pw.show()) {
             activePins.add(pw);
-            Toast.makeText(app, "📌 已贴图置顶（拖拽移动 · 双指/滚轮缩放 · 双击关闭）", Toast.LENGTH_SHORT).show();
+            Toast.makeText(app, "📌 已贴图置顶（支持折叠贴边 · 穿透锁定 · 转OCR/编辑）", Toast.LENGTH_SHORT).show();
         } else {
             pw.close();
             Toast.makeText(app, "❌ 创建贴图悬浮窗失败", Toast.LENGTH_SHORT).show();
@@ -126,12 +158,27 @@ public final class PinOverlayManager {
         private final int winType;
         private Bitmap bitmap;
         private FrameLayout root;
+        private ImageView imageView;
+        private LinearLayout miniBar;
+        private TextView foldedBadge;
         private WindowManager.LayoutParams lp;
+        private GradientDrawable borderBg;
+
+        // 穿透锁定时的角落独立解锁小窗
+        private TextView unlockBadgeView;
+        private WindowManager.LayoutParams unlockLp;
+
         private int alphaIdx = 0;
         private float aspectRatio;
         private int minW, maxW, maxH;
+        private int statusH;
         private boolean closed = false;
-        private boolean saving = false;
+        private boolean busy = false;
+        private boolean folded = false;
+        private boolean locked = false;
+
+        // 折叠前记忆的原始位置与尺寸
+        private int savedX, savedY, savedW, savedH;
 
         PinWindow(Context ctx, WindowManager wm, int winType, Bitmap bmp) {
             this.ctx = ctx;
@@ -145,13 +192,12 @@ public final class PinOverlayManager {
             DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
             int screenW = dm.widthPixels;
             int screenH = dm.heightPixels;
-            int statusH = MainActivity.getStatusBarHeight(ctx);
+            statusH = MainActivity.getStatusBarHeight(ctx);
 
-            minW = MainActivity.dp(ctx, 110);
+            minW = MainActivity.dp(ctx, 130);
             maxW = Math.max(minW, Math.round(screenW * 0.92f));
             maxH = Math.max(MainActivity.dp(ctx, 110), Math.round((screenH - statusH) * 0.88f));
 
-            // 初始尺寸：保持原比例，不超过屏幕 55% 宽 / 58% 高
             int initMaxW = Math.round(screenW * 0.55f);
             int initMaxH = Math.round((screenH - statusH) * 0.58f);
             int w = bitmap.getWidth();
@@ -167,40 +213,87 @@ public final class PinOverlayManager {
             root = new FrameLayout(ctx);
             int pad = MainActivity.dp(ctx, 2);
             root.setPadding(pad, pad, pad, pad);
-            GradientDrawable border = new GradientDrawable();
-            border.setColor(Color.parseColor("#0F172A"));
-            border.setCornerRadius(MainActivity.dp(ctx, 8));
-            border.setStroke(MainActivity.dp(ctx, 2), Color.parseColor("#3B82F6"));
-            root.setBackground(border);
+            borderBg = new GradientDrawable();
+            borderBg.setColor(Color.parseColor("#0F172A"));
+            borderBg.setCornerRadius(MainActivity.dp(ctx, 8));
+            borderBg.setStroke(MainActivity.dp(ctx, 2), Color.parseColor("#3B82F6"));
+            root.setBackground(borderBg);
             root.setElevation(MainActivity.dp(ctx, 10));
 
-            ImageView iv = new ImageView(ctx);
-            iv.setImageBitmap(bitmap);
-            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            root.addView(iv, new FrameLayout.LayoutParams(
+            imageView = new ImageView(ctx);
+            imageView.setImageBitmap(bitmap);
+            imageView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            root.addView(imageView, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-            // 右上角极简悬浮操作条（透明度 / 保存复制 / 关闭）
-            LinearLayout miniBar = new LinearLayout(ctx);
+            // 折叠态贴边小图钉浮标（默认隐藏）
+            foldedBadge = new TextView(ctx);
+            foldedBadge.setText("📌 展开");
+            foldedBadge.setTextColor(Color.WHITE);
+            foldedBadge.setTextSize(12f);
+            foldedBadge.setTypeface(null, Typeface.BOLD);
+            foldedBadge.setGravity(Gravity.CENTER);
+            foldedBadge.setPadding(MainActivity.dp(ctx, 10), MainActivity.dp(ctx, 7), MainActivity.dp(ctx, 10), MainActivity.dp(ctx, 7));
+            GradientDrawable foldBg = new GradientDrawable();
+            foldBg.setColor(Color.parseColor("#E61E293B"));
+            foldBg.setCornerRadius(MainActivity.dp(ctx, 18));
+            foldBg.setStroke(MainActivity.dp(ctx, 1), Color.parseColor("#60A5FA"));
+            foldedBadge.setBackground(foldBg);
+            foldedBadge.setVisibility(View.GONE);
+            root.addView(foldedBadge, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            attachFoldedTouchHandler();
+
+            // 右上角极简悬浮操作条：转 OCR / 转标注 / 折叠贴边 / 穿透锁定 / 透明度 / 保存 / 关闭
+            miniBar = new LinearLayout(ctx);
             miniBar.setOrientation(LinearLayout.HORIZONTAL);
             miniBar.setGravity(Gravity.CENTER_VERTICAL);
-            miniBar.setPadding(MainActivity.dp(ctx, 4), MainActivity.dp(ctx, 2), MainActivity.dp(ctx, 4), MainActivity.dp(ctx, 2));
+            miniBar.setPadding(MainActivity.dp(ctx, 3), MainActivity.dp(ctx, 2), MainActivity.dp(ctx, 3), MainActivity.dp(ctx, 2));
             GradientDrawable barBg = new GradientDrawable();
-            barBg.setColor(Color.parseColor("#CC0F172A"));
+            barBg.setColor(Color.parseColor("#D90F172A"));
             barBg.setCornerRadius(MainActivity.dp(ctx, 8));
             miniBar.setBackground(barBg);
 
-            TextView btnAlpha = makeMiniBtn("◐", "#E2E8F0");
+            TextView btnOcr = makeMiniBtn("T", "#60A5FA", true);
+            btnOcr.setOnClickListener(v -> sendPinToActivity(true));
+            miniBar.addView(btnOcr);
+
+            TextView btnEdit = makeMiniBtn("✎", "#6EE7B7", true);
+            btnEdit.setOnClickListener(v -> sendPinToActivity(false));
+            miniBar.addView(btnEdit);
+
+            TextView btnFold = makeMiniBtn("⊟", "#FDE68A", false);
+            btnFold.setOnClickListener(v -> foldToEdge());
+            miniBar.addView(btnFold);
+
+            TextView btnLock = makeMiniBtn("🔓", "#CBD5E1", false);
+            btnLock.setOnClickListener(v -> setClickThroughLocked(true));
+            miniBar.addView(btnLock);
+
+            TextView btnAlpha = makeMiniBtn("◐", "#E2E8F0", false);
             btnAlpha.setOnClickListener(v -> cycleAlpha());
             miniBar.addView(btnAlpha);
 
-            TextView btnSave = makeMiniBtn("💾", "#93C5FD");
+            TextView btnSave = makeMiniBtn("💾", "#93C5FD", false);
             btnSave.setOnClickListener(v -> saveAndCopyPin());
             miniBar.addView(btnSave);
 
-            TextView btnClose = makeMiniBtn("✕", "#FCA5A5");
+            TextView btnClose = makeMiniBtn("✕", "#FCA5A5", true);
             btnClose.setOnClickListener(v -> close());
             miniBar.addView(btnClose);
+
+            // 双击角标栏同样折叠贴边
+            final GestureDetector barDoubleTap = new GestureDetector(ctx, new GestureDetector.SimpleOnGestureListener() {
+                @Override
+                public boolean onDoubleTap(MotionEvent e) {
+                    foldToEdge();
+                    return true;
+                }
+            });
+            miniBar.setOnTouchListener((v, ev) -> {
+                barDoubleTap.onTouchEvent(ev);
+                return false;
+            });
 
             FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -222,7 +315,7 @@ public final class PinOverlayManager {
             lp.x = MainActivity.clamp((screenW - lp.width) / 2 + offset, 0, Math.max(0, screenW - lp.width));
             lp.y = MainActivity.clamp(statusH + MainActivity.dp(ctx, 48) + offset, statusH, Math.max(statusH, screenH - lp.height));
 
-            attachTouchAndWheelHandlers(iv, statusH);
+            attachTouchAndWheelHandlers(imageView, statusH);
 
             try {
                 wm.addView(root, lp);
@@ -232,13 +325,236 @@ public final class PinOverlayManager {
             }
         }
 
-        private TextView makeMiniBtn(String text, String colorHex) {
+        private TextView makeMiniBtn(String text, String colorHex, boolean bold) {
             TextView tv = new TextView(ctx);
             tv.setText(text);
             tv.setTextColor(Color.parseColor(colorHex));
-            tv.setTextSize(13f);
-            tv.setPadding(MainActivity.dp(ctx, 6), MainActivity.dp(ctx, 2), MainActivity.dp(ctx, 6), MainActivity.dp(ctx, 2));
+            tv.setTextSize(12.5f);
+            if (bold) tv.setTypeface(null, Typeface.BOLD);
+            tv.setPadding(MainActivity.dp(ctx, 5), MainActivity.dp(ctx, 2), MainActivity.dp(ctx, 5), MainActivity.dp(ctx, 2));
             return tv;
+        }
+
+        private void foldToEdge() {
+            if (closed || folded || locked || lp == null || root == null) return;
+            folded = true;
+            savedX = lp.x;
+            savedY = lp.y;
+            savedW = lp.width;
+            savedH = lp.height;
+
+            DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+            boolean snapRight = (savedX + savedW / 2) > (dm.widthPixels / 2);
+
+            imageView.setVisibility(View.GONE);
+            miniBar.setVisibility(View.GONE);
+            foldedBadge.setVisibility(View.VISIBLE);
+            root.setPadding(0, 0, 0, 0);
+            root.setBackground(null);
+            root.setAlpha(0.90f);
+
+            int badgeW = MainActivity.dp(ctx, 72);
+            lp.width = WindowManager.LayoutParams.WRAP_CONTENT;
+            lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
+            lp.x = snapRight ? Math.max(0, dm.widthPixels - badgeW - MainActivity.dp(ctx, 4)) : MainActivity.dp(ctx, 4);
+            lp.y = MainActivity.clamp(savedY, statusH, Math.max(statusH, dm.heightPixels - MainActivity.dp(ctx, 52)));
+            updateLayoutSafe();
+        }
+
+        private void expandFromEdge() {
+            if (closed || !folded || lp == null || root == null) return;
+            folded = false;
+            int pad = MainActivity.dp(ctx, 2);
+            root.setPadding(pad, pad, pad, pad);
+            root.setBackground(borderBg);
+            root.setAlpha(ALPHA_LEVELS[alphaIdx]);
+            foldedBadge.setVisibility(View.GONE);
+            imageView.setVisibility(View.VISIBLE);
+            miniBar.setVisibility(View.VISIBLE);
+
+            DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+            lp.width = savedW;
+            lp.height = savedH;
+            lp.x = MainActivity.clamp(savedX, 0, Math.max(0, dm.widthPixels - savedW));
+            lp.y = MainActivity.clamp(savedY, statusH, Math.max(statusH, dm.heightPixels - savedH));
+            updateLayoutSafe();
+        }
+
+        private void attachFoldedTouchHandler() {
+            final int touchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
+            foldedBadge.setOnTouchListener(new View.OnTouchListener() {
+                private float downRawX, downRawY;
+                private int startX, startY;
+                private boolean dragging;
+
+                @Override
+                public boolean onTouch(View v, MotionEvent e) {
+                    if (closed || !folded || lp == null) return false;
+                    switch (e.getActionMasked()) {
+                        case MotionEvent.ACTION_DOWN:
+                            downRawX = e.getRawX();
+                            downRawY = e.getRawY();
+                            startX = lp.x;
+                            startY = lp.y;
+                            dragging = false;
+                            return true;
+                        case MotionEvent.ACTION_MOVE: {
+                            float dx = e.getRawX() - downRawX;
+                            float dy = e.getRawY() - downRawY;
+                            if (!dragging && (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop)) {
+                                dragging = true;
+                            }
+                            if (dragging) {
+                                DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+                                int w = Math.max(v.getWidth(), MainActivity.dp(ctx, 68));
+                                int h = Math.max(v.getHeight(), MainActivity.dp(ctx, 36));
+                                lp.x = MainActivity.clamp(startX + Math.round(dx), 0, Math.max(0, dm.widthPixels - w));
+                                lp.y = MainActivity.clamp(startY + Math.round(dy), statusH, Math.max(statusH, dm.heightPixels - h));
+                                updateLayoutSafe();
+                            }
+                            return true;
+                        }
+                        case MotionEvent.ACTION_UP:
+                            if (!dragging) {
+                                expandFromEdge();
+                            } else {
+                                // 松手自动贴近最近左右边缘
+                                DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+                                int w = Math.max(v.getWidth(), MainActivity.dp(ctx, 68));
+                                boolean right = (lp.x + w / 2) > (dm.widthPixels / 2);
+                                lp.x = right ? Math.max(0, dm.widthPixels - w - MainActivity.dp(ctx, 4)) : MainActivity.dp(ctx, 4);
+                                updateLayoutSafe();
+                            }
+                            return true;
+                        default:
+                            return true;
+                    }
+                }
+            });
+        }
+
+        private void setClickThroughLocked(boolean enable) {
+            if (closed || lp == null || root == null) return;
+            if (folded) expandFromEdge();
+            locked = enable;
+            if (enable) {
+                lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                miniBar.setVisibility(View.GONE);
+                root.setAlpha(Math.min(ALPHA_LEVELS[alphaIdx], 0.58f));
+                borderBg.setStroke(MainActivity.dp(ctx, 2), Color.parseColor("#14B8A6"));
+                updateLayoutSafe();
+                showUnlockCornerBadge();
+                Toast.makeText(ctx, "🔒 已开启穿透锁定（可操作下方 App，点右上角 🔒 或悬浮球解锁）", Toast.LENGTH_SHORT).show();
+            } else {
+                lp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                miniBar.setVisibility(View.VISIBLE);
+                root.setAlpha(ALPHA_LEVELS[alphaIdx]);
+                borderBg.setStroke(MainActivity.dp(ctx, 2), Color.parseColor("#3B82F6"));
+                removeUnlockCornerBadge();
+                updateLayoutSafe();
+            }
+            PhraseDockManager.refreshPinUnlockBar();
+        }
+
+        private void showUnlockCornerBadge() {
+            removeUnlockCornerBadge();
+            if (closed || lp == null) return;
+            TextView badge = new TextView(ctx);
+            badge.setText("🔒 解锁");
+            badge.setTextColor(Color.WHITE);
+            badge.setTextSize(11f);
+            badge.setTypeface(null, Typeface.BOLD);
+            badge.setPadding(MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 4), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 4));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.parseColor("#D90F766E"));
+            bg.setCornerRadius(MainActivity.dp(ctx, 12));
+            bg.setStroke(MainActivity.dp(ctx, 1), Color.parseColor("#5EEAD4"));
+            badge.setBackground(bg);
+            badge.setElevation(MainActivity.dp(ctx, 12));
+            badge.setOnClickListener(v -> setClickThroughLocked(false));
+
+            DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+            int estW = MainActivity.dp(ctx, 64);
+            WindowManager.LayoutParams ulp = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    winType,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT);
+            ulp.gravity = Gravity.TOP | Gravity.START;
+            ulp.x = MainActivity.clamp(lp.x + lp.width - estW - MainActivity.dp(ctx, 4), 0, Math.max(0, dm.widthPixels - estW));
+            ulp.y = MainActivity.clamp(lp.y + MainActivity.dp(ctx, 4), statusH, Math.max(statusH, dm.heightPixels - MainActivity.dp(ctx, 36)));
+            try {
+                wm.addView(badge, ulp);
+                unlockBadgeView = badge;
+                unlockLp = ulp;
+            } catch (Throwable ignored) {
+                unlockBadgeView = null;
+                unlockLp = null;
+            }
+        }
+
+        private void removeUnlockCornerBadge() {
+            if (unlockBadgeView != null && wm != null) {
+                try {
+                    wm.removeViewImmediate(unlockBadgeView);
+                } catch (Throwable ignored) {
+                }
+            }
+            unlockBadgeView = null;
+            unlockLp = null;
+        }
+
+        /** 将贴图送往 OCR 提字（toOcr=true）或图片处理标注页（toOcr=false）。 */
+        private void sendPinToActivity(final boolean toOcr) {
+            if (closed || busy || bitmap == null || bitmap.isRecycled()) return;
+            busy = true;
+            final Bitmap copy = bitmap.copy(Bitmap.Config.ARGB_8888, false);
+            new Thread(() -> {
+                File outFile = null;
+                Exception err = null;
+                try {
+                    outFile = new File(ctx.getCacheDir(), "area_crop_pin_" + System.currentTimeMillis() + ".png");
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        if (!copy.compress(Bitmap.CompressFormat.PNG, 100, fos)) {
+                            throw new Exception("写入临时图片失败");
+                        }
+                        fos.flush();
+                    }
+                } catch (Exception e) {
+                    err = e;
+                    if (outFile != null && outFile.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        outFile.delete();
+                    }
+                    outFile = null;
+                } finally {
+                    if (copy != null && !copy.isRecycled()) copy.recycle();
+                }
+                final File readyFile = outFile;
+                final Exception finalErr = err;
+                mainHandler.post(() -> {
+                    busy = false;
+                    if (finalErr != null || readyFile == null) {
+                        Toast.makeText(ctx, "❌ 导出贴图失败", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    try {
+                        Intent intent = new Intent(ctx.getApplicationContext(),
+                                toOcr ? MainActivity.class : RedactActivity.class);
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        intent.putExtra(MainActivity.EXTRA_LOCAL_IMAGE_PATH, readyFile.getAbsolutePath());
+                        if (toOcr) {
+                            intent.putExtra(MainActivity.EXTRA_DIRECT_OCR, true);
+                        }
+                        ctx.getApplicationContext().startActivity(intent);
+                    } catch (Throwable t) {
+                        Toast.makeText(ctx, "❌ 启动失败: " + t.getMessage(), Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }).start();
         }
 
         private void cycleAlpha() {
@@ -250,8 +566,8 @@ public final class PinOverlayManager {
         }
 
         private void saveAndCopyPin() {
-            if (closed || saving || bitmap == null || bitmap.isRecycled()) return;
-            saving = true;
+            if (closed || busy || bitmap == null || bitmap.isRecycled()) return;
+            busy = true;
             final Bitmap copy = bitmap.copy(Bitmap.Config.ARGB_8888, false);
             new Thread(() -> {
                 Uri uri = null;
@@ -266,7 +582,7 @@ public final class PinOverlayManager {
                 final Uri resUri = uri;
                 final Exception finalErr = err;
                 mainHandler.post(() -> {
-                    saving = false;
+                    busy = false;
                     if (finalErr != null || resUri == null) {
                         Toast.makeText(ctx, "❌ 保存贴图失败", Toast.LENGTH_SHORT).show();
                         return;
@@ -303,7 +619,7 @@ public final class PinOverlayManager {
 
                 @Override
                 public boolean onTouch(View v, MotionEvent e) {
-                    if (closed || lp == null || root == null) return false;
+                    if (closed || folded || locked || lp == null || root == null) return false;
                     scaleDetector.onTouchEvent(e);
                     doubleTapDetector.onTouchEvent(e);
                     if (scaleDetector.isInProgress() || e.getPointerCount() > 1) {
@@ -340,9 +656,8 @@ public final class PinOverlayManager {
                 }
             });
 
-            // 支持鼠标滚轮缩放贴图大小
             target.setOnGenericMotionListener((v, event) -> {
-                if (closed || event == null || event.getAction() != MotionEvent.ACTION_SCROLL) return false;
+                if (closed || folded || locked || event == null || event.getAction() != MotionEvent.ACTION_SCROLL) return false;
                 float vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
                 if (vScroll != 0f) {
                     resizeByFactor(vScroll > 0 ? 1.12f : 0.89f, statusH);
@@ -353,7 +668,7 @@ public final class PinOverlayManager {
         }
 
         private void resizeByFactor(float factor, int statusH) {
-            if (closed || lp == null || root == null) return;
+            if (closed || folded || locked || lp == null || root == null) return;
             DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
             int oldW = lp.width;
             int oldH = lp.height;
@@ -364,7 +679,6 @@ public final class PinOverlayManager {
                 newW = MainActivity.clamp(Math.round(newH * aspectRatio), minW, maxW);
             }
             if (newW == oldW && newH == oldH) return;
-            // 以窗口中心为锚点缩放
             int cx = lp.x + oldW / 2;
             int cy = lp.y + oldH / 2;
             lp.width = newW;
@@ -387,6 +701,7 @@ public final class PinOverlayManager {
             if (closed) return;
             closed = true;
             activePins.remove(this);
+            removeUnlockCornerBadge();
             if (wm != null && root != null) {
                 try {
                     wm.removeViewImmediate(root);
@@ -399,6 +714,7 @@ public final class PinOverlayManager {
                 bitmap.recycle();
             }
             bitmap = null;
+            PhraseDockManager.refreshPinUnlockBar();
         }
     }
 }

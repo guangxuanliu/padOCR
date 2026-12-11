@@ -11,7 +11,7 @@ import android.widget.TextView;
 
 import java.util.Calendar;
 
-/** 月历式日期选择器：默认今天，今天用橙色圆环标注，选中日为蓝色实心圆。 */
+/** 月历式日期选择器：默认今天，今天用橙色圆环标注，选中日为蓝色实心圆，支持深浅色模式。 */
 public class CalendarPicker extends LinearLayout {
     private static final String TODAY_COLOR = "#F97316";
 
@@ -33,7 +33,7 @@ public class CalendarPicker extends LinearLayout {
         viewY = y; viewM = m;
         setOrientation(VERTICAL);
 
-        summary = UiKit.text(ctx, "", 15, UiKit.BLUE, true);
+        summary = UiKit.text(ctx, "", 15, UiKit.blueText(ctx), true);
         summary.setGravity(Gravity.CENTER);
         addView(summary, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -42,7 +42,7 @@ public class CalendarPicker extends LinearLayout {
         nav.setGravity(Gravity.CENTER_VERTICAL);
         nav.addView(navButton("«", -12));
         nav.addView(navButton("‹", -1));
-        title = UiKit.text(ctx, "", 16, UiKit.TEXT_MAIN, true);
+        title = UiKit.text(ctx, "", 16, UiKit.textMain(ctx), true);
         title.setGravity(Gravity.CENTER);
         nav.addView(title, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         nav.addView(navButton("›", 1));
@@ -55,7 +55,7 @@ public class CalendarPicker extends LinearLayout {
         LinearLayout head = new LinearLayout(ctx);
         String[] names = {"日", "一", "二", "三", "四", "五", "六"};
         for (int i = 0; i < 7; i++) {
-            TextView t = UiKit.text(ctx, names[i], 12, (i == 0 || i == 6) ? "#EF4444" : UiKit.TEXT_SUB, false);
+            TextView t = UiKit.text(ctx, names[i], 12, (i == 0 || i == 6) ? "#EF4444" : UiKit.textSub(ctx), false);
             t.setGravity(Gravity.CENTER);
             head.addView(t, new LayoutParams(0, UiKit.dp(ctx, 28), 1f));
         }
@@ -83,7 +83,7 @@ public class CalendarPicker extends LinearLayout {
     }
 
     private TextView navButton(String s, final int deltaMonths) {
-        TextView t = UiKit.text(getContext(), s, 22, UiKit.TEXT_MAIN, true);
+        TextView t = UiKit.text(getContext(), s, 22, UiKit.textMain(getContext()), true);
         t.setGravity(Gravity.CENTER);
         t.setLayoutParams(new LayoutParams(UiKit.dp(getContext(), 40), ViewGroup.LayoutParams.MATCH_PARENT));
         t.setOnClickListener(v -> {
@@ -131,6 +131,7 @@ public class CalendarPicker extends LinearLayout {
     }
 
     private void bindDay(TextView tv, final int day) {
+        Context ctx = getContext();
         boolean selected = viewY == selY && viewM == selM && day == selD;
         boolean today = isToday(viewY, viewM, day);
         tv.setText(String.valueOf(day));
@@ -142,14 +143,14 @@ public class CalendarPicker extends LinearLayout {
             bg.setColor(Color.parseColor(today ? TODAY_COLOR : UiKit.BLUE));
             tv.setTextColor(Color.WHITE);
         } else if (today) {
-            bg.setColor(Color.parseColor("#FFEDD5"));
-            bg.setStroke(UiKit.dp(getContext(), 1), Color.parseColor(TODAY_COLOR));
+            bg.setColor(Color.parseColor(UiKit.isDark(ctx) ? "#431407" : "#FFEDD5"));
+            bg.setStroke(UiKit.dp(ctx, 1), Color.parseColor(TODAY_COLOR));
             tv.setTextColor(Color.parseColor(TODAY_COLOR));
         } else {
-            tv.setTextColor(Color.parseColor(UiKit.TEXT_MAIN));
+            tv.setTextColor(Color.parseColor(UiKit.textMain(ctx)));
         }
         if (selected || today) {
-            tv.setBackground(new InsetOval(bg, UiKit.dp(getContext(), 3)));
+            tv.setBackground(new InsetOval(bg, UiKit.dp(ctx, 3)));
             tv.getPaint().setFakeBoldText(true);
         }
         tv.setOnClickListener(new View.OnClickListener() {
@@ -163,7 +164,6 @@ public class CalendarPicker extends LinearLayout {
         });
     }
 
-    /** 居中文字的单元格。 */
     private static class FrameLikeCell extends TextView {
         FrameLikeCell(Context c) {
             super(c);
@@ -171,7 +171,6 @@ public class CalendarPicker extends LinearLayout {
         }
     }
 
-    /** 给圆形背景留出边距，避免相邻圆贴在一起。 */
     private static class InsetOval extends android.graphics.drawable.InsetDrawable {
         InsetOval(android.graphics.drawable.Drawable d, int inset) {
             super(d, inset);

@@ -7,7 +7,9 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -22,12 +24,13 @@ import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * 文字识别设置页（单一配置入口）：
  * 1. 识别行为（首选策略、核对浮窗、自动兜底）
- * 2. 服务渠道与 API Key（唯一 Key 配置处，并支持调整渠道优先级）
- * 3. 模型管理入口（专注模型增删与排序，不再重复配置 Key）
+ * 2. 服务渠道与 API Key（支持一键测试连接、拉取 /v1/models 模型列表、调整渠道优先级）
+ * 3. 模型管理入口
  */
 public class OcrSettingsActivity extends Activity {
     private SharedPreferences sp;
@@ -47,22 +50,18 @@ public class OcrSettingsActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor(UiKit.BG_PAGE));
+        root.setBackgroundColor(Color.parseColor(UiKit.bgPage(this)));
         root.addView(UiKit.topBar(this, "文字识别设置"));
 
-        ScrollView sv = new ScrollView(this);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         int pad = UiKit.dp(this, 14);
         body.setPadding(pad, pad, pad, UiKit.dp(this, 24));
-        sv.addView(body);
-        root.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // 卡片 1：识别行为
         LinearLayout behaviorCard = UiKit.card(this);
         behaviorCard.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 6), UiKit.dp(this, 14), UiKit.dp(this, 6));
 
-        // 首选模型行
         LinearLayout routeRow = new LinearLayout(this);
         routeRow.setOrientation(LinearLayout.HORIZONTAL);
         routeRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -71,47 +70,48 @@ public class OcrSettingsActivity extends Activity {
 
         LinearLayout routeLeft = new LinearLayout(this);
         routeLeft.setOrientation(LinearLayout.VERTICAL);
-        routeLeft.addView(UiKit.text(this, "首选识别模型", 14.5f, UiKit.TEXT_MAIN, true));
-        routeLeft.addView(UiKit.text(this, "未配置 Key 的渠道会自动跳过", 11.5f, UiKit.TEXT_SUB, false),
+        routeLeft.addView(UiKit.text(this, "首选识别模型", 14.5f, UiKit.textMain(this), true));
+        routeLeft.addView(UiKit.text(this, "未配置 Key 的渠道会自动跳过", 11.5f, UiKit.textSub(this), false),
                 UiKit.matchWrap(this, 2));
         routeRow.addView(routeLeft, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        tvSelectedRouteValue = UiKit.text(this, "自动按优先级", 13f, UiKit.BLUE, true);
+        tvSelectedRouteValue = UiKit.text(this, "自动按优先级", 13f, UiKit.blueText(this), true);
         tvSelectedRouteValue.setSingleLine(true);
         tvSelectedRouteValue.setMaxWidth(UiKit.dp(this, 150));
         tvSelectedRouteValue.setEllipsize(TextUtils.TruncateAt.END);
         routeRow.addView(tvSelectedRouteValue);
 
-        TextView arrow = UiKit.text(this, " ›", 18f, "#94A3B8", false);
-        routeRow.addView(arrow);
+        routeRow.addView(UiKit.text(this, " ›", 18f, UiKit.textMuted(this), false));
         behaviorCard.addView(routeRow);
 
         behaviorCard.addView(UiKit.hairline(this, 0));
 
-        swVerify = addSwitchRow(behaviorCard, "识别后弹出核对浮窗", "支持编辑、一键换模型与快捷复制",
+        swVerify = UiKit.addSwitchRow(this, behaviorCard, "识别后弹出核对浮窗", "支持原图对照、流式译释、英语点词与快捷复制",
                 sp.getBoolean(MainActivity.KEY_SHOW_VERIFY, true), checked -> {
+                    if (syncingUi) return;
                     sp.edit().putBoolean(MainActivity.KEY_SHOW_VERIFY, checked).apply();
                     LocalDataStore.saveAsync(this);
                 });
 
         behaviorCard.addView(UiKit.hairline(this, 0));
 
-        swAutoFallback = addSwitchRow(behaviorCard, "自动切换备用渠道", "遇限流或报错时按优先级自动重试",
+        swAutoFallback = UiKit.addSwitchRow(this, behaviorCard, "自动切换备用渠道", "遇限流或报错时按优先级自动重试",
                 sp.getBoolean(MainActivity.KEY_AUTO_FALLBACK, true), checked -> {
+                    if (syncingUi) return;
                     sp.edit().putBoolean(MainActivity.KEY_AUTO_FALLBACK, checked).apply();
                     LocalDataStore.saveAsync(this);
                 });
 
         body.addView(behaviorCard, UiKit.matchWrap(this, 0));
 
-        // 卡片 2：服务渠道与 API Key（唯一配置入口）
+        // 卡片 2：服务渠道与 API Key
         LinearLayout providerHeader = new LinearLayout(this);
         providerHeader.setOrientation(LinearLayout.HORIZONTAL);
         providerHeader.setGravity(Gravity.CENTER_VERTICAL);
         providerHeader.setPadding(UiKit.dp(this, 4), UiKit.dp(this, 16), UiKit.dp(this, 4), UiKit.dp(this, 6));
-        providerHeader.addView(UiKit.text(this, "服务渠道与 API Key", 13f, UiKit.TEXT_SUB, true),
+        providerHeader.addView(UiKit.text(this, "服务渠道与 API Key", 13f, UiKit.textSub(this), true),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        providerHeader.addView(UiKit.text(this, "点击配置 · ▲▼ 调优先级", 11.5f, "#94A3B8", false));
+        providerHeader.addView(UiKit.text(this, "点击配置/测速 · ▲▼ 调优先级", 11.5f, UiKit.textMuted(this), false));
         body.addView(providerHeader);
 
         LinearLayout providerCard = UiKit.card(this);
@@ -131,13 +131,16 @@ public class OcrSettingsActivity extends Activity {
 
         LinearLayout modelInfo = new LinearLayout(this);
         modelInfo.setOrientation(LinearLayout.VERTICAL);
-        modelInfo.addView(UiKit.text(this, "模型列表与优先级", 14.5f, UiKit.TEXT_MAIN, true));
-        tvModelSummary = UiKit.text(this, "拖拽调整模型顺序 · 添加或编辑自定义模型", 12f, UiKit.TEXT_SUB, false);
+        modelInfo.addView(UiKit.text(this, "模型列表与优先级", 14.5f, UiKit.textMain(this), true));
+        tvModelSummary = UiKit.text(this, "拖拽调整模型顺序 · 添加或编辑自定义模型", 12f, UiKit.textSub(this), false);
         modelInfo.addView(tvModelSummary, UiKit.matchWrap(this, 2));
         modelRow.addView(modelInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        modelRow.addView(UiKit.text(this, "›", 20f, "#94A3B8", false));
+        modelRow.addView(UiKit.text(this, "›", 20f, UiKit.textMuted(this), false));
         modelCard.addView(modelRow);
         body.addView(modelCard, UiKit.matchWrap(this, 14));
+
+        ScrollView sv = UiKit.wrapResponsiveScroll(this, body);
+        root.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         setContentView(root);
         MainActivity.showLastCrashIfAny(this);
@@ -147,31 +150,6 @@ public class OcrSettingsActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refreshUi();
-    }
-
-    private interface ToggleCallback {
-        void onChanged(boolean checked);
-    }
-
-    private Switch addSwitchRow(LinearLayout parent, String title, String sub, boolean init, ToggleCallback cb) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 10));
-
-        LinearLayout left = new LinearLayout(this);
-        left.setOrientation(LinearLayout.VERTICAL);
-        left.addView(UiKit.text(this, title, 14.5f, UiKit.TEXT_MAIN, true));
-        left.addView(UiKit.text(this, sub, 11.5f, UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 2));
-        row.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        Switch sw = UiKit.toggle(this, init);
-        sw.setOnCheckedChangeListener((b, isChecked) -> {
-            if (!syncingUi && cb != null) cb.onChanged(isChecked);
-        });
-        row.addView(sw);
-        parent.addView(row);
-        return sw;
     }
 
     private void refreshUi() {
@@ -212,7 +190,6 @@ public class OcrSettingsActivity extends Activity {
             row.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 11), UiKit.dp(this, 8), UiKit.dp(this, 11));
             row.setOnClickListener(v -> showEditProviderDialog(p.id));
 
-            // 渠道色点
             View dot = new View(this);
             GradientDrawable dotBg = new GradientDrawable();
             dotBg.setShape(GradientDrawable.OVAL);
@@ -228,12 +205,12 @@ public class OcrSettingsActivity extends Activity {
             LinearLayout titleLine = new LinearLayout(this);
             titleLine.setOrientation(LinearLayout.HORIZONTAL);
             titleLine.setGravity(Gravity.CENTER_VERTICAL);
-            titleLine.addView(UiKit.text(this, p.name, 14.5f, UiKit.TEXT_MAIN, true));
+            titleLine.addView(UiKit.text(this, p.name, 14.5f, UiKit.textMain(this), true));
 
             TextView badge = UiKit.text(this, ready ? "已配置" : "未配置", 10.5f,
-                    ready ? "#15803D" : "#94A3B8", true);
+                    ready ? UiKit.greenText(this) : UiKit.textMuted(this), true);
             badge.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 1), UiKit.dp(this, 6), UiKit.dp(this, 1));
-            badge.setBackground(UiKit.rounded(this, ready ? "#DCFCE7" : "#F1F5F9", 8, null));
+            badge.setBackground(UiKit.rounded(this, ready ? UiKit.greenSoftBg(this) : UiKit.bgSubtle(this), 8, null));
             LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             bLp.leftMargin = UiKit.dp(this, 8);
@@ -241,15 +218,14 @@ public class OcrSettingsActivity extends Activity {
             info.addView(titleLine);
 
             String sub = ready ? maskKey(p.apiKey) : getProviderHint(p.id);
-            TextView tvSub = UiKit.text(this, sub, 11.5f, UiKit.TEXT_SUB, false);
+            TextView tvSub = UiKit.text(this, sub, 11.5f, UiKit.textSub(this), false);
             tvSub.setSingleLine(true);
             tvSub.setEllipsize(TextUtils.TruncateAt.END);
             info.addView(tvSub, UiKit.matchWrap(this, 2));
 
             row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-            // 轻量上下调序按钮
-            TextView btnUp = UiKit.text(this, "▲", 11f, i == 0 ? "#CBD5E1" : "#64748B", false);
+            TextView btnUp = UiKit.text(this, "▲", 11f, i == 0 ? UiKit.border(this) : UiKit.textSub(this), false);
             btnUp.setGravity(Gravity.CENTER);
             btnUp.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 6), UiKit.dp(this, 6), UiKit.dp(this, 6));
             if (i > 0) {
@@ -257,7 +233,7 @@ public class OcrSettingsActivity extends Activity {
             }
             row.addView(btnUp);
 
-            TextView btnDown = UiKit.text(this, "▼", 11f, i == providers.size() - 1 ? "#CBD5E1" : "#64748B", false);
+            TextView btnDown = UiKit.text(this, "▼", 11f, i == providers.size() - 1 ? UiKit.border(this) : UiKit.textSub(this), false);
             btnDown.setGravity(Gravity.CENTER);
             btnDown.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 6), UiKit.dp(this, 6), UiKit.dp(this, 6));
             if (i < providers.size() - 1) {
@@ -265,7 +241,7 @@ public class OcrSettingsActivity extends Activity {
             }
             row.addView(btnDown);
 
-            row.addView(UiKit.text(this, "›", 18f, "#94A3B8", false));
+            row.addView(UiKit.text(this, "›", 18f, UiKit.textMuted(this), false));
 
             providerListContainer.addView(row);
             if (i < providers.size() - 1) {
@@ -302,14 +278,8 @@ public class OcrSettingsActivity extends Activity {
             subs.add(r.modelId);
         }
 
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(UiKit.rounded(this, "#FFFFFF", 16, "#E2E8F0"));
-        card.setElevation(UiKit.dp(this, 12));
-        card.setMinimumWidth(UiKit.dp(this, 310));
-        card.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 14), UiKit.dp(this, 14), UiKit.dp(this, 10));
-
-        card.addView(UiKit.text(this, "选择首选识别模型", 15f, UiKit.TEXT_MAIN, true));
+        LinearLayout card = UiKit.createDialogCard(this, 310);
+        card.addView(UiKit.text(this, "选择首选识别模型", 15f, UiKit.textMain(this), true));
 
         ScrollView sv = new ScrollView(this);
         LinearLayout list = new LinearLayout(this);
@@ -327,20 +297,20 @@ public class OcrSettingsActivity extends Activity {
             item.setGravity(Gravity.CENTER_VERTICAL);
             item.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 9), UiKit.dp(this, 10), UiKit.dp(this, 9));
             if (selected) {
-                item.setBackground(UiKit.rounded(this, "#EFF6FF", 10, "#BFDBFE"));
+                item.setBackground(UiKit.rounded(this, UiKit.blueSoftBg(this), 10, UiKit.blueSoftStroke(this)));
             }
 
             LinearLayout col = new LinearLayout(this);
             col.setOrientation(LinearLayout.VERTICAL);
-            col.addView(UiKit.text(this, titles.get(i), 13.5f, selected ? UiKit.BLUE : UiKit.TEXT_MAIN, true));
-            TextView sub = UiKit.text(this, subs.get(i), 11f, UiKit.TEXT_SUB, false);
+            col.addView(UiKit.text(this, titles.get(i), 13.5f, selected ? UiKit.blueText(this) : UiKit.textMain(this), true));
+            TextView sub = UiKit.text(this, subs.get(i), 11f, UiKit.textSub(this), false);
             sub.setSingleLine(true);
             sub.setEllipsize(TextUtils.TruncateAt.END);
             col.addView(sub, UiKit.matchWrap(this, 1));
             item.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             if (selected) {
-                item.addView(UiKit.text(this, "✓", 15f, UiKit.BLUE, true));
+                item.addView(UiKit.text(this, "✓", 15f, UiKit.blueText(this), true));
             }
             item.setOnClickListener(v -> {
                 sp.edit().putString(OcrRouter.KEY_SELECTED_ROUTE, key).apply();
@@ -355,7 +325,7 @@ public class OcrSettingsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 320));
         card.addView(sv, svLp);
 
-        Dialog dlg = UiKit.createCleanDialog(this, card, true, 0.25f);
+        Dialog dlg = UiKit.createCleanDialog(this, card, true, 0.30f);
         dlgRef[0] = dlg;
         dlg.show();
     }
@@ -366,29 +336,33 @@ public class OcrSettingsActivity extends Activity {
         if (p == null) return;
         final boolean isCustom = ModelStore.PROVIDER_CUSTOM.equals(p.id);
 
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(UiKit.rounded(this, "#FFFFFF", 16, "#E2E8F0"));
-        card.setElevation(UiKit.dp(this, 12));
-        card.setMinimumWidth(UiKit.dp(this, 310));
-        card.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 14), UiKit.dp(this, 16), UiKit.dp(this, 14));
+        LinearLayout card = UiKit.createDialogCard(this, 320);
 
-        card.addView(UiKit.text(this, "配置 " + p.name, 15.5f, UiKit.TEXT_MAIN, true));
-        card.addView(UiKit.text(this, getProviderHint(p.id), 12f, UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 2));
+        card.addView(UiKit.text(this, "配置 " + p.name, 15.5f, UiKit.textMain(this), true));
+        card.addView(UiKit.text(this, getProviderHint(p.id), 12f, UiKit.textSub(this), false), UiKit.matchWrap(this, 2));
 
-        card.addView(UiKit.text(this, "API Key", 12.5f, "#334155", true), UiKit.matchWrap(this, 12));
+        card.addView(UiKit.text(this, "API Key", 12.5f, UiKit.textBody(this), true), UiKit.matchWrap(this, 12));
         final EditText etKey = UiKit.input(this, "粘贴 API Key（留空则跳过此渠道）");
         etKey.setText(p.apiKey);
         card.addView(etKey, UiKit.matchWrap(this, 5));
 
-        card.addView(UiKit.text(this, "接口地址 (Base URL)", 12.5f, "#334155", true), UiKit.matchWrap(this, 10));
+        card.addView(UiKit.text(this, "接口地址 (Base URL)", 12.5f, UiKit.textBody(this), true), UiKit.matchWrap(this, 10));
         final EditText etUrl = UiKit.input(this, "如 https://api.example.com/v1");
         etUrl.setText(p.baseUrl);
         card.addView(etUrl, UiKit.matchWrap(this, 5));
 
         final EditText etCustomModel;
         if (isCustom) {
-            card.addView(UiKit.text(this, "默认模型 ID（可选）", 12.5f, "#334155", true), UiKit.matchWrap(this, 10));
+            LinearLayout mLabelRow = new LinearLayout(this);
+            mLabelRow.setOrientation(LinearLayout.HORIZONTAL);
+            mLabelRow.setGravity(Gravity.CENTER_VERTICAL);
+            mLabelRow.addView(UiKit.text(this, "默认模型 ID（可选）", 12.5f, UiKit.textBody(this), true),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            Button btnFetchModels = UiKit.pillButton(this, "📋 拉取模型", UiKit.blueSoftBg(this), UiKit.blueText(this), UiKit.blueSoftStroke(this));
+            btnFetchModels.setTextSize(11.5f);
+            mLabelRow.addView(btnFetchModels, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 28)));
+            card.addView(mLabelRow, UiKit.matchWrap(this, 10));
+
             etCustomModel = UiKit.input(this, "如 gemini-2.5-flash");
             OcrRouter.Config cfg = OcrRouter.loadConfig(this);
             List<OcrRouter.Route> cRoutes = OcrRouter.getRoutesForProvider(cfg, ModelStore.PROVIDER_CUSTOM);
@@ -396,25 +370,85 @@ public class OcrSettingsActivity extends Activity {
                     ? cRoutes.get(0).modelId
                     : sp.getString(OcrRouter.KEY_CUSTOM_MODEL, ""));
             card.addView(etCustomModel, UiKit.matchWrap(this, 5));
+
+            btnFetchModels.setOnClickListener(v -> fetchAndPickModel(
+                    etUrl.getText().toString().trim(),
+                    etKey.getText().toString().trim(),
+                    picked -> etCustomModel.setText(picked)));
         } else {
             etCustomModel = null;
         }
 
+        // 测试连接结果提示条
+        final TextView tvTestStatus = UiKit.text(this, "", 12f, UiKit.textSub(this), false);
+        tvTestStatus.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 7), UiKit.dp(this, 10), UiKit.dp(this, 7));
+        tvTestStatus.setVisibility(View.GONE);
+        card.addView(tvTestStatus, UiKit.matchWrap(this, 10));
+
+        // 辅助行：测试连接 + 默认地址
+        LinearLayout toolsRow = new LinearLayout(this);
+        toolsRow.setOrientation(LinearLayout.HORIZONTAL);
+        toolsRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        final Button btnTest = UiKit.pillButton(this, "⚡ 测试连接", UiKit.greenSoftBg(this), UiKit.greenText(this), UiKit.greenSoftStroke(this));
+        btnTest.setTextSize(12f);
+        btnTest.setOnClickListener(v -> {
+            final String u = etUrl.getText().toString().trim();
+            final String k = etKey.getText().toString().trim();
+            final String prefM = (etCustomModel != null) ? etCustomModel.getText().toString().trim() : "";
+            btnTest.setEnabled(false);
+            btnTest.setText("测速中…");
+            tvTestStatus.setVisibility(View.VISIBLE);
+            tvTestStatus.setBackground(UiKit.rounded(this, UiKit.blueSoftBg(this), 8, UiKit.blueSoftStroke(this)));
+            tvTestStatus.setTextColor(Color.parseColor(UiKit.blueText(this)));
+            tvTestStatus.setText("⏳ 正在验证 API Key 与连通性...");
+
+            final OcrRouter.Config cfgSnap = OcrRouter.loadConfig(this);
+            new Thread(() -> {
+                String msg;
+                boolean ok;
+                try {
+                    msg = "✅ " + OcrRouter.testProviderConnection(p.id, u, k, prefM, cfgSnap);
+                    ok = true;
+                } catch (Exception ex) {
+                    msg = "❌ " + (ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName());
+                    ok = false;
+                }
+                final String finalMsg = msg;
+                final boolean finalOk = ok;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    btnTest.setEnabled(true);
+                    btnTest.setText("⚡ 测试连接");
+                    tvTestStatus.setVisibility(View.VISIBLE);
+                    tvTestStatus.setBackground(UiKit.rounded(this,
+                            finalOk ? UiKit.greenSoftBg(this) : UiKit.redSoftBg(this),
+                            8,
+                            finalOk ? UiKit.greenSoftStroke(this) : UiKit.redSoftStroke(this)));
+                    tvTestStatus.setTextColor(Color.parseColor(finalOk ? UiKit.greenText(this) : UiKit.redText(this)));
+                    tvTestStatus.setText(finalMsg);
+                });
+            }).start();
+        });
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 32));
+        tLp.rightMargin = UiKit.dp(this, 8);
+        toolsRow.addView(btnTest, tLp);
+
+        if (!isCustom) {
+            Button btnDef = UiKit.pillButton(this, "恢复默认地址", UiKit.bgSubtle(this), UiKit.textSub(this), UiKit.border(this));
+            btnDef.setTextSize(12f);
+            btnDef.setOnClickListener(v -> etUrl.setText(ModelStore.getDefaultBaseUrl(p.id)));
+            toolsRow.addView(btnDef, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 32)));
+        }
+        card.addView(toolsRow, UiKit.matchWrap(this, 10));
+
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setGravity(Gravity.CENTER_VERTICAL);
+        actions.setGravity(Gravity.END);
 
         final Dialog[] dlgRef = new Dialog[1];
 
-        if (!isCustom) {
-            Button btnDef = UiKit.pillButton(this, "默认地址", "#F1F5F9", "#64748B", "#E2E8F0");
-            btnDef.setOnClickListener(v -> etUrl.setText(ModelStore.getDefaultBaseUrl(p.id)));
-            actions.addView(btnDef, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34)));
-        }
-
-        actions.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
-
-        Button btnCancel = UiKit.pillButton(this, "取消", "#F1F5F9", "#475569", "#E2E8F0");
+        Button btnCancel = UiKit.pillButton(this, "取消", UiKit.bgSubtle(this), UiKit.textBody(this), UiKit.border(this));
         btnCancel.setOnClickListener(v -> {
             if (dlgRef[0] != null) dlgRef[0].dismiss();
         });
@@ -453,12 +487,119 @@ public class OcrSettingsActivity extends Activity {
         });
         actions.addView(btnSave, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34)));
 
-        card.addView(actions, UiKit.matchWrap(this, 16));
+        card.addView(actions, UiKit.matchWrap(this, 14));
 
-        Dialog dlg = UiKit.createCleanDialog(this, card, true, 0.25f);
+        Dialog dlg = UiKit.createCleanDialog(this, card, true, 0.30f);
         if (dlg.getWindow() != null) {
             dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
         }
+        dlgRef[0] = dlg;
+        dlg.show();
+    }
+
+    public interface ModelPickCallback {
+        void onModelPicked(String modelId);
+    }
+
+    /** 通用的远程 /v1/models 拉取与筛选选择弹窗（OcrSettingsActivity 与 ModelManagerActivity 共用）。 */
+    public static void fetchAndPickModel(final Activity act, final String baseUrl, final String apiKey,
+                                         final ModelPickCallback callback) {
+        if (baseUrl == null || baseUrl.trim().isEmpty()) {
+            Toast.makeText(act, "请先填写接口地址 (Base URL)", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final UiKit.LoadingHud hud = UiKit.showLoadingHud(act, "正在拉取模型列表...", null);
+        new Thread(() -> {
+            List<String> models = null;
+            Exception err = null;
+            try {
+                models = OcrRouter.fetchModelsList(baseUrl, apiKey);
+            } catch (Exception e) {
+                err = e;
+            }
+            final List<String> finalModels = models;
+            final Exception finalErr = err;
+            act.runOnUiThread(() -> {
+                hud.dismiss();
+                if (act.isFinishing() || act.isDestroyed()) return;
+                if (finalErr != null) {
+                    Toast.makeText(act, "❌ " + finalErr.getMessage(), Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (finalModels == null || finalModels.isEmpty()) {
+                    Toast.makeText(act, "接口未返回可用模型列表", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                showModelPickerDialog(act, finalModels, callback);
+            });
+        }).start();
+    }
+
+    private void fetchAndPickModel(String baseUrl, String apiKey, ModelPickCallback cb) {
+        fetchAndPickModel(this, baseUrl, apiKey, cb);
+    }
+
+    private static void showModelPickerDialog(final Activity act, final List<String> allModels,
+                                              final ModelPickCallback callback) {
+        LinearLayout card = UiKit.createDialogCard(act, 320);
+        card.addView(UiKit.text(act, "选择模型（共 " + allModels.size() + " 个）", 15f, UiKit.textMain(act), true));
+
+        final EditText etFilter = UiKit.input(act, "输入关键词过滤模型，如 gemini / qwen / gpt");
+        card.addView(etFilter, UiKit.matchWrap(act, 8));
+
+        ScrollView sv = new ScrollView(act);
+        final LinearLayout list = new LinearLayout(act);
+        list.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(list);
+
+        final Dialog[] dlgRef = new Dialog[1];
+        final Runnable renderFilter = () -> {
+            list.removeAllViews();
+            String q = etFilter.getText().toString().trim().toLowerCase(Locale.ROOT);
+            int shown = 0;
+            for (final String id : allModels) {
+                if (!q.isEmpty() && !id.toLowerCase(Locale.ROOT).contains(q)) continue;
+                shown++;
+                TextView row = UiKit.text(act, id, 13f, UiKit.textMain(act), false);
+                row.setPadding(UiKit.dp(act, 10), UiKit.dp(act, 9), UiKit.dp(act, 10), UiKit.dp(act, 9));
+                row.setBackground(UiKit.rounded(act, UiKit.bgSurface(act), 8, UiKit.border(act)));
+                row.setOnClickListener(v -> {
+                    if (dlgRef[0] != null) dlgRef[0].dismiss();
+                    if (callback != null) callback.onModelPicked(id);
+                });
+                list.addView(row, UiKit.matchWrap(act, 5));
+                if (shown >= 120) break;
+            }
+            if (shown == 0) {
+                TextView empty = UiKit.text(act, "未匹配到相关模型", 13f, UiKit.textSub(act), false);
+                empty.setGravity(Gravity.CENTER);
+                empty.setPadding(0, UiKit.dp(act, 24), 0, UiKit.dp(act, 24));
+                list.addView(empty);
+            }
+        };
+        etFilter.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { renderFilter.run(); }
+        });
+        renderFilter.run();
+
+        LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(act, 300));
+        svLp.topMargin = UiKit.dp(act, 6);
+        card.addView(sv, svLp);
+
+        LinearLayout footer = new LinearLayout(act);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.END);
+        Button btnClose = UiKit.pillButton(act, "关闭", UiKit.bgSubtle(act), UiKit.textBody(act), UiKit.border(act));
+        btnClose.setOnClickListener(v -> {
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+        });
+        footer.addView(btnClose, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(act, 32)));
+        card.addView(footer, UiKit.matchWrap(act, 10));
+
+        Dialog dlg = UiKit.createCleanDialog(act, card, true, 0.30f);
         dlgRef[0] = dlg;
         dlg.show();
     }
@@ -474,7 +615,7 @@ public class OcrSettingsActivity extends Activity {
         if (ModelStore.PROVIDER_MODELSCOPE.equals(id)) return "modelscope.cn 免费（实名后可用）";
         if (ModelStore.PROVIDER_SILICONFLOW.equals(id)) return "cloud.siliconflow.cn 免费 OCR 模型";
         if (ModelStore.PROVIDER_ZHIPU.equals(id)) return "open.bigmodel.cn 免费视觉模型";
-        return "自定义 OpenAI 兼容接口（如 Gemini 代理）";
+        return "自定义 OpenAI 兼容接口（支持一键拉取模型列表）";
     }
 
     private static String maskKey(String key) {
