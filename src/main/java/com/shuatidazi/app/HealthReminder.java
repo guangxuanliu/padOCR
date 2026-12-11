@@ -6,6 +6,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
@@ -14,6 +16,8 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.provider.Settings;
 import android.view.ContextThemeWrapper;
 import android.view.Gravity;
@@ -61,6 +65,8 @@ public final class HealthReminder {
     private static final String K_ALT = "hr_posture_alt";
     private static final String K_EYE_CARE = "hr_eye_care_20";
     private static final String K_STRETCH = "hr_stretch_text";
+    private static final String K_REST_CUE = "hr_rest_cue";
+    private static final String K_DAILY_GOAL = "hr_daily_goal_min";
 
     // ---- 运行状态 key ----
     private static final String S_STATE = "hr_s_state";
@@ -77,6 +83,8 @@ public final class HealthReminder {
     private static final String S_DND_LABEL = "hr_s_dnd_label";
     private static final String S_STAT_ACC = "hr_s_stat_acc";
     private static final String S_NEXT_EYE = "hr_s_next_eye";
+    private static final String S_DND_WARNED = "hr_s_dnd_warned";
+    private static final String S_LAST_WIDGET_WAKE_DAY = "hr_widget_wake_day";
 
     // ---- 专注统计 key ----
     private static final String STAT_DAY = "hr_stat_day";
@@ -97,6 +105,11 @@ public final class HealthReminder {
             this.date = date;
             this.focusMs = Math.max(0L, focusMs);
             this.rounds = Math.max(0, rounds);
+        }
+
+        public static int getDailyGoalMinutes(Context ctx) {
+            if (ctx == null) return 300;
+            return loadConfig(ctx).dailyGoalMin;
         }
     }
 
@@ -156,6 +169,8 @@ public final class HealthReminder {
         public boolean enabled;
         public int focusMin, warnMin, restMin, idleMin, snoozeMin, snoozeMax;
         public boolean dockLink, postureAlt, eyeCare20;
+        public boolean restCue;
+        public int dailyGoalMin;
         public String stretch;
 
         long focusMs() { return focusMin * 60000L; }
@@ -178,6 +193,8 @@ public final class HealthReminder {
         c.dockLink = true;
         c.postureAlt = false;
         c.eyeCare20 = false;
+        c.restCue = false;
+        c.dailyGoalMin = 300;
         c.stretch = DEFAULT_STRETCH;
         return c;
     }
@@ -196,6 +213,8 @@ public final class HealthReminder {
         c.dockLink = sp.getBoolean(K_DOCK, d.dockLink);
         c.postureAlt = sp.getBoolean(K_ALT, d.postureAlt);
         c.eyeCare20 = sp.getBoolean(K_EYE_CARE, d.eyeCare20);
+        c.restCue = sp.getBoolean(K_REST_CUE, d.restCue);
+        c.dailyGoalMin = Math.max(1, Math.min(1440, sp.getInt(K_DAILY_GOAL, d.dailyGoalMin)));
         c.stretch = sp.getString(K_STRETCH, d.stretch);
         return c;
     }
@@ -212,6 +231,8 @@ public final class HealthReminder {
                 .putBoolean(K_DOCK, c.dockLink)
                 .putBoolean(K_ALT, c.postureAlt)
                 .putBoolean(K_EYE_CARE, c.eyeCare20)
+                .putBoolean(K_REST_CUE, c.restCue)
+                .putInt(K_DAILY_GOAL, c.dailyGoalMin)
                 .putString(K_STRETCH, c.stretch == null ? "" : c.stretch)
                 .apply();
         LocalDataStore.saveAsync(ctx);
@@ -235,6 +256,7 @@ public final class HealthReminder {
     private static int posture = 0;       // 0 坐姿 1 站姿
     private static long restEnd = 0;
     private static long dndEnd = 0;
+    private static boolean dndWarned = false;
     private static String dndLabel = "模考免打扰";
     private static long statAccountedAccMs = 0;
     private static long nextEyeAtMs = EYE_CARE_INTERVAL_MS;
@@ -299,7 +321,7 @@ public final class HealthReminder {
         if (!cfg.enabled) {
             state = ST_LEARNING; accMs = 0; segStart = 0; lastActive = 0;
             awayStart = 0; extraMs = 0; snoozeUsed = 0; restEnd = 0;
-            dndEnd = 0; dndLabel = "模考免打扰"; statAccountedAccMs = 0;
+            dndEnd = 0; dndWarned = false; dndLabel = "模考免打扰"; statAccountedAccMs = 0;
             nextEyeAtMs = EYE_CARE_INTERVAL_MS;
             persist();
             removeOverlay();
@@ -342,6 +364,7 @@ public final class HealthReminder {
         posture = sp.getInt(S_POSTURE, 0);
         restEnd = sp.getLong(S_REST_END, 0);
         dndEnd = sp.getLong(S_DND_END, 0);
+        dndWarned = sp.getBoolean(S_DND_WARNED, false);
         dndLabel = sp.getString(S_DND_LABEL, "模考免打扰");
         statAccountedAccMs = sp.getLong(S_STAT_ACC, 0);
         nextEyeAtMs = Math.max(EYE_CARE_INTERVAL_MS, sp.getLong(S_NEXT_EYE, EYE_CARE_INTERVAL_MS));
@@ -360,6 +383,7 @@ public final class HealthReminder {
                 .putInt(S_POSTURE, posture)
                 .putLong(S_REST_END, restEnd)
                 .putLong(S_DND_END, dndEnd)
+                .putBoolean(S_DND_WARNED, dndWarned)
                 .putString(S_DND_LABEL, dndLabel == null ? "模考免打扰" : dndLabel)
                 .putLong(S_STAT_ACC, statAccountedAccMs)
                 .putLong(S_NEXT_EYE, nextEyeAtMs)
@@ -671,10 +695,12 @@ public final class HealthReminder {
 
     /** 亮屏 / 解锁。 */
     private static void onWake() {
+        refreshCountdownWidgetsAfterDateChange();
         if (!started || cfg == null || !cfg.enabled) return;
         if (!isScreenOn()) return;
         long t = now();
         if (state == ST_DND) {
+            maybeWarnExam(t);
             if (t >= dndEnd) {
                 finishDnd(t);
             } else {
@@ -759,12 +785,50 @@ public final class HealthReminder {
         if (cfg.postureAlt && hadRound) posture = 1 - posture;
         startNewRound(t);
         Toast.makeText(app, doneMessage(), Toast.LENGTH_LONG).show();
+        playRestCompleteCue();
+    }
+
+    private static void playRestCompleteCue() {
+        if (app == null || cfg == null || !cfg.restCue) return;
+        ToneGenerator tone = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 45);
+        tone.startTone(ToneGenerator.TONE_PROP_ACK, 180);
+        handler.postDelayed(tone::release, 350);
+        Vibrator vibrator = (Vibrator) app.getSystemService(Context.VIBRATOR_SERVICE);
+        if (vibrator != null && vibrator.hasVibrator()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(55L, VibrationEffect.DEFAULT_AMPLITUDE));
+            } else {
+                vibrator.vibrate(55L);
+            }
+        }
+    }
+
+    private static void refreshCountdownWidgetsAfterDateChange() {
+        if (app == null) return;
+        String today = todayKey();
+        SharedPreferences sp = prefs();
+        String lastDay = sp.getString(S_LAST_WIDGET_WAKE_DAY, "");
+        if (!today.equals(lastDay)) {
+            sp.edit().putString(S_LAST_WIDGET_WAKE_DAY, today).apply();
+            CountdownWidgetProvider.refreshAll(app);
+        }
+    }
+
+    private static void maybeWarnExam(long t) {
+        if (dndWarned || dndEnd <= t) return;
+        long remaining = dndEnd - t;
+        if (remaining <= 15L * 60000L) {
+            dndWarned = true;
+            persist();
+            PhraseDockManager.triggerExamWarnHint("⚠️ 剩15m 注意涂卡/收尾", 20000L);
+        }
     }
 
     private static void finishDnd(long t) {
         String endedLabel = (dndLabel == null || dndLabel.isEmpty()) ? "模考免打扰" : dndLabel;
         dndEnd = 0;
         dndLabel = "模考免打扰";
+        dndWarned = false;
         startNewRound(t);
         Toast.makeText(app, "🔔 " + endedLabel + "已结束，恢复久坐提醒", Toast.LENGTH_LONG).show();
     }
@@ -781,6 +845,7 @@ public final class HealthReminder {
         awayStart = 0;
         restEnd = 0;
         dndEnd = 0;
+        dndWarned = false;
         nextEyeAtMs = EYE_CARE_INTERVAL_MS;
         persist();
         refreshDock();
@@ -858,6 +923,7 @@ public final class HealthReminder {
             if (t >= dndEnd) {
                 finishDnd(t);
             } else {
+                maybeWarnExam(t);
                 next = Math.min(30000L, Math.max(1000L, dndEnd - t));
             }
         }
@@ -960,6 +1026,7 @@ public final class HealthReminder {
         removeOverlay();
         state = ST_DND;
         dndEnd = t + Math.max(1, minutes) * 60000L;
+        dndWarned = minutes <= 15;
         dndLabel = (label == null || label.trim().isEmpty()) ? "模考免打扰" : label.trim();
         awayStart = 0;
         restEnd = 0;

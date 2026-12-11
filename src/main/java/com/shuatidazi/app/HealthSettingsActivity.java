@@ -29,8 +29,8 @@ import java.util.List;
 
 /** 健康护脊提醒（久坐定时）设置页：7/30天专注热力图、多场景预设、护眼20-20-20、数值配置、拉伸清单。 */
 public class HealthSettingsActivity extends Activity {
-    private CheckBox cbEnabled, cbDock, cbAlt, cbEyeCare;
-    private EditText etFocus, etWarn, etRest, etIdle, etSnoozeMin, etSnoozeMax, etStretch;
+    private CheckBox cbEnabled, cbDock, cbAlt, cbEyeCare, cbRestCue;
+    private EditText etFocus, etWarn, etRest, etIdle, etSnoozeMin, etSnoozeMax, etStretch, etDailyGoal;
     private Button btnPosture;
 
     // 专注统计视图
@@ -73,6 +73,7 @@ public class HealthSettingsActivity extends Activity {
         cbEnabled = check("开启久坐提醒（需无障碍服务 + 悬浮窗权限）", c.enabled, c1);
         cbDock = check("悬浮球显示已学时长 / 预警变色", c.dockLink, c1);
         cbEyeCare = check("护眼 20-20-20 轻提醒（每 20 分钟悬浮球温和闪烁，提醒远眺 20 秒）", c.eyeCare20, c1);
+        cbRestCue = check("休息结束轻提示音 + 震动", c.restCue, c1);
         cbAlt = check("休息后交替推荐「坐姿学习 ↔ 站立学习」", c.postureAlt, c1);
         btnPosture = UiKit.button(this, postureText(), "#E2E8F0", "#334155");
         btnPosture.setTextSize(12.5f);
@@ -97,6 +98,7 @@ public class HealthSettingsActivity extends Activity {
         etIdle = numRow(c2, "亮屏无操作判定离开（分钟，0=仅以锁屏判定）", c.idleMin);
         etSnoozeMin = numRow(c2, "单次推迟时长（分钟）", c.snoozeMin);
         etSnoozeMax = numRow(c2, "单轮最多推迟次数（0=禁止推迟）", c.snoozeMax);
+        etDailyGoal = numRow(c2, "每日专注目标（分钟）", c.dailyGoalMin);
         body.addView(c2, UiKit.matchWrap(this, 12));
 
         // 卡片 4：拉伸清单
@@ -308,6 +310,12 @@ public class HealthSettingsActivity extends Activity {
         }
         hsv2.addView(examRow);
         card.addView(hsv2, UiKit.matchWrap(this, 6));
+        Button btnCustomExam = UiKit.secondaryPill(this, "＋ 自定义时长");
+        btnCustomExam.setOnClickListener(v -> showCustomExamDialog());
+        LinearLayout.LayoutParams customLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 32));
+        customLp.topMargin = UiKit.dp(this, 6);
+        card.addView(btnCustomExam, customLp);
 
         // 当前免打扰状态提示条
         dndActiveBanner = new LinearLayout(this);
@@ -352,6 +360,26 @@ public class HealthSettingsActivity extends Activity {
         }
         HealthReminder.startDnd(p.minutes, p.name);
         refreshDndBanner();
+    }
+
+    private void showCustomExamDialog() {
+        EditText input = UiKit.input(this, "时长（分钟，1–1440）");
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setText("120");
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 8), UiKit.dp(this, 16), UiKit.dp(this, 8));
+        box.addView(UiKit.text(this, "自定义模考免打扰时长", 13, UiKit.TEXT_SUB, false));
+        box.addView(input, UiKit.matchWrap(this, 6));
+        new AlertDialog.Builder(this)
+                .setTitle("自定义考试计时")
+                .setView(box)
+                .setPositiveButton("开始", (d, w) -> {
+                    int minutes = parse(input, 120, 1);
+                    startExamPreset(new HealthReminder.ExamDndPreset("自定义模考", minutes));
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void refreshDndBanner() {
@@ -414,7 +442,7 @@ public class HealthSettingsActivity extends Activity {
     private void confirmReset() {
         new AlertDialog.Builder(this)
                 .setTitle("一键复位")
-                .setMessage("将所有时间参数与开关恢复为默认值（专注 35 / 预警 3 / 休息 5 / 离开判定 10 / 推迟 5 分钟 × 2 次）。\n拉伸清单与「是否开启」保持不变。")
+                .setMessage("将所有时间参数与开关恢复为默认值（专注 35 / 预警 3 / 休息 5 / 每日目标 300 分钟 / 离开判定 10 / 推迟 5 分钟 × 2 次）。\n拉伸清单与「是否开启」保持不变。")
                 .setPositiveButton("复位", (d, w) -> {
                     HealthReminder.Config def = HealthReminder.defaultConfig();
                     etFocus.setText(String.valueOf(def.focusMin));
@@ -426,6 +454,8 @@ public class HealthSettingsActivity extends Activity {
                     cbDock.setChecked(def.dockLink);
                     cbAlt.setChecked(def.postureAlt);
                     cbEyeCare.setChecked(def.eyeCare20);
+                    cbRestCue.setChecked(def.restCue);
+                    etDailyGoal.setText(String.valueOf(def.dailyGoalMin));
                     Toast.makeText(this, "✅ 已复位为默认值", Toast.LENGTH_SHORT).show();
                 })
                 .setNegativeButton("取消", null)
@@ -449,9 +479,11 @@ public class HealthSettingsActivity extends Activity {
         c.idleMin = parse(etIdle, 10, 0);
         c.snoozeMin = parse(etSnoozeMin, 5, 1);
         c.snoozeMax = parse(etSnoozeMax, 2, 0);
+        c.dailyGoalMin = parse(etDailyGoal, 300, 1);
         c.dockLink = cbDock.isChecked();
         c.postureAlt = cbAlt.isChecked();
         c.eyeCare20 = cbEyeCare.isChecked();
+        c.restCue = cbRestCue.isChecked();
         c.stretch = etStretch.getText().toString();
         HealthReminder.saveConfig(this, c);
         if (isFinishing() && c.enabled) {

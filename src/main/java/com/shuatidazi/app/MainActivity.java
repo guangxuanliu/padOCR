@@ -40,6 +40,7 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
@@ -59,6 +60,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public class MainActivity extends Activity {
     public static final String PREFS = "zhipu_ocr_prefs";
     public static final String KEY_ENABLE_ALT_A = "enable_alt_a_screenshot";
+    public static final String KEY_ENABLE_ALT_Q = "enable_alt_q_phrase_dock";
     public static final String KEY_ENABLE_PHRASE_DOCK = "enable_phrase_dock";
     public static final String EXTRA_LOCAL_IMAGE_PATH = "local_image_path";
     public static final String EXTRA_DIRECT_OCR = "direct_ocr";
@@ -189,6 +191,17 @@ public class MainActivity extends Activity {
 
     private void handleIntent(Intent intent) {
         OcrRouter.Config cfg = OcrRouter.loadConfig(this);
+
+        if (intent != null && intent.getBooleanExtra(ScreenshotTileService.EXTRA_TILE_SCREENSHOT, false)) {
+            if (ShortcutAccessibilityService.isRunning()) {
+                ShortcutAccessibilityService.triggerAreaScreenshotDelayed(this, 600L);
+            } else {
+                Toast.makeText(this, "请先开启「刷题搭子」无障碍服务以使用区域截屏", Toast.LENGTH_LONG).show();
+                startActivity(new Intent(this, HomeActivity.class));
+            }
+            finish();
+            return;
+        }
 
         // 1. 来自 Alt+A 区域截屏页的直达请求
         if (intent != null && intent.hasExtra(EXTRA_LOCAL_IMAGE_PATH)) {
@@ -862,16 +875,45 @@ public class MainActivity extends Activity {
         editorCol.addView(etResult, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        final ArrayList<String> selectedEnglishWords = new ArrayList<>();
+        final HorizontalScrollView wordPickerScroll = new HorizontalScrollView(ctx);
+        wordPickerScroll.setHorizontalScrollBarEnabled(false);
+        wordPickerScroll.setVisibility(View.GONE);
+        final LinearLayout wordPickerRow = new LinearLayout(ctx);
+        wordPickerRow.setOrientation(LinearLayout.HORIZONTAL);
+        wordPickerRow.setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 4));
+        wordPickerScroll.addView(wordPickerRow);
+        editorCol.addView(wordPickerScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 40)));
+
         // 2.2b 翻译/讲解面板（默认隐藏，与编辑区互斥显示）
         final ScrollView explainScroll = new ScrollView(ctx);
         explainScroll.setVisibility(View.GONE);
+        final LinearLayout explainContent = new LinearLayout(ctx);
+        explainContent.setOrientation(LinearLayout.VERTICAL);
         final TextView tvExplain = new TextView(ctx);
         tvExplain.setTextColor(Color.parseColor("#0F172A"));
         tvExplain.setTextSize(14.5f);
         tvExplain.setLineSpacing(dp(ctx, 3), 1.15f);
         tvExplain.setTextIsSelectable(true);
         tvExplain.setPadding(dp(ctx, 14), dp(ctx, 12), dp(ctx, 14), dp(ctx, 12));
-        explainScroll.addView(tvExplain);
+        explainContent.addView(tvExplain, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        final String[] lastExplainSourceRef = {""};
+        final Button btnAddVocab = UiKit.pillButton(ctx, "+ 生词本", "#EFF6FF", "#1D4ED8", "#BFDBFE");
+        btnAddVocab.setVisibility(View.GONE);
+        btnAddVocab.setOnClickListener(v -> {
+            VocabStore.VocabItem item = VocabStore.parseFromAiExplain(lastExplainSourceRef[0], tvExplain.getText().toString());
+            if (item == null || item.word.isEmpty()) {
+                Toast.makeText(ctx, "请先点选英文词汇再加入生词本", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            VocabStore.addOrUpdate(ctx, item.word, item.phonetic, item.meaning);
+            Toast.makeText(ctx, "已加入生词本：" + item.word, Toast.LENGTH_SHORT).show();
+        });
+        explainContent.addView(btnAddVocab, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 32)));
+        explainScroll.addView(explainContent);
         editorCol.addView(explainScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -922,6 +964,115 @@ public class MainActivity extends Activity {
 
         card.addView(bodyFrame, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        final java.util.function.IntConsumer[] explainModeHandler = new java.util.function.IntConsumer[1];
+        HorizontalScrollView verifyTools = new HorizontalScrollView(ctx);
+        verifyTools.setHorizontalScrollBarEnabled(false);
+        LinearLayout verifyToolRow = new LinearLayout(ctx);
+        verifyToolRow.setOrientation(LinearLayout.HORIZONTAL);
+        verifyToolRow.setGravity(Gravity.CENTER_VERTICAL);
+        verifyToolRow.setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 4));
+        Button btnOriginal = UiKit.pillButton(ctx, "🖼 原图", "#F1F5F9", "#334155", "#E2E8F0");
+        btnOriginal.setOnClickListener(v -> {
+            if (cachedImage == null || cachedImage.bytes == null) return;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(cachedImage.bytes, 0, cachedImage.bytes.length, opts);
+            int sample = 1;
+            while (opts.outWidth / sample > screenW * 2 || opts.outHeight / sample > screenH * 2) {
+                sample *= 2;
+            }
+            opts.inJustDecodeBounds = false;
+            opts.inSampleSize = sample;
+            Bitmap previewBitmap = BitmapFactory.decodeByteArray(cachedImage.bytes, 0, cachedImage.bytes.length, opts);
+            if (previewBitmap == null) {
+                Toast.makeText(ctx, "原图预览加载失败", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            ImageView preview = new ImageView(ctx);
+            preview.setImageBitmap(previewBitmap);
+            preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            preview.setBackgroundColor(Color.BLACK);
+            Dialog previewDialog = UiKit.createCleanDialog(ctx, preview, true, 0.3f);
+            previewDialog.setOnDismissListener(d -> {
+                if (!previewBitmap.isRecycled()) previewBitmap.recycle();
+            });
+            previewDialog.show();
+            if (previewDialog.getWindow() != null) {
+                previewDialog.getWindow().setLayout(Math.round(screenW * 0.94f), Math.round(screenH * 0.82f));
+            }
+        });
+        verifyToolRow.addView(btnOriginal, toolButtonLp(ctx));
+
+        Button btnMergeLines = UiKit.pillButton(ctx, "合并换行", "#F1F5F9", "#334155", "#E2E8F0");
+        btnMergeLines.setOnClickListener(v -> {
+            String text = etResult.getText().toString().replace("\r\n", "\n").replace('\r', '\n');
+            etResult.setText(text.replaceAll("(?<!\\n)\\n(?!\\n)", " "));
+            etResult.setSelection(etResult.length());
+        });
+        verifyToolRow.addView(btnMergeLines, toolButtonLp(ctx));
+
+        Button btnSpeak = UiKit.pillButton(ctx, "🔊 朗读", "#F1F5F9", "#334155", "#E2E8F0");
+        btnSpeak.setOnClickListener(v -> {
+            int ss = Math.min(etResult.getSelectionStart(), etResult.getSelectionEnd());
+            int se = Math.max(etResult.getSelectionStart(), etResult.getSelectionEnd());
+            String text = !selectedEnglishWords.isEmpty()
+                    ? android.text.TextUtils.join(" ", selectedEnglishWords)
+                    : (ss >= 0 && se > ss ? etResult.getText().subSequence(ss, se).toString() : etResult.getText().toString());
+            TtsHelper.speak(ctx, text);
+        });
+        verifyToolRow.addView(btnSpeak, toolButtonLp(ctx));
+
+        Button btnTapWords = UiKit.pillButton(ctx, "点词", "#F1F5F9", "#334155", "#E2E8F0");
+        btnTapWords.setOnClickListener(v -> {
+            boolean show = wordPickerScroll.getVisibility() != View.VISIBLE;
+            if (show) {
+                selectedEnglishWords.clear();
+                wordPickerRow.removeAllViews();
+                Set<String> seen = new HashSet<>();
+                String[] words = etResult.getText().toString().split("[^A-Za-z'-]+");
+                int count = 0;
+                for (String word : words) {
+                    if (word.isEmpty() || !seen.add(word.toLowerCase(java.util.Locale.ROOT))) continue;
+                    Button wordButton = UiKit.pillButton(ctx, word, "#F1F5F9", "#334155", "#E2E8F0");
+                    wordButton.setOnClickListener(wordView -> {
+                        if (selectedEnglishWords.contains(word)) {
+                            selectedEnglishWords.remove(word);
+                            wordButton.setBackground(UiKit.rounded(ctx, "#F1F5F9", 18, "#E2E8F0"));
+                            wordButton.setTextColor(Color.parseColor("#334155"));
+                        } else {
+                            selectedEnglishWords.add(word);
+                            wordButton.setBackground(UiKit.rounded(ctx, "#DBEAFE", 18, "#93C5FD"));
+                            wordButton.setTextColor(Color.parseColor("#1D4ED8"));
+                        }
+                    });
+                    wordPickerRow.addView(wordButton, toolButtonLp(ctx));
+                    if (++count >= 40) break;
+                }
+                if (count == 0) {
+                    TextView emptyWords = UiKit.text(ctx, "未找到英文词汇", 12f, UiKit.TEXT_SUB, false);
+                    wordPickerRow.addView(emptyWords);
+                }
+            }
+            wordPickerScroll.setVisibility(show ? View.VISIBLE : View.GONE);
+            btnTapWords.setText(show ? "完成点词" : "点词");
+        });
+        verifyToolRow.addView(btnTapWords, toolButtonLp(ctx));
+
+        Button btnVocabMode = UiKit.pillButton(ctx, "词汇/词根", "#ECFDF5", "#047857", "#A7F3D0");
+        btnVocabMode.setOnClickListener(v -> {
+            if (explainModeHandler[0] != null) explainModeHandler[0].accept(OcrRouter.EXPLAIN_EN_VOCAB);
+        });
+        verifyToolRow.addView(btnVocabMode, toolButtonLp(ctx));
+
+        Button btnSentenceMode = UiKit.pillButton(ctx, "长难句", "#EFF6FF", "#1D4ED8", "#BFDBFE");
+        btnSentenceMode.setOnClickListener(v -> {
+            if (explainModeHandler[0] != null) explainModeHandler[0].accept(OcrRouter.EXPLAIN_EN_SENTENCE);
+        });
+        verifyToolRow.addView(btnSentenceMode, toolButtonLp(ctx));
+        verifyTools.addView(verifyToolRow);
+        card.addView(verifyTools, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 40)));
 
         // 按厂家分组构建纵向列表（已配置渠道在前，未配置渠道在后）
         final List<LinearLayout> allModelRows = new ArrayList<>();
@@ -1163,34 +1314,44 @@ public class MainActivity extends Activity {
         btnExplain.setSingleLine(true);
         final boolean[] explainShowing = {false};
         final boolean[] explaining = {false};
-        btnExplain.setOnClickListener(v -> {
-            if (explainShowing[0]) {
-                explainShowing[0] = false;
-                explainScroll.setVisibility(View.GONE);
-                etResult.setVisibility(View.VISIBLE);
-                btnExplain.setText("译/释");
-                return;
-            }
+        java.util.function.IntConsumer runExplainMode = mode -> {
             if (explaining[0]) return;
-            // 有选中文字则只讲解选中部分，否则讲解全文
             int ss = Math.min(etResult.getSelectionStart(), etResult.getSelectionEnd());
             int se = Math.max(etResult.getSelectionStart(), etResult.getSelectionEnd());
             String full = etResult.getText().toString();
-            final String src = (ss >= 0 && se > ss ? full.substring(ss, se) : full).trim();
+            final String src;
+            if (!selectedEnglishWords.isEmpty()) {
+                src = android.text.TextUtils.join(" ", selectedEnglishWords).trim();
+            } else {
+                src = (ss >= 0 && se > ss ? full.substring(ss, se) : full).trim();
+            }
             if (src.isEmpty()) return;
+            if (mode == OcrRouter.EXPLAIN_EN_VOCAB && src.length() > 80) {
+                Toast.makeText(ctx, "请先点选或框选一个英文单词/短语，再使用「词汇/词根」", Toast.LENGTH_SHORT).show();
+                return;
+            }
             final OcrRouter.Route route = OcrRouter.findRouteByKey(currentRouteKeyRef[0], cfg);
             if (route == null) {
                 Toast.makeText(ctx, "未找到当前模型", Toast.LENGTH_SHORT).show();
                 return;
             }
             explaining[0] = true;
-            btnExplain.setText("解析中…");
+            lastExplainSourceRef[0] = src;
+            explainShowing[0] = true;
+            etResult.setVisibility(View.GONE);
+            explainScroll.setVisibility(View.VISIBLE);
+            tvExplain.setText("正在解析…");
+            btnAddVocab.setVisibility(View.GONE);
+            btnExplain.setText("返回原文");
             new Thread(() -> {
                 String out;
                 boolean ok = true;
                 try {
-                    out = OcrRouter.explainText(src, route, cfg, retryConnRef, () -> dismissed[0]).trim();
-                    out = out.replace("**", "").replace("```", "").replaceAll("(?m)^#{1,6}\\s*", "");
+                    out = OcrRouter.explainTextStream(src, mode, route, cfg, retryConnRef, () -> dismissed[0],
+                            partial -> mainHandler.post(() -> {
+                                if (!dismissed[0] && explaining[0]) tvExplain.setText(partial);
+                            })).trim();
+                    out = OcrRouter.stripExplainMarkdown(out);
                 } catch (Exception e) {
                     ok = false;
                     out = "解析失败：" + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
@@ -1201,17 +1362,28 @@ public class MainActivity extends Activity {
                     explaining[0] = false;
                     if (dismissed[0]) return;
                     if (!success) {
-                        btnExplain.setText("译/释");
+                        tvExplain.setText(result);
+                        btnAddVocab.setVisibility(View.GONE);
                         Toast.makeText(ctx, result, Toast.LENGTH_LONG).show();
                         return;
                     }
                     tvExplain.setText(result);
-                    etResult.setVisibility(View.GONE);
-                    explainScroll.setVisibility(View.VISIBLE);
-                    explainShowing[0] = true;
-                    btnExplain.setText("返回原文");
+                    boolean canSaveWord = mode == OcrRouter.EXPLAIN_EN_VOCAB
+                            && VocabStore.containsEnglishWords(src);
+                    btnAddVocab.setVisibility(canSaveWord ? View.VISIBLE : View.GONE);
                 });
             }).start();
+        };
+        explainModeHandler[0] = runExplainMode;
+        btnExplain.setOnClickListener(v -> {
+            if (explainShowing[0] && !explaining[0]) {
+                explainShowing[0] = false;
+                explainScroll.setVisibility(View.GONE);
+                etResult.setVisibility(View.VISIBLE);
+                btnExplain.setText("译/释");
+                return;
+            }
+            if (!explaining[0]) runExplainMode.accept(OcrRouter.EXPLAIN_GENERAL);
         });
         LinearLayout.LayoutParams exLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 32));
         exLp.rightMargin = dp(ctx, 6);
@@ -1341,6 +1513,13 @@ public class MainActivity extends Activity {
 
     public static Button createActionButton(Context ctx, String text, String bgColor, String textColor) {
         return UiKit.button(ctx, text, bgColor, textColor);
+    }
+
+    private static LinearLayout.LayoutParams toolButtonLp(Context ctx) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 32));
+        lp.rightMargin = dp(ctx, 6);
+        return lp;
     }
 
     private static void removeActiveOverlay() {

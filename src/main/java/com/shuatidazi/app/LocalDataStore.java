@@ -198,6 +198,8 @@ public final class LocalDataStore {
         health.put("dockLink", hc.dockLink);
         health.put("postureAlt", hc.postureAlt);
         health.put("eyeCare20", hc.eyeCare20);
+        health.put("restCue", hc.restCue);
+        health.put("dailyGoalMin", hc.dailyGoalMin);
         health.put("stretch", hc.stretch == null ? "" : hc.stretch);
         root.put("health", health);
 
@@ -223,13 +225,21 @@ public final class LocalDataStore {
             o.put("y", e.year);
             o.put("m", e.month);
             o.put("d", e.day);
+            o.put("sy", e.startYear);
+            o.put("sm", e.startMonth);
+            o.put("sd", e.startDay);
             cdArr.put(o);
         }
         root.put("countdowns", cdArr);
+        root.put("starredCountdownId", CountdownStore.starredEventId(ctx));
 
-        // 5. 快捷功能开关
+        // 5. 英语生词速记本
+        root.put("vocabulary", VocabStore.toJsonArray(VocabStore.load(ctx)));
+
+        // 6. 快捷功能开关
         JSONObject prefs = new JSONObject();
         prefs.put("enableAltA", sp.getBoolean(MainActivity.KEY_ENABLE_ALT_A, true));
+        prefs.put("enableAltQ", sp.getBoolean(MainActivity.KEY_ENABLE_ALT_Q, true));
         prefs.put("enablePhraseDock", sp.getBoolean(MainActivity.KEY_ENABLE_PHRASE_DOCK, true));
         root.put("prefs", prefs);
 
@@ -343,6 +353,9 @@ public final class LocalDataStore {
                 hc.dockLink = health.optBoolean("dockLink", d.dockLink);
                 hc.postureAlt = health.optBoolean("postureAlt", d.postureAlt);
                 hc.eyeCare20 = health.optBoolean("eyeCare20", d.eyeCare20);
+                hc.restCue = health.optBoolean("restCue", d.restCue);
+                hc.dailyGoalMin = Math.max(1, Math.min(1440,
+                        health.optInt("dailyGoalMin", d.dailyGoalMin)));
                 hc.stretch = health.optString("stretch", d.stretch);
                 HealthReminder.saveConfig(ctx, hc);
             }
@@ -378,19 +391,34 @@ public final class LocalDataStore {
                     int m = o.optInt("m", 0);
                     int d = o.optInt("d", 0);
                     if (!name.isEmpty() && y > 0 && m > 0 && d > 0) {
-                        events.add(new CountdownStore.Event(
-                                o.optLong("id", System.nanoTime() + i), name, y, m, d));
+                        CountdownStore.Event event = new CountdownStore.Event(
+                                o.optLong("id", System.nanoTime() + i), name, y, m, d);
+                        event.startYear = o.optInt("sy", event.startYear);
+                        event.startMonth = o.optInt("sm", event.startMonth);
+                        event.startDay = o.optInt("sd", event.startDay);
+                        events.add(event);
                     }
                 }
                 CountdownStore.save(ctx, events);
+                if (root.has("starredCountdownId")) {
+                    CountdownStore.restoreStarredEventId(ctx, root.optLong("starredCountdownId", -1L));
+                }
             }
 
-            // 5. 快捷开关
+            // 5. 英语生词速记本
+            JSONArray vocab = root.optJSONArray("vocabulary");
+            if (vocab != null) {
+                VocabStore.restore(ctx, vocab);
+            }
+
+            // 6. 快捷开关
             JSONObject prefs = root.optJSONObject("prefs");
             if (prefs != null) {
                 sp.edit()
                         .putBoolean(MainActivity.KEY_ENABLE_ALT_A,
                                 prefs.optBoolean("enableAltA", true))
+                        .putBoolean(MainActivity.KEY_ENABLE_ALT_Q,
+                                prefs.optBoolean("enableAltQ", true))
                         .putBoolean(MainActivity.KEY_ENABLE_PHRASE_DOCK,
                                 prefs.optBoolean("enablePhraseDock", true))
                         .apply();
