@@ -22,14 +22,12 @@ import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.view.ContextThemeWrapper;
 import android.view.Gravity;
-import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -38,10 +36,6 @@ import android.widget.Toast;
 import java.util.List;
 
 public class PhraseDockManager {
-    private static final long IDLE_PARK_DELAY_MS = 3000L;
-    private static final long DOUBLE_TAP_WINDOW_MS = 220L;
-    private static final long LONG_PRESS_SHOT_MS = 360L;
-
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
     private static DockRootLayout activeDockView;
     private static WindowManager activeDockWm;
@@ -51,15 +45,12 @@ public class PhraseDockManager {
     private static View collapsedView;
     private static View expandedView;
     private static LinearLayout phrasesContainer;
-    private static Button btnUnlockPins;
     private static boolean isExpanded = false;
     private static boolean isDraggingExpanded = false;
-    private static boolean temporaryForKeyboard = false;
-    private static boolean isParked = false;
     private static int collapsedX = 0;
     private static int collapsedY = 0;
 
-    // ---- 健康提醒 / 考场涂卡提醒联动 ----
+    // ---- 健康提醒联动 ----
     private static LinearLayout pillView;
     private static PillProgressDrawable pillBg;
     private static TextView badgeView;
@@ -74,15 +65,10 @@ public class PhraseDockManager {
     private static String lastStatus = null;
     private static float lastProgress = -1f;
     private static long eyeCareHintUntil = 0L;
-    private static long examWarnHintUntil = 0L;
-    private static String examWarnText = "⚠️ 剩15m 注意涂卡/收尾";
-
-    private static final Runnable eyeCareTickRunnable = PhraseDockManager::tickSpecialHints;
-    private static final Runnable idleParkRunnable = PhraseDockManager::parkPillToEdge;
+    private static final Runnable eyeCareTickRunnable = PhraseDockManager::tickEyeCareHint;
 
     private static final Runnable hoverExpandRunnable = () -> {
         if (dockAppCtx != null && activeDockView != null && !isExpanded) {
-            unparkPill(true);
             expand(dockAppCtx);
         }
     };
@@ -99,120 +85,36 @@ public class PhraseDockManager {
         SharedPreferences sp = app.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
         boolean enabled = sp.getBoolean(MainActivity.KEY_ENABLE_PHRASE_DOCK, true);
         if (enabled && Settings.canDrawOverlays(app)) {
-            temporaryForKeyboard = false;
             show(app);
-        } else if (!temporaryForKeyboard) {
+        } else {
             hide();
         }
     }
 
     public static void refreshIfVisible(Context ctx) {
-        if (activeDockView == null) return;
+        if (ctx == null || activeDockView == null) return;
         mainHandler.post(() -> {
             if (dockAppCtx != null && phrasesContainer != null) {
                 renderPhraseItems(dockAppCtx);
-                refreshUnlockPinBtn();
-            }
-        });
-    }
-
-    /** 面板是否处于展开态（供外接键盘 1~9 快捷键与 Esc 判断）。 */
-    public static boolean isPanelExpanded() {
-        return activeDockView != null && isExpanded;
-    }
-
-    /** 外接键盘 Alt + Q 全局唤出或收起常用语面板（不抢输入框焦点）。 */
-    public static void toggleFromKeyboard(final Context ctx) {
-        if (ctx == null) return;
-        mainHandler.post(() -> {
-            Context app = ctx.getApplicationContext();
-            if (activeDockView != null && isExpanded) {
-                collapse(dockAppCtx != null ? dockAppCtx : app);
-                return;
-            }
-            if (activeDockView == null) {
-                if (!Settings.canDrawOverlays(app) && ShortcutAccessibilityService.getInstance() == null) {
-                    Toast.makeText(app, "请先开启悬浮窗权限以弹出常用语面板", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                temporaryForKeyboard = true;
-                showInternal(app, true);
-            } else {
-                // 检测夜间模式是否变化，必要时重建面板保证配色同步
-                rebuildExpandedPanelIfNeeded(app);
-            }
-            if (activeDockView != null && dockAppCtx != null) {
-                unparkPill(false);
-                expand(dockAppCtx);
-            }
-        });
-    }
-
-    /** 外接键盘在面板展开时按 1~9 直接将对应序号常用语插入当前光标。 */
-    public static boolean selectPhraseByNumberFromKeyboard(final Context ctx, final int number1To9) {
-        if (!isPanelExpanded() || number1To9 < 1 || number1To9 > 9 || ctx == null) return false;
-        final List<PhraseStore.Phrase> list = PhraseStore.load(ctx);
-        int idx = number1To9 - 1;
-        if (idx >= list.size()) {
-            mainHandler.post(() -> Toast.makeText(ctx, "没有第 " + number1To9 + " 条常用语", Toast.LENGTH_SHORT).show());
-            return true;
-        }
-        final String content = list.get(idx).content;
-        mainHandler.post(() -> {
-            if (dockAppCtx != null) {
-                collapse(dockAppCtx);
-            } else {
-                hide();
-            }
-            ShortcutAccessibilityService.insertTextAtCursor(ctx, content);
-        });
-        return true;
-    }
-
-    /** 外接键盘按 Esc 关闭已展开的常用语面板。 */
-    public static void closePanelFromKeyboard() {
-        mainHandler.post(() -> {
-            if (activeDockView != null && isExpanded && dockAppCtx != null) {
-                collapse(dockAppCtx);
             }
         });
     }
 
     public static synchronized void show(Context ctx) {
-        showInternal(ctx, false);
-    }
-
-    private static synchronized void showInternal(Context ctx, boolean allowA11yOverlayFallback) {
         if (ctx == null) return;
         MainActivity.installCrashHandler(ctx);
-        final Context rawApp = ctx.getApplicationContext();
-        boolean canOverlay = Settings.canDrawOverlays(rawApp);
-        if (!canOverlay && !(allowA11yOverlayFallback && ShortcutAccessibilityService.getInstance() != null)) {
-            return;
-        }
-        final Context app = new ContextThemeWrapper(rawApp,
-                UiKit.isDark(rawApp) ? android.R.style.Theme_DeviceDefault : android.R.style.Theme_DeviceDefault_Light);
+        final Context app = new ContextThemeWrapper(
+                ctx.getApplicationContext(), android.R.style.Theme_DeviceDefault_Light);
+        if (!Settings.canDrawOverlays(app)) return;
 
         if (activeDockView != null) {
             dockAppCtx = app;
-            rebuildExpandedPanelIfNeeded(app);
             renderPhraseItems(app);
             return;
         }
 
         dockAppCtx = app;
-        int overlayType;
-        Context wmHost = app;
-        if (canOverlay) {
-            overlayType = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                    : WindowManager.LayoutParams.TYPE_PHONE;
-        } else {
-            overlayType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY;
-            wmHost = ShortcutAccessibilityService.getInstance();
-        }
-        if (wmHost == null) return;
-        final WindowManager wm = (WindowManager) wmHost.getSystemService(Context.WINDOW_SERVICE);
+        final WindowManager wm = (WindowManager) app.getSystemService(Context.WINDOW_SERVICE);
         if (wm == null) return;
 
         DisplayMetrics dm = app.getResources().getDisplayMetrics();
@@ -228,6 +130,10 @@ public class PhraseDockManager {
         collapsedX = MainActivity.clamp(sp.getInt(prefix + "x", defX), 0, Math.max(0, screenW - MainActivity.dp(app, 84)));
         collapsedY = MainActivity.clamp(sp.getInt(prefix + "y", defY), statusBarH, Math.max(statusBarH, screenH - MainActivity.dp(app, 52)));
 
+        int overlayType = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+
         final WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -242,14 +148,11 @@ public class PhraseDockManager {
 
         DockRootLayout root = new DockRootLayout(app);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setClipChildren(false);
-        root.setClipToPadding(false);
 
         collapsedView = buildCollapsedPill(app);
         expandedView = buildExpandedPanel(app);
         expandedView.setVisibility(View.GONE);
         isExpanded = false;
-        isParked = false;
 
         root.addView(collapsedView);
         root.addView(expandedView);
@@ -269,7 +172,6 @@ public class PhraseDockManager {
             renderPhraseItems(app);
             applyHealth();
             HealthReminder.pushDockNow();
-            scheduleIdlePark();
         } catch (Exception ignored) {
             activeDockView = null;
             activeDockWm = null;
@@ -277,29 +179,12 @@ public class PhraseDockManager {
         }
     }
 
-    private static boolean lastBuiltDark = false;
-
-    private static void rebuildExpandedPanelIfNeeded(Context ctx) {
-        if (activeDockView == null || expandedView == null) return;
-        boolean curDark = UiKit.isDark(ctx);
-        if (curDark == lastBuiltDark) return;
-        int vis = expandedView.getVisibility();
-        activeDockView.removeView(expandedView);
-        expandedView = buildExpandedPanel(ctx);
-        expandedView.setVisibility(vis);
-        activeDockView.addView(expandedView);
-        renderPhraseItems(ctx);
-        applyHealth();
-    }
-
     public static void hide() {
         synchronized (PhraseDockManager.class) {
             mainHandler.removeCallbacks(hoverExpandRunnable);
             mainHandler.removeCallbacks(collapseRunnable);
             mainHandler.removeCallbacks(eyeCareTickRunnable);
-            mainHandler.removeCallbacks(idleParkRunnable);
             eyeCareHintUntil = 0L;
-            examWarnHintUntil = 0L;
             if (activeDockView != null && activeDockWm != null) {
                 try {
                     activeDockWm.removeView(activeDockView);
@@ -312,7 +197,6 @@ public class PhraseDockManager {
             collapsedView = null;
             expandedView = null;
             phrasesContainer = null;
-            btnUnlockPins = null;
             stopBreath();
             pillView = null;
             pillBg = null;
@@ -324,71 +208,6 @@ public class PhraseDockManager {
             dndPresetRow = null;
             isExpanded = false;
             isDraggingExpanded = false;
-            isParked = false;
-            temporaryForKeyboard = false;
-        }
-    }
-
-    // ---------------- 闲置 3 秒贴边半隐 ----------------
-
-    private static boolean hasActiveAlert() {
-        long now = System.currentTimeMillis();
-        return eyeCareHintUntil > now
-                || examWarnHintUntil > now
-                || lastLevel == 1
-                || lastLevel == 2;
-    }
-
-    private static void scheduleIdlePark() {
-        mainHandler.removeCallbacks(idleParkRunnable);
-        if (activeDockView == null || isExpanded || temporaryForKeyboard || hasActiveAlert()) {
-            return;
-        }
-        mainHandler.postDelayed(idleParkRunnable, IDLE_PARK_DELAY_MS);
-    }
-
-    private static void parkPillToEdge() {
-        if (activeDockView == null || activeDockLp == null || activeDockWm == null
-                || pillView == null || isExpanded || hasActiveAlert() || dockAppCtx == null) {
-            return;
-        }
-        DisplayMetrics dm = dockAppCtx.getResources().getDisplayMetrics();
-        int screenW = dm.widthPixels;
-        int w = pillView.getWidth() > 0 ? pillView.getWidth() : MainActivity.dp(dockAppCtx, 88);
-        boolean rightSide = (activeDockLp.x + w / 2) >= (screenW / 2);
-        int edgeX = rightSide ? Math.max(0, screenW - w) : 0;
-        activeDockLp.x = edgeX;
-        collapsedX = edgeX;
-        try {
-            activeDockWm.updateViewLayout(activeDockView, activeDockLp);
-        } catch (Exception ignored) {
-        }
-        saveCollapsedPos(dockAppCtx, collapsedX, collapsedY);
-
-        isParked = true;
-        float shift = rightSide ? (w * 0.48f) : -(w * 0.48f);
-        pillView.animate()
-                .translationX(shift)
-                .alpha(0.40f)
-                .setDuration(220)
-                .start();
-    }
-
-    private static void unparkPill(boolean rescheduleAfter) {
-        mainHandler.removeCallbacks(idleParkRunnable);
-        if (pillView != null && (isParked || pillView.getTranslationX() != 0f || (breathAnim == null && pillView.getAlpha() < 0.95f))) {
-            isParked = false;
-            pillView.animate().cancel();
-            pillView.animate()
-                    .translationX(0f)
-                    .alpha(1f)
-                    .setDuration(140)
-                    .start();
-        } else {
-            isParked = false;
-        }
-        if (rescheduleAfter) {
-            scheduleIdlePark();
         }
     }
 
@@ -410,53 +229,30 @@ public class PhraseDockManager {
         if (activeDockView == null || pillView == null || badgeView == null) return false;
         eyeCareHintUntil = System.currentTimeMillis() + 20000L;
         mainHandler.removeCallbacks(eyeCareTickRunnable);
-        mainHandler.post(() -> {
-            unparkPill(false);
-            tickSpecialHints();
-        });
+        mainHandler.post(eyeCareTickRunnable);
         return true;
     }
 
-    /** 触发考场倒计时临近结束（如剩 15m 涂卡/收尾）温和呼吸闪烁提示，不弹窗打断做题。 */
-    public static boolean triggerExamWarnHint(final String message, final long durationMs) {
-        if (activeDockView == null || pillView == null || badgeView == null) return false;
-        examWarnText = (message == null || message.isEmpty()) ? "⚠️ 剩15m 注意涂卡/收尾" : message;
-        examWarnHintUntil = System.currentTimeMillis() + Math.max(5000L, durationMs);
-        mainHandler.removeCallbacks(eyeCareTickRunnable);
-        mainHandler.post(() -> {
-            unparkPill(false);
-            tickSpecialHints();
-        });
-        return true;
-    }
-
-    private static void clearSpecialHints() {
-        if (eyeCareHintUntil == 0L && examWarnHintUntil == 0L) return;
+    private static void clearEyeCareHint() {
+        if (eyeCareHintUntil == 0L) return;
         eyeCareHintUntil = 0L;
-        examWarnHintUntil = 0L;
         mainHandler.removeCallbacks(eyeCareTickRunnable);
     }
 
-    private static void tickSpecialHints() {
+    private static void tickEyeCareHint() {
         mainHandler.removeCallbacks(eyeCareTickRunnable);
         if (pillView == null || badgeView == null || pillBg == null) {
             eyeCareHintUntil = 0L;
-            examWarnHintUntil = 0L;
             return;
         }
-        long now = System.currentTimeMillis();
-        long eyeLeft = eyeCareHintUntil - now;
-        long examLeft = examWarnHintUntil - now;
-        if (eyeLeft <= 0L) eyeCareHintUntil = 0L;
-        if (examLeft <= 0L) examWarnHintUntil = 0L;
-
-        applyHealth();
-        long activeLeft = Math.max(eyeLeft, examLeft);
-        if (activeLeft > 0L) {
-            mainHandler.postDelayed(eyeCareTickRunnable, Math.min(1000L, activeLeft));
-        } else {
-            scheduleIdlePark();
+        long left = eyeCareHintUntil - System.currentTimeMillis();
+        if (left <= 0L) {
+            eyeCareHintUntil = 0L;
+            applyHealth();
+            return;
         }
+        applyHealth();
+        mainHandler.postDelayed(eyeCareTickRunnable, Math.min(1000L, left));
     }
 
     private static void stopBreath() {
@@ -464,35 +260,14 @@ public class PhraseDockManager {
             breathAnim.cancel();
             breathAnim = null;
         }
-        if (pillView != null && !isParked) pillView.setAlpha(1f);
+        if (pillView != null) pillView.setAlpha(1f);
     }
 
     private static void applyHealth() {
         if (pillView == null || badgeView == null || pillBg == null || dockAppCtx == null) return;
         Context ctx = dockAppCtx;
-        long now = System.currentTimeMillis();
-        long examLeft = examWarnHintUntil - now;
-        long eyeLeft = eyeCareHintUntil - now;
-
-        if (examLeft > 0L) {
-            unparkPill(false);
-            badgeView.setText(examWarnText);
-            badgeView.setVisibility(View.VISIBLE);
-            pillBg.setStyle(
-                    Color.parseColor("#E6D97706"),
-                    Color.parseColor("#FDE047"),
-                    Color.parseColor("#FEF08A"),
-                    1f,
-                    true);
-            if (breathAnim == null) {
-                breathAnim = android.animation.ObjectAnimator.ofFloat(pillView, "alpha", 1f, 0.56f);
-                breathAnim.setDuration(850);
-                breathAnim.setRepeatCount(android.animation.ObjectAnimator.INFINITE);
-                breathAnim.setRepeatMode(android.animation.ObjectAnimator.REVERSE);
-                breathAnim.start();
-            }
-        } else if (eyeLeft > 0L) {
-            unparkPill(false);
+        long eyeLeft = eyeCareHintUntil - System.currentTimeMillis();
+        if (eyeLeft > 0L) {
             int secs = (int) Math.max(1L, (eyeLeft + 999L) / 1000L);
             badgeView.setText("👀 远眺" + secs + "s");
             badgeView.setVisibility(View.VISIBLE);
@@ -562,7 +337,6 @@ public class PhraseDockManager {
                     lastProgress,
                     highlightFill);
             if (breath) {
-                unparkPill(false);
                 if (breathAnim == null) {
                     breathAnim = android.animation.ObjectAnimator.ofFloat(pillView, "alpha", 1f, 0.58f);
                     breathAnim.setDuration(900);
@@ -572,9 +346,6 @@ public class PhraseDockManager {
                 }
             } else {
                 stopBreath();
-                if (!isParked && !isExpanded) {
-                    scheduleIdlePark();
-                }
             }
         }
         if (healthRow != null) {
@@ -596,23 +367,17 @@ public class PhraseDockManager {
             }
         }
         refreshQuickDndBtn(ctx);
-        refreshUnlockPinBtn();
-    }
-
-    private static void refreshUnlockPinBtn() {
-        if (btnUnlockPins == null) return;
-        btnUnlockPins.setVisibility(PinOverlayManager.hasLockedPins() ? View.VISIBLE : View.GONE);
     }
 
     private static void refreshQuickDndBtn(Context ctx) {
         if (quickDndBtn == null || ctx == null) return;
         boolean dnd = HealthReminder.isDndActive();
-        quickDndBtn.setText(dnd ? "🔔 结束考场" : "⏳ 考场计时");
+        quickDndBtn.setText(dnd ? "🔔 恢复提醒" : "🔕 模考预设");
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor(dnd ? UiKit.greenBg(ctx) : UiKit.bgPill(ctx)));
+        bg.setColor(Color.parseColor(dnd ? "#DCFCE7" : "#F1F5F9"));
         bg.setCornerRadius(MainActivity.dp(ctx, 8));
         quickDndBtn.setBackground(bg);
-        quickDndBtn.setTextColor(Color.parseColor(dnd ? UiKit.green(ctx) : UiKit.textMain(ctx)));
+        quickDndBtn.setTextColor(Color.parseColor(dnd ? "#15803D" : "#334155"));
         if (dnd && dndPresetRow != null) {
             dndPresetRow.setVisibility(View.GONE);
         }
@@ -636,10 +401,6 @@ public class PhraseDockManager {
     }
 
     private static View buildCollapsedPill(final Context ctx) {
-        FrameLayout wrapper = new FrameLayout(ctx);
-        wrapper.setClipChildren(false);
-        wrapper.setClipToPadding(false);
-
         LinearLayout pill = new LinearLayout(ctx);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
@@ -666,35 +427,11 @@ public class PhraseDockManager {
         pillView = pill;
         pillBg = bg;
 
-        wrapper.addView(pill, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
         final int touchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
         pill.setOnTouchListener(new View.OnTouchListener() {
             private float downRawX, downRawY;
             private int startX, startY;
             private boolean moved;
-            private boolean longPressTriggered;
-            private boolean wasParkedOnDown;
-            private long lastTapUpAt = 0L;
-
-            private final Runnable singleTapExpandRunnable = () -> {
-                if (activeDockView != null && !isExpanded) {
-                    expand(ctx);
-                }
-            };
-
-            private final Runnable longPressShotRunnable = () -> {
-                if (!moved && activeDockView != null && !isExpanded) {
-                    longPressTriggered = true;
-                    try {
-                        pill.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                    } catch (Throwable ignored) {
-                    }
-                    ShortcutAccessibilityService.triggerAreaScreenshotFromUi(ctx);
-                    scheduleIdlePark();
-                }
-            };
 
             @Override
             public boolean onTouch(View v, MotionEvent e) {
@@ -702,27 +439,19 @@ public class PhraseDockManager {
                 switch (e.getAction()) {
                     case MotionEvent.ACTION_DOWN:
                         mainHandler.removeCallbacks(hoverExpandRunnable);
-                        mainHandler.removeCallbacks(idleParkRunnable);
-                        wasParkedOnDown = isParked;
-                        unparkPill(false);
                         downRawX = e.getRawX();
                         downRawY = e.getRawY();
                         startX = activeDockLp.x;
                         startY = activeDockLp.y;
                         moved = false;
-                        longPressTriggered = false;
-                        mainHandler.removeCallbacks(longPressShotRunnable);
-                        mainHandler.postDelayed(longPressShotRunnable, LONG_PRESS_SHOT_MS);
                         return true;
                     case MotionEvent.ACTION_MOVE:
                         float dx = e.getRawX() - downRawX;
                         float dy = e.getRawY() - downRawY;
                         if (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop) {
                             moved = true;
-                            mainHandler.removeCallbacks(longPressShotRunnable);
-                            mainHandler.removeCallbacks(singleTapExpandRunnable);
                         }
-                        if (moved && !longPressTriggered) {
+                        if (moved) {
                             DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
                             int maxX = Math.max(0, dm.widthPixels - Math.max(v.getWidth(), MainActivity.dp(ctx, 84)));
                             int maxY = Math.max(MainActivity.getStatusBarHeight(ctx), dm.heightPixels - Math.max(v.getHeight(), MainActivity.dp(ctx, 44)));
@@ -738,32 +467,10 @@ public class PhraseDockManager {
                         return true;
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
-                        mainHandler.removeCallbacks(longPressShotRunnable);
-                        if (longPressTriggered) {
-                            return true;
-                        }
                         if (moved) {
                             saveCollapsedPos(ctx, collapsedX, collapsedY);
-                            scheduleIdlePark();
                         } else if (e.getAction() == MotionEvent.ACTION_UP) {
-                            long now = System.currentTimeMillis();
-                            if (now - lastTapUpAt <= DOUBLE_TAP_WINDOW_MS) {
-                                // 双击悬浮球：一步直达区域截屏
-                                lastTapUpAt = 0L;
-                                mainHandler.removeCallbacks(singleTapExpandRunnable);
-                                ShortcutAccessibilityService.triggerAreaScreenshotFromUi(ctx);
-                                scheduleIdlePark();
-                            } else {
-                                lastTapUpAt = now;
-                                if (wasParkedOnDown) {
-                                    // 从贴边半隐态点击：滑出并展开（同时留 220ms 兼容双击截屏）
-                                    mainHandler.postDelayed(singleTapExpandRunnable, DOUBLE_TAP_WINDOW_MS);
-                                } else {
-                                    mainHandler.postDelayed(singleTapExpandRunnable, DOUBLE_TAP_WINDOW_MS);
-                                }
-                            }
-                        } else {
-                            scheduleIdlePark();
+                            expand(ctx);
                         }
                         return true;
                     default:
@@ -772,21 +479,18 @@ public class PhraseDockManager {
             }
         });
 
-        return wrapper;
+        return pill;
     }
 
     private static View buildExpandedPanel(final Context ctx) {
-        boolean dark = UiKit.isDark(ctx);
-        lastBuiltDark = dark;
-
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setElevation(MainActivity.dp(ctx, 12));
 
         GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(Color.parseColor(UiKit.bgCard(ctx)));
+        cardBg.setColor(Color.parseColor("#FFFFFF"));
         cardBg.setCornerRadius(MainActivity.dp(ctx, 12));
-        cardBg.setStroke(MainActivity.dp(ctx, 1), Color.parseColor(UiKit.border(ctx)));
+        cardBg.setStroke(MainActivity.dp(ctx, 1), Color.parseColor("#CBD5E1"));
         card.setBackground(cardBg);
 
         LinearLayout header = new LinearLayout(ctx);
@@ -795,18 +499,19 @@ public class PhraseDockManager {
         header.setPadding(MainActivity.dp(ctx, 10), MainActivity.dp(ctx, 7), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 7));
 
         GradientDrawable headerBg = new GradientDrawable();
-        headerBg.setColor(Color.parseColor(UiKit.blueBg(ctx)));
+        headerBg.setColor(Color.parseColor("#EFF6FF"));
         float r = MainActivity.dp(ctx, 12);
         headerBg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
         header.setBackground(headerBg);
 
         TextView tvTitle = new TextView(ctx);
-        tvTitle.setText("⠿ 💬 常用语 (1~9直插)");
-        tvTitle.setTextColor(Color.parseColor(UiKit.textMain(ctx)));
+        tvTitle.setText("⠿ 💬 常用语（可拖动）");
+        tvTitle.setTextColor(Color.parseColor("#1E293B"));
         tvTitle.setTextSize(12.5f);
         tvTitle.setTypeface(null, Typeface.BOLD);
         header.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        // 允许直接拖动展开面板的标题栏，鼠标悬浮展开后也能随时拖动位置
         final int touchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
         header.setOnTouchListener(new View.OnTouchListener() {
             private float downRawX, downRawY;
@@ -863,7 +568,7 @@ public class PhraseDockManager {
             }
         });
 
-        Button btnManage = MainActivity.createActionButton(ctx, "管理", UiKit.bluePillBg(ctx), UiKit.blueText(ctx));
+        Button btnManage = MainActivity.createActionButton(ctx, "管理", "#DBEAFE", "#1D4ED8");
         btnManage.setTextSize(11.5f);
         btnManage.setMinWidth(0);
         btnManage.setMinimumWidth(0);
@@ -885,7 +590,7 @@ public class PhraseDockManager {
 
         TextView btnCollapse = new TextView(ctx);
         btnCollapse.setText("✕");
-        btnCollapse.setTextColor(Color.parseColor(UiKit.textSub(ctx)));
+        btnCollapse.setTextColor(Color.parseColor("#64748B"));
         btnCollapse.setTextSize(15);
         btnCollapse.setPadding(MainActivity.dp(ctx, 6), 0, MainActivity.dp(ctx, 4), 0);
         btnCollapse.setOnClickListener(v -> collapse(ctx));
@@ -894,13 +599,13 @@ public class PhraseDockManager {
         card.addView(header, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 快捷工具条：一键区域截屏 + 考场倒计时/免打扰 + 贴图穿透解锁
+        // 快捷工具条：一键区域截屏（平板纯触屏可用）+ 模考免打扰开关
         LinearLayout quickBar = new LinearLayout(ctx);
         quickBar.setOrientation(LinearLayout.HORIZONTAL);
         quickBar.setGravity(Gravity.CENTER_VERTICAL);
         quickBar.setPadding(MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 6), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 2));
 
-        Button btnQuickShot = MainActivity.createActionButton(ctx, "📸 区域截屏", UiKit.bluePillBg(ctx), UiKit.blueText(ctx));
+        Button btnQuickShot = MainActivity.createActionButton(ctx, "📸 区域截屏", "#DBEAFE", "#1D4ED8");
         btnQuickShot.setTextSize(11.5f);
         btnQuickShot.setMinWidth(0);
         btnQuickShot.setMinimumWidth(0);
@@ -909,10 +614,10 @@ public class PhraseDockManager {
             ShortcutAccessibilityService.triggerAreaScreenshotFromUi(ctx);
         });
         LinearLayout.LayoutParams shotLp = new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 30), 1f);
-        shotLp.rightMargin = MainActivity.dp(ctx, 5);
+        shotLp.rightMargin = MainActivity.dp(ctx, 6);
         quickBar.addView(btnQuickShot, shotLp);
 
-        quickDndBtn = MainActivity.createActionButton(ctx, "⏳ 考场计时", UiKit.bgPill(ctx), UiKit.textMain(ctx));
+        quickDndBtn = MainActivity.createActionButton(ctx, "🔕 模考预设", "#F1F5F9", "#334155");
         quickDndBtn.setTextSize(11.5f);
         quickDndBtn.setMinWidth(0);
         quickDndBtn.setMinimumWidth(0);
@@ -929,40 +634,25 @@ public class PhraseDockManager {
             }
         });
         quickBar.addView(quickDndBtn, new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 30), 1f));
-
-        btnUnlockPins = MainActivity.createActionButton(ctx, "🔓贴图", UiKit.amberBg(ctx), UiKit.amberText(ctx));
-        btnUnlockPins.setTextSize(11f);
-        btnUnlockPins.setMinWidth(0);
-        btnUnlockPins.setMinimumWidth(0);
-        btnUnlockPins.setPadding(MainActivity.dp(ctx, 7), 0, MainActivity.dp(ctx, 7), 0);
-        btnUnlockPins.setOnClickListener(v -> {
-            PinOverlayManager.unlockAll();
-            refreshUnlockPinBtn();
-        });
-        LinearLayout.LayoutParams ulLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, MainActivity.dp(ctx, 30));
-        ulLp.leftMargin = MainActivity.dp(ctx, 5);
-        quickBar.addView(btnUnlockPins, ulLp);
-        refreshUnlockPinBtn();
         refreshQuickDndBtn(ctx);
 
         card.addView(quickBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 考场倒计时快捷行（含自定义入口）
+        // 模考免打扰多场景快捷行（点击「模考预设」展开/收起）
         dndPresetRow = new LinearLayout(ctx);
         dndPresetRow.setOrientation(LinearLayout.HORIZONTAL);
         dndPresetRow.setGravity(Gravity.CENTER_VERTICAL);
         dndPresetRow.setPadding(MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 4), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 2));
-        String[] shortNames = {"行测2h", "申论2.5h", "医师2h", "四六级"};
-        int count = Math.min(4, HealthReminder.EXAM_DND_PRESETS.length);
-        for (int i = 0; i < count; i++) {
+        String[] shortNames = {"行测2h", "申论2.5h", "医师2h", "60m"};
+        for (int i = 0; i < HealthReminder.EXAM_DND_PRESETS.length; i++) {
             final HealthReminder.ExamDndPreset p = HealthReminder.EXAM_DND_PRESETS[i];
-            String label = (i < shortNames.length) ? shortNames[i] : (p.minutes + "m");
-            Button pb = MainActivity.createActionButton(ctx, label, UiKit.amberBg(ctx), UiKit.amberText(ctx));
+            String label = (i < shortNames.length) ? shortNames[i] : (p.name + p.minutes + "m");
+            Button pb = MainActivity.createActionButton(ctx, label, "#FEF3C7", "#92400E");
             pb.setTextSize(10.5f);
             pb.setMinWidth(0);
             pb.setMinimumWidth(0);
-            pb.setPadding(MainActivity.dp(ctx, 3), 0, MainActivity.dp(ctx, 3), 0);
+            pb.setPadding(MainActivity.dp(ctx, 4), 0, MainActivity.dp(ctx, 4), 0);
             pb.setOnClickListener(v -> {
                 dndPresetRow.setVisibility(View.GONE);
                 collapse(ctx);
@@ -972,23 +662,6 @@ public class PhraseDockManager {
             if (i > 0) plp.leftMargin = MainActivity.dp(ctx, 4);
             dndPresetRow.addView(pb, plp);
         }
-        Button btnCustomExam = MainActivity.createActionButton(ctx, "自定义", UiKit.blueBg(ctx), UiKit.blueText(ctx));
-        btnCustomExam.setTextSize(10.5f);
-        btnCustomExam.setMinWidth(0);
-        btnCustomExam.setMinimumWidth(0);
-        btnCustomExam.setPadding(MainActivity.dp(ctx, 4), 0, MainActivity.dp(ctx, 4), 0);
-        btnCustomExam.setOnClickListener(v -> {
-            dndPresetRow.setVisibility(View.GONE);
-            collapse(ctx);
-            Intent i = new Intent(ctx.getApplicationContext(), HealthSettingsActivity.class);
-            i.putExtra(HealthSettingsActivity.EXTRA_OPEN_CUSTOM_EXAM, true);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.getApplicationContext().startActivity(i);
-        });
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, MainActivity.dp(ctx, 26));
-        clp.leftMargin = MainActivity.dp(ctx, 4);
-        dndPresetRow.addView(btnCustomExam, clp);
-
         dndPresetRow.setVisibility(View.GONE);
         card.addView(dndPresetRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1006,9 +679,9 @@ public class PhraseDockManager {
         healthRow = new LinearLayout(ctx);
         healthRow.setOrientation(LinearLayout.VERTICAL);
         healthRow.setPadding(MainActivity.dp(ctx, 10), MainActivity.dp(ctx, 6), MainActivity.dp(ctx, 10), MainActivity.dp(ctx, 8));
-        healthRow.setBackgroundColor(Color.parseColor(dark ? "#281D12" : "#FFF7ED"));
+        healthRow.setBackgroundColor(Color.parseColor("#FFF7ED"));
         healthStatusTv = new TextView(ctx);
-        healthStatusTv.setTextColor(Color.parseColor(dark ? "#FDBA74" : "#9A3412"));
+        healthStatusTv.setTextColor(Color.parseColor("#9A3412"));
         healthStatusTv.setTextSize(12);
         healthRow.addView(healthStatusTv);
 
@@ -1022,8 +695,7 @@ public class PhraseDockManager {
         String[] names = {"立即休息", "重置计时", "切换坐/站"};
         for (int i = 0; i < names.length; i++) {
             final int idx = i;
-            Button b = MainActivity.createActionButton(ctx, names[i],
-                    dark ? "#431407" : "#FED7AA", dark ? "#FDBA74" : "#9A3412");
+            Button b = MainActivity.createActionButton(ctx, names[i], "#FED7AA", "#9A3412");
             b.setTextSize(11.5f);
             b.setMinWidth(0);
             b.setMinimumWidth(0);
@@ -1055,7 +727,7 @@ public class PhraseDockManager {
         if (list.isEmpty()) {
             TextView empty = new TextView(ctx);
             empty.setText("暂无常用语，点击右上角「管理」添加");
-            empty.setTextColor(Color.parseColor(UiKit.textSub(ctx)));
+            empty.setTextColor(Color.parseColor("#64748B"));
             empty.setTextSize(12.5f);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 18), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 18));
@@ -1066,52 +738,32 @@ public class PhraseDockManager {
         for (int i = 0; i < list.size(); i++) {
             final PhraseStore.Phrase item = list.get(i);
             LinearLayout row = new LinearLayout(ctx);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(MainActivity.dp(ctx, 9), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 10), MainActivity.dp(ctx, 8));
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(MainActivity.dp(ctx, 10), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 10), MainActivity.dp(ctx, 8));
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(Color.parseColor(UiKit.bgSubtle(ctx)));
+            bg.setColor(Color.parseColor("#F8FAFC"));
             bg.setCornerRadius(MainActivity.dp(ctx, 8));
-            bg.setStroke(MainActivity.dp(ctx, 1), Color.parseColor(UiKit.border(ctx)));
+            bg.setStroke(MainActivity.dp(ctx, 1), Color.parseColor("#E2E8F0"));
             row.setBackground(bg);
-
-            if (i < 9) {
-                TextView keyCap = new TextView(ctx);
-                keyCap.setText(String.valueOf(i + 1));
-                keyCap.setTextColor(Color.parseColor(UiKit.blueText(ctx)));
-                keyCap.setTextSize(10.5f);
-                keyCap.setTypeface(null, Typeface.BOLD);
-                keyCap.setGravity(Gravity.CENTER);
-                keyCap.setBackground(UiKit.rounded(ctx, UiKit.blueBg(ctx), 6, UiKit.blueStroke(ctx)));
-                LinearLayout.LayoutParams kLp = new LinearLayout.LayoutParams(
-                        MainActivity.dp(ctx, 19), MainActivity.dp(ctx, 19));
-                kLp.rightMargin = MainActivity.dp(ctx, 8);
-                row.addView(keyCap, kLp);
-            }
-
-            LinearLayout textCol = new LinearLayout(ctx);
-            textCol.setOrientation(LinearLayout.VERTICAL);
 
             if (!item.title.trim().isEmpty()) {
                 TextView tvTitle = new TextView(ctx);
                 tvTitle.setText(item.title.trim());
-                tvTitle.setTextColor(Color.parseColor(UiKit.textMain(ctx)));
+                tvTitle.setTextColor(Color.parseColor("#0F172A"));
                 tvTitle.setTextSize(13);
                 tvTitle.setTypeface(null, Typeface.BOLD);
                 tvTitle.setSingleLine(true);
                 tvTitle.setEllipsize(TextUtils.TruncateAt.END);
-                textCol.addView(tvTitle);
+                row.addView(tvTitle);
             }
 
             TextView tvBody = new TextView(ctx);
             tvBody.setText(item.content);
-            tvBody.setTextColor(Color.parseColor(item.title.trim().isEmpty() ? UiKit.textMain(ctx) : UiKit.textSub(ctx)));
+            tvBody.setTextColor(Color.parseColor(item.title.trim().isEmpty() ? "#0F172A" : "#475569"));
             tvBody.setTextSize(12.5f);
             tvBody.setMaxLines(2);
             tvBody.setEllipsize(TextUtils.TruncateAt.END);
-            textCol.addView(tvBody);
-
-            row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(tvBody);
 
             row.setOnClickListener(v -> {
                 collapse(ctx);
@@ -1135,12 +787,8 @@ public class PhraseDockManager {
         try {
             mainHandler.removeCallbacks(hoverExpandRunnable);
             mainHandler.removeCallbacks(collapseRunnable);
-            mainHandler.removeCallbacks(idleParkRunnable);
-            unparkPill(false);
-            clearSpecialHints();
-            rebuildExpandedPanelIfNeeded(ctx);
+            clearEyeCareHint();
             if (dndPresetRow != null) dndPresetRow.setVisibility(View.GONE);
-            refreshUnlockPinBtn();
 
             collapsedX = activeDockLp.x;
             collapsedY = activeDockLp.y;
@@ -1150,7 +798,7 @@ public class PhraseDockManager {
             int screenH = dm.heightPixels;
             int statusBarH = MainActivity.getStatusBarHeight(ctx);
 
-            int panelW = MainActivity.clamp(MainActivity.dp(ctx, 286), MainActivity.dp(ctx, 220), screenW - MainActivity.dp(ctx, 24));
+            int panelW = MainActivity.clamp(MainActivity.dp(ctx, 270), MainActivity.dp(ctx, 220), screenW - MainActivity.dp(ctx, 24));
             ViewGroup.LayoutParams evLp = expandedView.getLayoutParams();
             if (evLp != null) {
                 evLp.width = panelW;
@@ -1166,7 +814,7 @@ public class PhraseDockManager {
                     ? (collapsedX + colW - panelW)
                     : collapsedX;
             targetX = MainActivity.clamp(targetX, MainActivity.dp(ctx, 8), Math.max(MainActivity.dp(ctx, 8), screenW - panelW - MainActivity.dp(ctx, 8)));
-            int targetY = MainActivity.clamp(collapsedY, statusBarH + MainActivity.dp(ctx, 4), Math.max(statusBarH + MainActivity.dp(ctx, 4), screenH - MainActivity.dp(ctx, 340)));
+            int targetY = MainActivity.clamp(collapsedY, statusBarH + MainActivity.dp(ctx, 4), Math.max(statusBarH + MainActivity.dp(ctx, 4), screenH - MainActivity.dp(ctx, 330)));
 
             collapsedView.setVisibility(View.GONE);
             expandedView.setVisibility(View.VISIBLE);
@@ -1186,11 +834,6 @@ public class PhraseDockManager {
         mainHandler.removeCallbacks(hoverExpandRunnable);
         mainHandler.removeCallbacks(collapseRunnable);
 
-        if (temporaryForKeyboard) {
-            hide();
-            return;
-        }
-
         expandedView.setVisibility(View.GONE);
         if (dndPresetRow != null) dndPresetRow.setVisibility(View.GONE);
         collapsedView.setVisibility(View.VISIBLE);
@@ -1207,7 +850,6 @@ public class PhraseDockManager {
             activeDockWm.updateViewLayout(activeDockView, activeDockLp);
         } catch (Exception ignored) {
         }
-        scheduleIdlePark();
     }
 
     private static void syncCollapsedAnchorFromExpanded(Context ctx, int panelW) {
@@ -1219,6 +861,7 @@ public class PhraseDockManager {
         int maxColX = Math.max(0, dm.widthPixels - colW);
         int statusBarH = MainActivity.getStatusBarHeight(ctx);
         int maxColY = Math.max(statusBarH, dm.heightPixels - MainActivity.dp(ctx, 52));
+        // 若面板偏右，收起后让悬浮球贴齐面板右上角；偏左则贴齐左上角
         int anchorX = (activeDockLp.x + panelW / 2 > dm.widthPixels / 2)
                 ? (activeDockLp.x + panelW - colW)
                 : activeDockLp.x;
@@ -1246,8 +889,6 @@ public class PhraseDockManager {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_HOVER_ENTER:
                     mainHandler.removeCallbacks(collapseRunnable);
-                    mainHandler.removeCallbacks(idleParkRunnable);
-                    unparkPill(false);
                     if (!isExpanded) {
                         mainHandler.removeCallbacks(hoverExpandRunnable);
                         mainHandler.postDelayed(hoverExpandRunnable, 350);
@@ -1258,11 +899,9 @@ public class PhraseDockManager {
                     break;
                 case MotionEvent.ACTION_HOVER_EXIT:
                     mainHandler.removeCallbacks(hoverExpandRunnable);
-                    if (isExpanded && !isDraggingExpanded && !temporaryForKeyboard) {
+                    if (isExpanded && !isDraggingExpanded) {
                         mainHandler.removeCallbacks(collapseRunnable);
                         mainHandler.postDelayed(collapseRunnable, 360);
-                    } else if (!isExpanded) {
-                        scheduleIdlePark();
                     }
                     break;
             }
@@ -1384,7 +1023,7 @@ public class PhraseDockManager {
 
         HealthProgressBar(Context ctx) {
             super(ctx);
-            trackPaint.setColor(Color.parseColor(UiKit.isDark(ctx) ? "#431407" : "#FED7AA"));
+            trackPaint.setColor(Color.parseColor("#FED7AA"));
             fillPaint.setColor(Color.parseColor("#EA580C"));
         }
 

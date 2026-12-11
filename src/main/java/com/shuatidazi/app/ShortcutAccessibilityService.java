@@ -30,8 +30,6 @@ public class ShortcutAccessibilityService extends AccessibilityService {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile boolean isCapturing = false;
     private boolean consumedAltA = false;
-    private boolean consumedAltQ = false;
-    private int consumedDigitKeyCode = 0;
 
     public interface LongShotCallback {
         void onCaptured(Bitmap bmp);
@@ -48,11 +46,6 @@ public class ShortcutAccessibilityService extends AccessibilityService {
 
     /** 供悬浮球或首页按钮调用的一键区域截屏入口（无需外接键盘 Alt+A）。 */
     public static boolean triggerAreaScreenshotFromUi(Context ctx) {
-        return triggerAreaScreenshotDelayed(ctx, 120L);
-    }
-
-    /** 供状态栏快捷磁贴等需要等待系统面板收起后截屏的场景调用。 */
-    public static boolean triggerAreaScreenshotDelayed(Context ctx, long delayMs) {
         ShortcutAccessibilityService svc = instance;
         if (svc == null) {
             if (ctx != null) {
@@ -60,7 +53,7 @@ public class ShortcutAccessibilityService extends AccessibilityService {
             }
             return false;
         }
-        svc.mainHandler.postDelayed(svc::triggerAreaScreenshot, Math.max(0L, delayMs));
+        svc.mainHandler.postDelayed(svc::triggerAreaScreenshot, 120L);
         return true;
     }
 
@@ -175,13 +168,13 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         super.onServiceConnected();
         instance = this;
         LocalDataStore.syncOnStartup(getApplicationContext());
-        CountdownWidgetProvider.checkDayChangedAndRefresh(getApplicationContext());
         mainHandler.post(() -> PhraseDockManager.syncWithPreference(getApplicationContext()));
         mainHandler.post(() -> HealthReminder.start(getApplicationContext()));
     }
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
+        // 久坐提醒：任何触摸 / 点击 / 滚动 / 输入都视为"有操作"
         if (event == null) return;
         switch (event.getEventType()) {
             case AccessibilityEvent.TYPE_TOUCH_INTERACTION_START:
@@ -191,7 +184,6 @@ public class ShortcutAccessibilityService extends AccessibilityService {
             case AccessibilityEvent.TYPE_VIEW_SCROLLED:
                 HealthReminder.onInteraction();
                 LongScreenshotManager.onScrollEvent();
-                CountdownWidgetProvider.checkDayChangedAndRefresh(this);
                 break;
             case AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED:
             case AccessibilityEvent.TYPE_VIEW_FOCUSED:
@@ -222,29 +214,13 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         super.onDestroy();
     }
 
-    private static int mapDigitKeyTo1To9(int keyCode) {
-        if (keyCode >= KeyEvent.KEYCODE_1 && keyCode <= KeyEvent.KEYCODE_9) {
-            return (keyCode - KeyEvent.KEYCODE_1) + 1;
-        }
-        if (keyCode >= KeyEvent.KEYCODE_NUMPAD_1 && keyCode <= KeyEvent.KEYCODE_NUMPAD_9) {
-            return (keyCode - KeyEvent.KEYCODE_NUMPAD_1) + 1;
-        }
-        return -1;
-    }
-
     @Override
     protected boolean onKeyEvent(KeyEvent event) {
         int keyCode = event.getKeyCode();
         int action = event.getAction();
         if (action == KeyEvent.ACTION_DOWN) HealthReminder.onInteraction();
 
-        // 0. 吸收上一轮快捷键数字的 ACTION_UP，避免字符漏进目标输入框
-        if (action == KeyEvent.ACTION_UP && consumedDigitKeyCode != 0 && keyCode == consumedDigitKeyCode) {
-            consumedDigitKeyCode = 0;
-            return true;
-        }
-
-        // 长截图模式下的快捷键
+        // 长截图模式下的快捷键：与普通截图保持一致（Esc 取消、Enter 提取、R 处理、C/S 保存复制、Space 补截、Z/Ctrl+Z 撤回）
         if (LongScreenshotManager.isActive()) {
             if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
                 if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
@@ -298,46 +274,7 @@ public class ShortcutAccessibilityService extends AccessibilityService {
 
         SharedPreferences sp = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
 
-        // 1. 常用语面板已展开时：支持按数字键 1~9 直接插入光标，按 Esc 收起
-        if (PhraseDockManager.isPanelExpanded()) {
-            if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
-                if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-                    PhraseDockManager.closePanelFromKeyboard();
-                }
-                return true;
-            }
-            int digit = mapDigitKeyTo1To9(keyCode);
-            if (digit >= 1 && !event.isAltPressed() && !event.isCtrlPressed() && !event.isShiftPressed()) {
-                if (action == KeyEvent.ACTION_DOWN) {
-                    consumedDigitKeyCode = keyCode;
-                    if (event.getRepeatCount() == 0) {
-                        PhraseDockManager.selectPhraseByNumberFromKeyboard(this, digit);
-                    }
-                }
-                return true;
-            }
-        }
-
-        // 2. Alt + Q 全局唤出/收起常用语列表
-        boolean enableAltQ = sp.getBoolean(MainActivity.KEY_ENABLE_ALT_Q, true);
-        if (enableAltQ && keyCode == KeyEvent.KEYCODE_Q) {
-            if (action == KeyEvent.ACTION_DOWN
-                    && event.isAltPressed()
-                    && !event.isCtrlPressed()
-                    && !event.isShiftPressed()) {
-                consumedAltQ = true;
-                if (event.getRepeatCount() == 0) {
-                    PhraseDockManager.toggleFromKeyboard(this);
-                }
-                return true;
-            }
-            if (action == KeyEvent.ACTION_UP && consumedAltQ) {
-                consumedAltQ = false;
-                return true;
-            }
-        }
-
-        // 3. Alt + A 全局区域截屏
+        // 1. Alt + A 全局区域截屏
         boolean enableAltA = sp.getBoolean(MainActivity.KEY_ENABLE_ALT_A, true);
         if (enableAltA && keyCode == KeyEvent.KEYCODE_A) {
             if (action == KeyEvent.ACTION_DOWN
@@ -376,6 +313,7 @@ public class ShortcutAccessibilityService extends AccessibilityService {
             isCapturing = false;
             if (hidDock) PhraseDockManager.setTemporarilyHidden(false);
         };
+        // 兜底解锁，防止极端情况下回调未触发导致锁定
         mainHandler.postDelayed(fallbackUnlock, 3500);
 
         Runnable captureTask = () -> performTakeScreenshot(hidDock, fallbackUnlock);

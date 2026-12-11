@@ -13,7 +13,6 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -24,7 +23,6 @@ public class HomeActivity extends Activity {
     private LinearLayout permContainer;
     private SharedPreferences sp;
     private CheckBox cbAltA;
-    private CheckBox cbAltQ;
     private CheckBox cbPhraseDock;
     private boolean syncingUi = false;
     private boolean autoReboundTried = false;
@@ -59,12 +57,6 @@ public class HomeActivity extends Activity {
         btnQuickShot.setOnClickListener(v -> ShortcutAccessibilityService.triggerAreaScreenshotFromUi(this));
         titleRow.addView(btnQuickShot, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34)));
-        Button btnTile = UiKit.smallButton(this, "＋磁贴", "#F1F5F9", "#334155");
-        btnTile.setOnClickListener(v -> ScreenshotTileService.requestAddTile(this));
-        LinearLayout.LayoutParams tileLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34));
-        tileLp.leftMargin = UiKit.dp(this, 6);
-        titleRow.addView(btnTile, tileLp);
         body.addView(titleRow, UiKit.matchWrap(this, 0));
 
         // 备考仪表盘（主考试倒数日 + 今日专注概览）
@@ -81,10 +73,8 @@ public class HomeActivity extends Activity {
         LinearLayout toggles = UiKit.card(this);
         toggles.addView(UiKit.text(this, "快捷功能", 14.5f, UiKit.TEXT_MAIN, true));
         cbAltA = switchRow("键盘 Alt + A 全局区域截屏直达软件", MainActivity.KEY_ENABLE_ALT_A, false);
-        cbAltQ = switchRow("键盘 Alt + Q 唤出常用语 · 数字键 1–9 插入", MainActivity.KEY_ENABLE_ALT_Q, false);
         cbPhraseDock = switchRow("桌面悬浮常用语球（点击展开，直接插入光标）", MainActivity.KEY_ENABLE_PHRASE_DOCK, true);
         toggles.addView(cbAltA);
-        toggles.addView(cbAltQ);
         toggles.addView(cbPhraseDock);
         body.addView(toggles, UiKit.matchWrap(this, 12));
 
@@ -98,8 +88,6 @@ public class HomeActivity extends Activity {
         menu.addView(menuRow("🧘", "久坐提醒", "专注热力图 · 场景预设 · 护眼提醒", HealthSettingsActivity.class));
         menu.addView(divider());
         menu.addView(menuRow("⏳", "倒数日", "考试日期倒计时 · 桌面小部件", CountdownActivity.class));
-        menu.addView(divider());
-        menu.addView(menuRow("📖", "生词速记本", "遮挡自测 · 原生朗读 · 导出 CSV / TXT / Markdown", VocabActivity.class));
         menu.addView(divider());
         menu.addView(menuRow("ℹ️", "关于", "版本信息 · 功能简介 · 使用方法", AboutActivity.class));
         body.addView(menu, UiKit.matchWrap(this, 12));
@@ -142,7 +130,6 @@ public class HomeActivity extends Activity {
     private void refreshToggleStates() {
         syncingUi = true;
         if (cbAltA != null) cbAltA.setChecked(sp.getBoolean(MainActivity.KEY_ENABLE_ALT_A, true));
-        if (cbAltQ != null) cbAltQ.setChecked(sp.getBoolean(MainActivity.KEY_ENABLE_ALT_Q, true));
         if (cbPhraseDock != null) cbPhraseDock.setChecked(sp.getBoolean(MainActivity.KEY_ENABLE_PHRASE_DOCK, true));
         syncingUi = false;
     }
@@ -156,7 +143,7 @@ public class HomeActivity extends Activity {
         LinearLayout card = UiKit.card(this);
 
         // 1. 主考试倒数日区
-        CountdownStore.Event nextExam = CountdownStore.featured(this);
+        CountdownStore.Event nextExam = CountdownStore.nextUpcoming(this);
         LinearLayout examRow = new LinearLayout(this);
         examRow.setOrientation(LinearLayout.HORIZONTAL);
         examRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -168,28 +155,9 @@ public class HomeActivity extends Activity {
 
             LinearLayout left = new LinearLayout(this);
             left.setOrientation(LinearLayout.VERTICAL);
-            boolean starred = CountdownStore.isStarred(this, nextExam.id);
-            left.addView(UiKit.text(this, (starred ? "⭐ " : "🎯 ") + nextExam.name, 16, UiKit.TEXT_MAIN, true));
+            left.addView(UiKit.text(this, "🎯 " + nextExam.name, 16, UiKit.TEXT_MAIN, true));
             left.addView(UiKit.text(this, nextExam.dateWithWeekday() + " · 点击管理倒数日",
                     12, UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 2));
-            left.addView(UiKit.text(this, nextExam.preparationProgressLabel(),
-                    11.5f, UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 4));
-            ProgressBar prepProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-            prepProgress.setMax(100);
-            prepProgress.setProgress(nextExam.preparationProgressPercent());
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                prepProgress.setProgressTintList(android.content.res.ColorStateList.valueOf(Color.parseColor(UiKit.BLUE)));
-            }
-            LinearLayout.LayoutParams prepLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 4));
-            prepLp.topMargin = UiKit.dp(this, 4);
-            left.addView(prepProgress, prepLp);
-            CountdownStore.Event nearest = CountdownStore.nextUpcoming(this);
-            if (nearest != null && nearest.id != nextExam.id) {
-                left.addView(UiKit.text(this,
-                        "近期节点：" + nearest.name + " " + CountdownStore.daysLabel(nearest),
-                        11.5f, UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 3));
-            }
             examRow.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             LinearLayout right = new LinearLayout(this);
@@ -234,22 +202,6 @@ public class HomeActivity extends Activity {
         String focusTitle = "⏱ 今日专注 " + HealthReminder.formatDurationShort(todayMs);
         if (todayRounds > 0) focusTitle += " · " + todayRounds + " 轮";
         focusInfo.addView(UiKit.text(this, focusTitle, 13.5f, UiKit.TEXT_MAIN, true));
-        int goalMin = HealthReminder.getDailyGoalMinutes(this);
-        int goalPercent = goalMin > 0
-                ? (int) Math.min(100L, todayMs * 100L / (goalMin * 60000L)) : 0;
-        focusInfo.addView(UiKit.text(this,
-                "每日目标 " + goalPercent + "% · " + HealthReminder.formatDurationShort(goalMin * 60000L),
-                11f, UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 2));
-        ProgressBar goalProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        goalProgress.setMax(100);
-        goalProgress.setProgress(goalPercent);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            goalProgress.setProgressTintList(android.content.res.ColorStateList.valueOf(Color.parseColor(UiKit.GREEN)));
-        }
-        LinearLayout.LayoutParams goalLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 4));
-        goalLp.topMargin = UiKit.dp(this, 4);
-        focusInfo.addView(goalProgress, goalLp);
 
         String subText;
         if (!hrOn) {

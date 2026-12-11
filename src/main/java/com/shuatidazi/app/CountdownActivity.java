@@ -13,7 +13,6 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -125,34 +124,12 @@ public class CountdownActivity extends Activity {
             left.addView(UiKit.text(this, e.name, 16, past ? "#94A3B8" : UiKit.TEXT_MAIN, true));
             left.addView(UiKit.text(this, e.dateWithWeekday() + " · " + CountdownStore.daysLabel(e),
                     12.5f, past ? "#94A3B8" : UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 3));
-            left.addView(UiKit.text(this, e.preparationProgressLabel(),
-                    11.5f, past ? "#94A3B8" : UiKit.TEXT_SUB, false), UiKit.matchWrap(this, 4));
-            ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-            progress.setMax(100);
-            progress.setProgress(e.preparationProgressPercent());
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && !past) {
-                progress.setProgressTintList(android.content.res.ColorStateList.valueOf(Color.parseColor(UiKit.BLUE)));
-            }
-            LinearLayout.LayoutParams progressLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 4));
-            progressLp.topMargin = UiKit.dp(this, 3);
-            left.addView(progress, progressLp);
             top.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             TextView big = UiKit.text(this, d == 0 ? "今天" : String.valueOf(Math.abs(d)), 26,
                     past ? "#94A3B8" : UiKit.BLUE, true);
             big.setPadding(UiKit.dp(this, 8), 0, UiKit.dp(this, 10), 0);
             top.addView(big);
-
-            TextView star = UiKit.text(this, CountdownStore.isStarred(this, e.id) ? "⭐" : "☆",
-                    19, CountdownStore.isStarred(this, e.id) ? "#D97706" : UiKit.TEXT_SUB, true);
-            star.setPadding(UiKit.dp(this, 7), UiKit.dp(this, 6), UiKit.dp(this, 7), UiKit.dp(this, 6));
-            star.setContentDescription(CountdownStore.isStarred(this, e.id) ? "取消主目标" : "设为主目标");
-            star.setOnClickListener(v -> {
-                CountdownStore.toggleStar(this, e.id);
-                render();
-            });
-            top.addView(star);
 
             TextView del = UiKit.text(this, "🗑", 18, UiKit.TEXT_SUB, false);
             del.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 6), UiKit.dp(this, 4), UiKit.dp(this, 6));

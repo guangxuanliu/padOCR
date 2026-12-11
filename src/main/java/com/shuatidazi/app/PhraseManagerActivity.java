@@ -1,8 +1,9 @@
 package com.shuatidazi.app;
 
 import android.app.Activity;
-import android.app.Dialog;
+import android.app.AlertDialog;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.TextUtils;
@@ -10,7 +11,6 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -34,27 +34,58 @@ public class PhraseManagerActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor(UiKit.bgPage(this)));
+        root.setBackgroundColor(Color.parseColor("#F8FAFC"));
 
-        Button btnAdd = UiKit.pillButton(this, "+ 添加", UiKit.blue(this), "#FFFFFF", null);
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setBackgroundColor(Color.WHITE);
+        topBar.setElevation(dp(4));
+        topBar.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText("💬 常用语管理");
+        tvTitle.setTextColor(Color.parseColor("#0F172A"));
+        tvTitle.setTextSize(16.5f);
+        tvTitle.setTypeface(null, Typeface.BOLD);
+        topBar.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button btnAdd = MainActivity.createActionButton(this, "+ 添加", "#2563EB", "#FFFFFF");
+        btnAdd.setTextSize(12.5f);
+        btnAdd.setMinWidth(0);
+        btnAdd.setMinimumWidth(0);
+        btnAdd.setPadding(dp(10), 0, dp(10), 0);
         btnAdd.setOnClickListener(v -> showEditDialog(-1));
-        root.addView(UiKit.topBar(this, "💬 常用语管理", btnAdd));
+        LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+        addLp.rightMargin = dp(6);
+        topBar.addView(btnAdd, addLp);
 
-        LinearLayout contentCol = new LinearLayout(this);
-        contentCol.setOrientation(LinearLayout.VERTICAL);
-        contentCol.setPadding(dp(14), dp(10), dp(14), dp(22));
+        Button btnDone = MainActivity.createActionButton(this, "完成", "#E2E8F0", "#1E293B");
+        btnDone.setTextSize(12.5f);
+        btnDone.setMinWidth(0);
+        btnDone.setMinimumWidth(0);
+        btnDone.setPadding(dp(10), 0, dp(10), 0);
+        btnDone.setOnClickListener(v -> finish());
+        topBar.addView(btnDone, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
 
-        TextView tvTip = UiKit.text(this,
-                "按住左侧 ⠿ 拖动排序 · 悬浮球单击展开 / 外接键盘 Alt + Q 唤出后按数字键 1~9 直接上屏",
-                12f, UiKit.textSub(this), false);
-        tvTip.setPadding(dp(2), 0, dp(2), dp(8));
-        contentCol.addView(tvTip);
+        root.addView(topBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        TextView tvTip = new TextView(this);
+        tvTip.setText("按住左侧 ⠿ 可上下拖动排序 · 悬浮球移入或点击即可展开并插入光标");
+        tvTip.setTextColor(Color.parseColor("#64748B"));
+        tvTip.setTextSize(12);
+        tvTip.setPadding(dp(14), dp(8), dp(14), dp(4));
+        root.addView(tvTip);
+
+        scrollView = new ScrollView(this);
         listContainer = new LinearLayout(this);
         listContainer.setOrientation(LinearLayout.VERTICAL);
-        contentCol.addView(listContainer);
+        listContainer.setPadding(dp(14), dp(6), dp(14), dp(18));
+        scrollView.addView(listContainer);
 
-        scrollView = UiKit.wrapResponsiveScroll(this, contentCol, 680);
         root.addView(scrollView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -66,9 +97,12 @@ public class PhraseManagerActivity extends Activity {
     private void renderList() {
         listContainer.removeAllViews();
         if (phrases.isEmpty()) {
-            TextView empty = UiKit.text(this, "暂无常用语，点击右上角「+ 添加」创建", 14, UiKit.textSub(this), false);
+            TextView empty = new TextView(this);
+            empty.setText("暂无常用语，点击右上角「+ 添加」创建");
+            empty.setTextColor(Color.parseColor("#64748B"));
+            empty.setTextSize(14);
             empty.setGravity(Gravity.CENTER);
-            empty.setPadding(dp(16), dp(44), dp(16), dp(44));
+            empty.setPadding(dp(16), dp(40), dp(16), dp(40));
             listContainer.addView(empty);
             return;
         }
@@ -82,60 +116,60 @@ public class PhraseManagerActivity extends Activity {
             row.setPadding(dp(6), dp(10), dp(10), dp(10));
             applyRowStyle(row, false);
 
-            TextView dragHandle = UiKit.text(this, "⠿", 20, UiKit.textSub(this), false);
+            TextView dragHandle = new TextView(this);
+            dragHandle.setText("⠿");
+            dragHandle.setTextColor(Color.parseColor("#64748B"));
+            dragHandle.setTextSize(20);
             dragHandle.setGravity(Gravity.CENTER);
             dragHandle.setMinHeight(dp(44));
             dragHandle.setPadding(dp(8), dp(8), dp(8), dp(8));
             row.addView(dragHandle, new LinearLayout.LayoutParams(
-                    dp(40), ViewGroup.LayoutParams.WRAP_CONTENT));
-
-            if (i < 9) {
-                TextView numTag = UiKit.text(this, String.valueOf(i + 1), 11f, UiKit.blueText(this), true);
-                numTag.setGravity(Gravity.CENTER);
-                numTag.setBackground(UiKit.rounded(this, UiKit.blueBg(this), 6, UiKit.blueStroke(this)));
-                LinearLayout.LayoutParams nLp = new LinearLayout.LayoutParams(dp(20), dp(20));
-                nLp.rightMargin = dp(6);
-                row.addView(numTag, nLp);
-            }
+                    dp(44), ViewGroup.LayoutParams.WRAP_CONTENT));
 
             LinearLayout textCol = new LinearLayout(this);
             textCol.setOrientation(LinearLayout.VERTICAL);
-            textCol.setOnClickListener(v -> {
-                int idx = listContainer.indexOfChild(row);
-                if (idx >= 0) showEditDialog(idx);
-            });
             if (!item.title.trim().isEmpty()) {
-                TextView tvHead = UiKit.text(this, item.title.trim(), 14f, UiKit.textMain(this), true);
+                TextView tvHead = new TextView(this);
+                tvHead.setText(item.title.trim());
+                tvHead.setTextColor(Color.parseColor("#0F172A"));
+                tvHead.setTextSize(14);
+                tvHead.setTypeface(null, Typeface.BOLD);
                 tvHead.setSingleLine(true);
                 tvHead.setEllipsize(TextUtils.TruncateAt.END);
                 textCol.addView(tvHead);
             }
-            TextView tvBody = UiKit.text(this, item.content, 13f,
-                    item.title.trim().isEmpty() ? UiKit.textMain(this) : UiKit.textSub(this), false);
+            TextView tvBody = new TextView(this);
+            tvBody.setText(item.content);
+            tvBody.setTextColor(Color.parseColor(item.title.trim().isEmpty() ? "#0F172A" : "#475569"));
+            tvBody.setTextSize(13);
             tvBody.setMaxLines(2);
             tvBody.setEllipsize(TextUtils.TruncateAt.END);
-            textCol.addView(tvBody, UiKit.matchWrap(this, item.title.trim().isEmpty() ? 0 : 2));
+            textCol.addView(tvBody);
 
             LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            textLp.leftMargin = dp(2);
+            textLp.leftMargin = dp(4);
             textLp.rightMargin = dp(8);
             row.addView(textCol, textLp);
 
-            Button btnEdit = UiKit.pillButton(this, "编辑", UiKit.blueBg(this), UiKit.blueText(this), UiKit.blueStroke(this));
+            Button btnEdit = MainActivity.createActionButton(this, "编辑", "#DBEAFE", "#1D4ED8");
             btnEdit.setTextSize(12);
+            btnEdit.setMinWidth(0);
+            btnEdit.setMinimumWidth(0);
             btnEdit.setPadding(dp(10), 0, dp(10), 0);
             btnEdit.setOnClickListener(v -> {
                 int idx = listContainer.indexOfChild(row);
                 if (idx >= 0) showEditDialog(idx);
             });
             LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
             editLp.rightMargin = dp(6);
             row.addView(btnEdit, editLp);
 
-            Button btnDel = UiKit.pillButton(this, "删除", UiKit.redBg(this), UiKit.redText(this), UiKit.redStroke(this));
+            Button btnDel = MainActivity.createActionButton(this, "删", "#FEE2E2", "#B91C1C");
             btnDel.setTextSize(12);
+            btnDel.setMinWidth(0);
+            btnDel.setMinimumWidth(0);
             btnDel.setPadding(dp(10), 0, dp(10), 0);
             btnDel.setOnClickListener(v -> {
                 int idx = listContainer.indexOfChild(row);
@@ -146,7 +180,7 @@ public class PhraseManagerActivity extends Activity {
                 }
             });
             row.addView(btnDel, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)));
 
             dragHandle.setOnTouchListener(new View.OnTouchListener() {
                 private float startRawY;
@@ -253,6 +287,7 @@ public class PhraseManagerActivity extends Activity {
                         startIdx = -1;
                         targetIdx = -1;
                         centers = null;
+                        Toast.makeText(PhraseManagerActivity.this, "❌ 拖动异常: " + t.getMessage(), Toast.LENGTH_LONG).show();
                         return false;
                     }
                 }
@@ -267,9 +302,9 @@ public class PhraseManagerActivity extends Activity {
 
     private void applyRowStyle(View row, boolean active) {
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor(active ? UiKit.blueBg(this) : UiKit.bgCard(this)));
-        bg.setCornerRadius(dp(12));
-        bg.setStroke(dp(1), Color.parseColor(active ? UiKit.blue(this) : UiKit.border(this)));
+        bg.setColor(Color.parseColor(active ? "#EFF6FF" : "#FFFFFF"));
+        bg.setCornerRadius(dp(10));
+        bg.setStroke(dp(1), Color.parseColor(active ? "#3B82F6" : "#E2E8F0"));
         row.setBackground(bg);
     }
 
@@ -278,63 +313,53 @@ public class PhraseManagerActivity extends Activity {
                 ? phrases.get(editIdx)
                 : null;
 
-        LinearLayout card = UiKit.dialogCard(this, 320);
-        card.addView(UiKit.text(this, existing == null ? "添加常用语" : "编辑常用语", 15.5f, UiKit.textMain(this), true));
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(16);
+        box.setPadding(pad, pad, pad, pad);
 
-        card.addView(UiKit.text(this, "简短标题（可选，留空则直接显示正文）", 12.5f, UiKit.textSub(this), true),
-                UiKit.matchWrap(this, 12));
-        final EditText etTitle = UiKit.input(this, "例如：独立推理");
+        TextView tv1 = new TextView(this);
+        tv1.setText("简短标题（可选，留空则直接显示正文）:");
+        box.addView(tv1);
+
+        final EditText etTitle = new EditText(this);
+        etTitle.setSingleLine(true);
+        etTitle.setHint("例如：独立推理");
         if (existing != null) etTitle.setText(existing.title);
-        card.addView(etTitle, UiKit.matchWrap(this, 5));
+        box.addView(etTitle);
 
-        card.addView(UiKit.text(this, "常用语内容（点击悬浮项或按数字键直接插入光标处）", 12.5f, UiKit.textSub(this), true),
-                UiKit.matchWrap(this, 12));
-        final EditText etContent = UiKit.multilineInput(this, "输入需要快捷插入的文字...", 4);
+        TextView tv2 = new TextView(this);
+        tv2.setText("\n常用语内容（点击悬浮项时直接插入光标处）:");
+        box.addView(tv2);
+
+        final EditText etContent = new EditText(this);
+        etContent.setMinLines(4);
+        etContent.setGravity(Gravity.TOP | Gravity.START);
+        etContent.setHint("输入需要快捷插入的文字...");
         if (existing != null) etContent.setText(existing.content);
-        card.addView(etContent, UiKit.matchWrap(this, 5));
+        box.addView(etContent);
 
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setGravity(Gravity.END);
-
-        final Dialog[] dlgRef = new Dialog[1];
-
-        Button btnCancel = UiKit.secondaryPill(this, "取消");
-        btnCancel.setOnClickListener(v -> {
-            if (dlgRef[0] != null) dlgRef[0].dismiss();
-        });
-        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-        cLp.rightMargin = dp(8);
-        actions.addView(btnCancel, cLp);
-
-        Button btnSave = UiKit.pillButton(this, "保存", UiKit.blue(this), "#FFFFFF", null);
-        btnSave.setOnClickListener(v -> {
-            String t = etTitle.getText().toString().trim();
-            String c = etContent.getText().toString();
-            if (c.trim().isEmpty()) {
-                Toast.makeText(this, "常用语内容不能为空", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            if (existing == null) {
-                phrases.add(new PhraseStore.Phrase(t, c));
-            } else {
-                existing.title = t;
-                existing.content = c;
-            }
-            persistAndSync();
-            renderList();
-            if (dlgRef[0] != null) dlgRef[0].dismiss();
-        });
-        actions.addView(btnSave, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
-
-        card.addView(actions, UiKit.matchWrap(this, 16));
-
-        Dialog dlg = UiKit.createCleanDialog(this, card, true, 0.28f);
-        if (dlg.getWindow() != null) {
-            dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
-        }
-        dlgRef[0] = dlg;
-        dlg.show();
+        new AlertDialog.Builder(this)
+                .setTitle(existing == null ? "添加常用语" : "编辑常用语")
+                .setView(box)
+                .setPositiveButton("保存", (d, w) -> {
+                    String t = etTitle.getText().toString().trim();
+                    String c = etContent.getText().toString();
+                    if (c.trim().isEmpty()) {
+                        Toast.makeText(this, "常用语内容不能为空", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (existing == null) {
+                        phrases.add(new PhraseStore.Phrase(t, c));
+                    } else {
+                        existing.title = t;
+                        existing.content = c;
+                    }
+                    persistAndSync();
+                    renderList();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void persistAndSync() {
