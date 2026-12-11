@@ -151,12 +151,21 @@ public final class LocalDataStore {
         }
         root.put("phrases", phraseArr);
 
-        // 2. 文字识别：渠道、模型、路由与行为开关
+        // 2. 文字识别：渠道、模型、路由、AI 角色、快捷跳转 AI 与行为开关
         JSONObject ocr = new JSONObject();
         ocr.put("selectedRoute", sp.getString(OcrRouter.KEY_SELECTED_ROUTE, OcrRouter.ROUTE_AUTO));
         ocr.put("autoFallback", sp.getBoolean(MainActivity.KEY_AUTO_FALLBACK, true));
         ocr.put("showVerify", sp.getBoolean(MainActivity.KEY_SHOW_VERIFY, true));
         ocr.put("customModel", sp.getString(OcrRouter.KEY_CUSTOM_MODEL, ""));
+        ocr.put("explainRole", OcrRouter.loadExplainRole(ctx));
+
+        AiTargetStore.Target aiTarget = AiTargetStore.load(ctx);
+        JSONObject aiObj = new JSONObject();
+        aiObj.put("id", aiTarget.id);
+        aiObj.put("label", aiTarget.label);
+        aiObj.put("pkg", aiTarget.packageName);
+        aiObj.put("url", aiTarget.url);
+        ocr.put("aiTarget", aiObj);
 
         JSONArray pArr = new JSONArray();
         for (ModelStore.ProviderConfig p : ModelStore.loadProviders(ctx)) {
@@ -215,6 +224,16 @@ public final class LocalDataStore {
             histObj.put(entry.getKey(), dayObj);
         }
         root.put("focusHistory", histObj);
+
+        // 3.6 模块掐表器预设
+        JSONArray mtArr = new JSONArray();
+        for (ModuleTimerManager.ModulePreset mp : ModuleTimerManager.loadPresets(ctx)) {
+            JSONObject o = new JSONObject();
+            o.put("n", mp.name);
+            o.put("m", mp.minutes);
+            mtArr.put(o);
+        }
+        root.put("moduleTimers", mtArr);
 
         // 4. 倒数日
         JSONArray cdArr = new JSONArray();
@@ -347,7 +366,18 @@ public final class LocalDataStore {
                                 ocr.optBoolean("showVerify", true))
                         .putString(OcrRouter.KEY_CUSTOM_MODEL,
                                 ocr.optString("customModel", ""))
+                        .putInt(OcrRouter.KEY_EXPLAIN_ROLE,
+                                ocr.optInt("explainRole", OcrRouter.EXPLAIN_ROLE_LANGUAGE))
                         .apply();
+
+                JSONObject aiObj = ocr.optJSONObject("aiTarget");
+                if (aiObj != null) {
+                    AiTargetStore.save(ctx, new AiTargetStore.Target(
+                            aiObj.optString("id", AiTargetStore.ID_AI_STUDIO),
+                            aiObj.optString("label", "AI Studio"),
+                            aiObj.optString("pkg", ""),
+                            aiObj.optString("url", MainActivity.AI_STUDIO_URL)));
+                }
             }
 
             // 3. 久坐提醒
@@ -388,6 +418,24 @@ public final class LocalDataStore {
                     }
                 }
                 HealthReminder.mergeFocusHistory(ctx, incoming);
+            }
+
+            // 3.6 模块掐表器预设
+            JSONArray mtArr = root.optJSONArray("moduleTimers");
+            if (mtArr != null && mtArr.length() > 0) {
+                List<ModuleTimerManager.ModulePreset> presets = new ArrayList<>();
+                for (int i = 0; i < mtArr.length(); i++) {
+                    JSONObject o = mtArr.optJSONObject(i);
+                    if (o == null) continue;
+                    String n = o.optString("n", "").trim();
+                    int m = o.optInt("m", 0);
+                    if (!n.isEmpty()) {
+                        presets.add(new ModuleTimerManager.ModulePreset(n, m));
+                    }
+                }
+                if (!presets.isEmpty()) {
+                    ModuleTimerManager.savePresets(ctx, presets);
+                }
             }
 
             // 4. 倒数日

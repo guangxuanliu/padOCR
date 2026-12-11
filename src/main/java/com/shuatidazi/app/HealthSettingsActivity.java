@@ -47,6 +47,9 @@ public class HealthSettingsActivity extends Activity {
     private LinearLayout dndActiveBanner;
     private TextView tvDndActive;
 
+    // 模块掐表预设列表容器
+    private LinearLayout modulePresetListContainer;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -99,6 +102,9 @@ public class HealthSettingsActivity extends Activity {
         // 卡片 2：多场景专注预设（日常节奏 + 无感考场倒计时/自定义时长）
         body.addView(buildPresetsCard(), UiKit.matchWrap(this, 12));
 
+        // 卡片 2.5：行测 / 技能模块掐表预设管理（可自定义各模块时长）
+        body.addView(buildModuleTimerCard(), UiKit.matchWrap(this, 12));
+
         // 卡片 3：时间参数与每日专注目标
         LinearLayout c2 = UiKit.card(this);
         c2.addView(UiKit.text(this, "时间参数与每日目标", 14.5f, UiKit.textMain(this), true));
@@ -132,6 +138,7 @@ public class HealthSettingsActivity extends Activity {
         setContentView(root);
         refreshStatsCard();
         refreshDndBanner();
+        refreshModulePresetList();
     }
 
     @Override
@@ -139,6 +146,7 @@ public class HealthSettingsActivity extends Activity {
         super.onResume();
         refreshStatsCard();
         refreshDndBanner();
+        refreshModulePresetList();
     }
 
     // ---------------- 7/30 天专注统计卡片 ----------------
@@ -372,6 +380,166 @@ public class HealthSettingsActivity extends Activity {
         card.addView(dndActiveBanner, UiKit.matchWrap(this, 8));
 
         return card;
+    }
+
+    // ---------------- 模块掐表预设管理卡片 ----------------
+
+    private View buildModuleTimerCard() {
+        LinearLayout card = UiKit.card(this);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(UiKit.text(this, "⏱ 模块掐表器预设", 14.5f, UiKit.textMain(this), true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button btnResetMod = UiKit.pillButton(this, "默认", UiKit.bgSubtle(this), UiKit.textSub(this), UiKit.border(this));
+        btnResetMod.setTextSize(11.5f);
+        btnResetMod.setOnClickListener(v -> {
+            ModuleTimerManager.savePresets(this, ModuleTimerManager.getDefaultPresets());
+            refreshModulePresetList();
+            Toast.makeText(this, "已恢复默认模块掐表预设", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams rmLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 28));
+        rmLp.rightMargin = UiKit.dp(this, 6);
+        header.addView(btnResetMod, rmLp);
+
+        Button btnAddMod = UiKit.pillButton(this, "+ 添加模块", UiKit.BLUE, "#FFFFFF", null);
+        btnAddMod.setTextSize(11.5f);
+        btnAddMod.setOnClickListener(v -> showEditModulePresetDialog(-1));
+        header.addView(btnAddMod, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 28)));
+        card.addView(header);
+
+        card.addView(UiKit.text(this, "悬浮球展开点击「⏱ 掐表」即可启动，支持记录做题数与单题均时（时长填 0 表示正计时秒表）",
+                11.5f, UiKit.textSub(this), false), UiKit.matchWrap(this, 4));
+
+        modulePresetListContainer = new LinearLayout(this);
+        modulePresetListContainer.setOrientation(LinearLayout.VERTICAL);
+        card.addView(modulePresetListContainer, UiKit.matchWrap(this, 8));
+
+        return card;
+    }
+
+    private void refreshModulePresetList() {
+        if (modulePresetListContainer == null) return;
+        modulePresetListContainer.removeAllViews();
+        final List<ModuleTimerManager.ModulePreset> list = ModuleTimerManager.loadPresets(this);
+        for (int i = 0; i < list.size(); i++) {
+            final int idx = i;
+            final ModuleTimerManager.ModulePreset p = list.get(i);
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 7), UiKit.dp(this, 8), UiKit.dp(this, 7));
+            row.setBackground(UiKit.rounded(this, UiKit.bgSurface(this), 10, UiKit.border(this)));
+
+            LinearLayout info = new LinearLayout(this);
+            info.setOrientation(LinearLayout.VERTICAL);
+            info.addView(UiKit.text(this, p.name, 13.5f, UiKit.textMain(this), true));
+            info.addView(UiKit.text(this, p.minutes <= 0 ? "正向秒表计时" : ("倒计时 " + p.minutes + " 分钟"),
+                    11.5f, UiKit.textSub(this), false), UiKit.matchWrap(this, 1));
+            row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button btnStart = UiKit.pillButton(this, "▶ 启动", UiKit.blueSoftBg(this), UiKit.blueText(this), UiKit.blueSoftStroke(this));
+            btnStart.setTextSize(11.5f);
+            btnStart.setOnClickListener(v -> ModuleTimerManager.start(this, p.name, p.minutes));
+            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 28));
+            sLp.rightMargin = UiKit.dp(this, 6);
+            row.addView(btnStart, sLp);
+
+            Button btnEdit = UiKit.pillButton(this, "编辑", UiKit.bgCard(this), UiKit.textBody(this), UiKit.border(this));
+            btnEdit.setTextSize(11.5f);
+            btnEdit.setOnClickListener(v -> showEditModulePresetDialog(idx));
+            LinearLayout.LayoutParams eLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 28));
+            eLp.rightMargin = UiKit.dp(this, 6);
+            row.addView(btnEdit, eLp);
+
+            Button btnDel = UiKit.pillButton(this, "删", UiKit.redSoftBg(this), UiKit.redText(this), UiKit.redSoftStroke(this));
+            btnDel.setTextSize(11.5f);
+            btnDel.setOnClickListener(v -> {
+                if (list.size() <= 1) {
+                    Toast.makeText(this, "至少保留一个模块预设", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                list.remove(idx);
+                ModuleTimerManager.savePresets(this, list);
+                refreshModulePresetList();
+            });
+            row.addView(btnDel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 28)));
+
+            LinearLayout.LayoutParams rLp = UiKit.matchWrap(this, i == 0 ? 0 : 6);
+            modulePresetListContainer.addView(row, rLp);
+        }
+    }
+
+    private void showEditModulePresetDialog(final int editIdx) {
+        final List<ModuleTimerManager.ModulePreset> list = ModuleTimerManager.loadPresets(this);
+        final ModuleTimerManager.ModulePreset existing = (editIdx >= 0 && editIdx < list.size()) ? list.get(editIdx) : null;
+
+        LinearLayout card = UiKit.createDialogCard(this, 300);
+        card.addView(UiKit.text(this, existing == null ? "添加模块掐表预设" : "编辑模块掐表预设", 15.5f, UiKit.textMain(this), true));
+
+        card.addView(UiKit.text(this, "模块名称", 12.5f, UiKit.textBody(this), true), UiKit.matchWrap(this, 10));
+        final EditText etName = UiKit.input(this, "如：资料分析 / 言语理解 / 医师技能");
+        if (existing != null) etName.setText(existing.name);
+        card.addView(etName, UiKit.matchWrap(this, 4));
+
+        card.addView(UiKit.text(this, "时长（分钟，填 0 表示正计时秒表）", 12.5f, UiKit.textBody(this), true), UiKit.matchWrap(this, 10));
+        final EditText etMin = UiKit.input(this, "例如 25");
+        etMin.setInputType(InputType.TYPE_CLASS_NUMBER);
+        etMin.setText(existing != null ? String.valueOf(existing.minutes) : "25");
+        card.addView(etMin, UiKit.matchWrap(this, 4));
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.END);
+        final Dialog[] dlgRef = new Dialog[1];
+
+        Button btnCancel = UiKit.pillButton(this, "取消", UiKit.bgSubtle(this), UiKit.textBody(this), UiKit.border(this));
+        btnCancel.setOnClickListener(v -> {
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+        });
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34));
+        cLp.rightMargin = UiKit.dp(this, 8);
+        actions.addView(btnCancel, cLp);
+
+        Button btnSave = UiKit.pillButton(this, "保存", UiKit.BLUE, "#FFFFFF", null);
+        btnSave.setOnClickListener(v -> {
+            String name = etName.getText().toString().trim();
+            if (name.isEmpty()) {
+                Toast.makeText(this, "请输入模块名称", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            int mins;
+            try {
+                mins = Integer.parseInt(etMin.getText().toString().trim());
+            } catch (Exception e) {
+                mins = -1;
+            }
+            if (mins < 0 || mins > 600) {
+                Toast.makeText(this, "时长请输入 0 ~ 600 之间的数字", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (existing == null) {
+                list.add(new ModuleTimerManager.ModulePreset(name, mins));
+            } else {
+                existing.name = name;
+                existing.minutes = mins;
+            }
+            ModuleTimerManager.savePresets(this, list);
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+            refreshModulePresetList();
+        });
+        actions.addView(btnSave, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34)));
+        card.addView(actions, UiKit.matchWrap(this, 14));
+
+        Dialog dlg = UiKit.createCleanDialog(this, card, true, 0.30f);
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        }
+        dlgRef[0] = dlg;
+        dlg.show();
     }
 
     public interface CustomExamCallback {

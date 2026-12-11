@@ -247,6 +247,39 @@ public class OcrRouter {
     public static final int EXPLAIN_MODE_VOCAB = 1;
     public static final int EXPLAIN_MODE_SENTENCE = 2;
 
+    public static final String KEY_EXPLAIN_ROLE = "ocr_explain_role_v1";
+    public static final int EXPLAIN_ROLE_LANGUAGE = 0;
+    public static final int EXPLAIN_ROLE_MEDICAL = 1;
+    public static final int EXPLAIN_ROLE_CIVIL = 2;
+
+    public static final String[] EXPLAIN_ROLE_NAMES = {"语言老师", "医考辅学", "考公行测"};
+    public static final String[] EXPLAIN_ROLE_SHORTS = {"语言", "医考", "考公"};
+
+    public static int loadExplainRole(Context ctx) {
+        if (ctx == null) return EXPLAIN_ROLE_LANGUAGE;
+        int r = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+                .getInt(KEY_EXPLAIN_ROLE, EXPLAIN_ROLE_LANGUAGE);
+        return (r >= 0 && r < EXPLAIN_ROLE_NAMES.length) ? r : EXPLAIN_ROLE_LANGUAGE;
+    }
+
+    public static void saveExplainRole(Context ctx, int role) {
+        if (ctx == null) return;
+        int clamped = (role >= 0 && role < EXPLAIN_ROLE_NAMES.length) ? role : EXPLAIN_ROLE_LANGUAGE;
+        ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putInt(KEY_EXPLAIN_ROLE, clamped)
+                .apply();
+        LocalDataStore.saveAsync(ctx);
+    }
+
+    public static String getExplainRoleName(int role) {
+        return (role >= 0 && role < EXPLAIN_ROLE_NAMES.length) ? EXPLAIN_ROLE_NAMES[role] : EXPLAIN_ROLE_NAMES[0];
+    }
+
+    public static String getExplainRoleShort(int role) {
+        return (role >= 0 && role < EXPLAIN_ROLE_SHORTS.length) ? EXPLAIN_ROLE_SHORTS[role] : EXPLAIN_ROLE_SHORTS[0];
+    }
+
     public interface StreamCallback {
         void onUpdate(String accumulatedText);
     }
@@ -257,6 +290,24 @@ public class OcrRouter {
                     + "- 若是外语（如英文）：给出完整中文翻译；若含生词或短语，逐个列出：音标/发音提示、常用释义（含词性）、典型使用场景与例句（附中文）、形近词与易混词（简要区分）。\n"
                     + "- 若是中文：给出重点字词的含义、近义词、易混淆词和适用语境；若是成语/熟语，说明出处、释义、用法与常见误用。\n"
                     + "- 条目简洁，不要开场白和结尾客套。\n\n【文本】\n";
+
+    private static final String PROMPT_EXPLAIN_MEDICAL =
+            "你是一位精通国家临床执业/助理医师资格考试的辅学名师。请针对下面【医考题干或知识点】进行精准提炼，使用简体中文，纯文本输出，不要使用 Markdown 符号（如 ** # `）：\n"
+                    + "1. 【核心题眼】：提取关键症状、体征、辅助检查或题干限定词（若为概念/药理/解剖，则提炼核心定义与靶点）。\n"
+                    + "2. 【首选诊断 / 核心机制】：给出最可能的诊断、首选检查/用药或核心病理生理机制。\n"
+                    + "3. 【易混鉴别要点】：对比 2~3 个最常一起出题混淆的疾病/药物，指出一招区分点。\n"
+                    + "4. 【记忆口诀 / 采分点】：附一句简短好记的顺口溜或实践技能必背采分关键词。\n"
+                    + "条理清晰、直击考点，不要开场白和结尾客套；若信息不足请明确提示，切勿编造临床结论。\n\n【文本】\n";
+
+    private static final String PROMPT_EXPLAIN_CIVIL =
+            "你是一位精通国考/省考/事业单位/军队文职的行测与言语名师。请针对下面【题目、成语或知识点】进行高分点拨，使用简体中文，纯文本输出，不要使用 Markdown 符号（如 ** # `）：\n"
+                    + "- 若包含成语/实词/言语填空：\n"
+                    + "  1. 【语境切入】：点出文段对应提示词、转折/因果/并列关系或感情色彩。\n"
+                    + "  2. 【逐词精准辨析】：说明各成语/词语的核心侧重点、适用对象、固定搭配与常见望文生义误用。\n"
+                    + "- 若是判断推理/公基常识/申论片段：\n"
+                    + "  1. 【核心考点与逻辑链】：直接提炼论证主线、考点法条或核心结论。\n"
+                    + "  2. 【常见设错陷阱】：点出高频干扰项特征（如偷换概念、绝对化、强加因果、时间/主体错配等）与排除思路。\n"
+                    + "言简意赅、直指本质，不要开场白和结尾客套。\n\n【文本】\n";
 
     private static final String PROMPT_EXPLAIN_VOCAB =
             "你是一位精通四六级、学位英语与医学英语的词汇记忆教练。请对下面【英文词汇/短语】进行精讲，使用简体中文，纯文本输出，不要使用 Markdown 符号（如 ** # `）：\n"
@@ -274,9 +325,11 @@ public class OcrRouter {
                     + "4. 【核心语法与考点词】：提炼 1~3 个句型亮点或重点生词。\n"
                     + "条目清晰简洁，不要开场白和结尾客套。\n\n【英文长难句】\n";
 
-    private static String promptForMode(int mode) {
+    private static String promptForMode(int mode, int role) {
         if (mode == EXPLAIN_MODE_VOCAB) return PROMPT_EXPLAIN_VOCAB;
         if (mode == EXPLAIN_MODE_SENTENCE) return PROMPT_EXPLAIN_SENTENCE;
+        if (role == EXPLAIN_ROLE_MEDICAL) return PROMPT_EXPLAIN_MEDICAL;
+        if (role == EXPLAIN_ROLE_CIVIL) return PROMPT_EXPLAIN_CIVIL;
         return PROMPT_EXPLAIN;
     }
 
@@ -287,13 +340,25 @@ public class OcrRouter {
             Config cfg,
             AtomicReference<HttpURLConnection> activeConnRef,
             CancelCheck cancelCheck) throws Exception {
-        return explainTextStream(text, EXPLAIN_MODE_GENERAL, route, cfg, activeConnRef, cancelCheck, null);
+        return explainTextStream(text, EXPLAIN_MODE_GENERAL, EXPLAIN_ROLE_LANGUAGE, route, cfg, activeConnRef, cancelCheck, null);
     }
 
-    /** SSE 流式解释/翻译/词根/长难句拆解（纯原生 HttpURLConnection，首字 <1s，兼容非流式回退）。 */
     public static String explainTextStream(
             String text,
             int mode,
+            Route route,
+            Config cfg,
+            AtomicReference<HttpURLConnection> activeConnRef,
+            CancelCheck cancelCheck,
+            StreamCallback callback) throws Exception {
+        return explainTextStream(text, mode, EXPLAIN_ROLE_LANGUAGE, route, cfg, activeConnRef, cancelCheck, callback);
+    }
+
+    /** SSE 流式解释/翻译/医考/考公/词根/长难句拆解（纯原生 HttpURLConnection，首字 <1s，兼容非流式回退）。 */
+    public static String explainTextStream(
+            String text,
+            int mode,
+            int role,
             Route route,
             Config cfg,
             AtomicReference<HttpURLConnection> activeConnRef,
@@ -323,7 +388,7 @@ public class OcrRouter {
         JSONArray messages = new JSONArray();
         JSONObject userMsg = new JSONObject();
         userMsg.put("role", "user");
-        userMsg.put("content", promptForMode(mode) + text);
+        userMsg.put("content", promptForMode(mode, role) + text);
         messages.put(userMsg);
         payload.put("messages", messages);
         String endpoint = normalizeChatCompletionsUrl(route.baseUrl);

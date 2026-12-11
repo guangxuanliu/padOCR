@@ -92,13 +92,13 @@ public class HomeActivity extends Activity {
         // 功能入口卡片
         LinearLayout menu = UiKit.card(this);
         menu.setPadding(UiKit.dp(this, 4), UiKit.dp(this, 4), UiKit.dp(this, 4), UiKit.dp(this, 4));
-        menu.addView(menuRow("🔍", "文字识别设置", "API Key 测速 · 拉取模型 · 识别行为", OcrSettingsActivity.class));
+        menu.addView(menuRow("🔍", "文字识别设置", "API Key 测速 · 快捷 AI 目标 · 译/释角色", OcrSettingsActivity.class));
         menu.addView(divider());
         menu.addView(menuRow("💬", "常用语管理", "编辑 · 排序 · Alt+Q 键盘快捷唤出", PhraseManagerActivity.class));
         menu.addView(divider());
         menu.addView(menuRow("📖", "生词速记本", "英语发音 · 遮挡自测 · 导出 CSV/Markdown", VocabActivity.class));
         menu.addView(divider());
-        menu.addView(menuRow("🧘", "久坐提醒", "专注热力图 · 每日目标 · 考场涂卡倒计时", HealthSettingsActivity.class));
+        menu.addView(menuRow("🧘", "久坐提醒与掐表", "专注热力图 · 模块掐表预设 · 考场倒计时", HealthSettingsActivity.class));
         menu.addView(divider());
         menu.addView(menuRow("⏳", "倒数日", "星标主目标 · 备考进度 · 桌面小部件", CountdownActivity.class));
         menu.addView(divider());

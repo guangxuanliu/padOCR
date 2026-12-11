@@ -1627,9 +1627,9 @@ public class RedactActivity extends Activity {
                 } else {
                     copyImageUriToClipboard(RedactActivity.this, resultUri);
                     if (openAiStudio) {
-                        Toast.makeText(RedactActivity.this, "✅ 图片已复制，去 AI Studio 粘贴即可！", Toast.LENGTH_LONG).show();
-                        Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(MainActivity.AI_STUDIO_URL));
-                        startActivity(webIntent);
+                        AiTargetStore.Target aiTarget = AiTargetStore.load(RedactActivity.this);
+                        AiTargetStore.launch(RedactActivity.this, aiTarget,
+                                "✅ 图片已复制，去 " + aiTarget.label + " 粘贴即可！");
                     } else {
                         Toast.makeText(RedactActivity.this, "✅ 已保存到相册并复制图片到剪贴板", Toast.LENGTH_LONG).show();
                     }

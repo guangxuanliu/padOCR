@@ -61,6 +61,7 @@ public class MainActivity extends Activity {
     public static final String EXTRA_LOCAL_IMAGE_PATH = "local_image_path";
     public static final String EXTRA_DIRECT_OCR = "direct_ocr";
     public static final String EXTRA_TRIGGER_AREA_SCREENSHOT = "trigger_area_screenshot";
+    public static final String EXTRA_REOPEN_HISTORY = "reopen_ocr_history";
     public static final String AI_STUDIO_URL = "https://aistudio.google.com/prompts/new_chat";
 
     public static final String KEY_SHOW_VERIFY = "show_verify_dialog";
@@ -115,6 +116,28 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != REQ_CONFIGURE) return;
+        // 0.5 来自悬浮球「🕘 上次识别」的快捷回看
+        if (intent != null && intent.getBooleanExtra(EXTRA_REOPEN_HISTORY, false)) {
+            OcrHistoryStore.Entry latest = OcrHistoryStore.getLatest();
+            if (latest == null) {
+                Toast.makeText(this, "暂无最近识别历史", Toast.LENGTH_SHORT).show();
+                finish();
+                return;
+            }
+            OcrRouter.Config cfg0 = OcrRouter.loadConfig(this);
+            OcrRouter.Route route = OcrRouter.findRouteByKey(latest.routeKey, cfg0);
+            if (route == null) {
+                List<OcrRouter.Route> cands = OcrRouter.buildCandidateRoutes(cfg0, true);
+                if (!cands.isEmpty()) route = cands.get(0);
+            }
+            if (route == null) {
+                List<OcrRouter.Route> all = OcrRouter.getAllConfiguredRoutes(cfg0);
+                if (!all.isEmpty()) route = all.get(0);
+            }
+            showFloatingVerifyWindow(latest.text, route, null, cfg0);
+            return;
+        }
+
         OcrRouter.Config cfg = OcrRouter.loadConfig(this);
         if ((pendingImageUri != null || pendingLocalPath != null) && cfg.hasAnyConfiguredProvider()) {
             startOcr(pendingImageUri, pendingLocalPath, cfg);
@@ -194,6 +217,28 @@ public class MainActivity extends Activity {
             overridePendingTransition(0, 0);
             new Handler(Looper.getMainLooper()).postDelayed(
                     () -> ShortcutAccessibilityService.triggerAreaScreenshotFromUi(app), 360L);
+            return;
+        }
+
+        // 0.5 来自悬浮球「🕘 上次识别」的快捷回看
+        if (intent != null && intent.getBooleanExtra(EXTRA_REOPEN_HISTORY, false)) {
+            OcrHistoryStore.Entry latest = OcrHistoryStore.getLatest();
+            if (latest == null) {
+                Toast.makeText(this, "暂无最近识别历史", Toast.LENGTH_SHORT).show();
+                finish();
+                return;
+            }
+            OcrRouter.Config cfg0 = OcrRouter.loadConfig(this);
+            OcrRouter.Route route = OcrRouter.findRouteByKey(latest.routeKey, cfg0);
+            if (route == null) {
+                List<OcrRouter.Route> cands = OcrRouter.buildCandidateRoutes(cfg0, true);
+                if (!cands.isEmpty()) route = cands.get(0);
+            }
+            if (route == null) {
+                List<OcrRouter.Route> all = OcrRouter.getAllConfiguredRoutes(cfg0);
+                if (!all.isEmpty()) route = all.get(0);
+            }
+            showFloatingVerifyWindow(latest.text, route, null, cfg0);
             return;
         }
 
@@ -482,6 +527,9 @@ public class MainActivity extends Activity {
                 final String finalResult = recognizedText;
                 final OcrRouter.Route finalRoute = usedRoute;
 
+                OcrHistoryStore.record(finalResult, finalRoute.shortLabel, finalRoute.routeKey);
+                PhraseDockManager.refreshHistoryShortcut();
+
                 runOnUiThread(() -> {
                     loadingHud.dismiss();
                     if (showVerify) {
@@ -727,8 +775,10 @@ public class MainActivity extends Activity {
             final FloatingController controller) {
 
         final Handler mainHandler = new Handler(Looper.getMainLooper());
-        final String[] currentShortRef = {usedRoute.shortLabel};
-        final String[] currentRouteKeyRef = {usedRoute.routeKey};
+        final String[] currentShortRef = {usedRoute != null ? usedRoute.shortLabel : "选模型"};
+        final String[] currentRouteKeyRef = {usedRoute != null ? usedRoute.routeKey : ""};
+        final int[] currentRoleRef = {OcrRouter.loadExplainRole(ctx)};
+        final AiTargetStore.Target[] currentAiTargetRef = {AiTargetStore.load(ctx)};
         final String[] lastStatusCopyRef = {""};
         final boolean[] isRetrying = {false};
         final boolean[] dismissed = {false};
@@ -817,7 +867,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(UiKit.hairline(ctx, 0));
 
-        // 1.5 横滑快捷辅助条（常驻：原图对照 / 合并换行 / 朗读；含英文时自动附带点词 / 词汇词根 / 长难句 / +生词本）
+        // 1.5 横滑快捷辅助条（常驻：原图对照 / 合并换行 / 朗读 / 历史 / AI角色；含英文时自动附带英语精学按钮）
         final HorizontalScrollView subToolbarScroll = new HorizontalScrollView(ctx);
         subToolbarScroll.setHorizontalScrollBarEnabled(false);
         subToolbarScroll.setBackgroundColor(Color.parseColor(UiKit.bgSurface(ctx)));
@@ -843,6 +893,20 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams spkLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 26));
         spkLp.rightMargin = dp(ctx, 6);
         subToolbar.addView(btnSpeak, spkLp);
+
+        final Button btnHistory = UiKit.pillButton(ctx, "🕘 历史(" + OcrHistoryStore.count() + ")",
+                UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+        btnHistory.setTextSize(11.5f);
+        LinearLayout.LayoutParams hiLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 26));
+        hiLp.rightMargin = dp(ctx, 6);
+        subToolbar.addView(btnHistory, hiLp);
+
+        final Button btnRoleChip = UiKit.pillButton(ctx, "🎭 " + OcrRouter.getExplainRoleShort(currentRoleRef[0]) + " ▾",
+                UiKit.greenSoftBg(ctx), UiKit.greenText(ctx), UiKit.greenSoftStroke(ctx));
+        btnRoleChip.setTextSize(11.5f);
+        LinearLayout.LayoutParams rcLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 26));
+        rcLp.rightMargin = dp(ctx, 6);
+        subToolbar.addView(btnRoleChip, rcLp);
 
         final LinearLayout englishGroup = new LinearLayout(ctx);
         englishGroup.setOrientation(LinearLayout.HORIZONTAL);
@@ -1010,6 +1074,13 @@ public class MainActivity extends Activity {
         final TextView tvExplainMode = UiKit.text(ctx, "AI 讲解", 12f, UiKit.greenText(ctx), true);
         explainTopBar.addView(tvExplainMode, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        final Button btnExplainRoleSwitch = UiKit.pillButton(ctx, "🎭 " + OcrRouter.getExplainRoleShort(currentRoleRef[0]) + " ▾",
+                UiKit.greenSoftBg(ctx), UiKit.greenText(ctx), UiKit.greenSoftStroke(ctx));
+        btnExplainRoleSwitch.setTextSize(11f);
+        LinearLayout.LayoutParams erLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 25));
+        erLp.rightMargin = dp(ctx, 6);
+        explainTopBar.addView(btnExplainRoleSwitch, erLp);
+
         Button btnSaveExplainVocab = UiKit.pillButton(ctx, "+ 生词本", UiKit.amberSoftBg(ctx), UiKit.amberText(ctx), UiKit.amberSoftStroke(ctx));
         btnSaveExplainVocab.setTextSize(11f);
         LinearLayout.LayoutParams sevLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 25));
@@ -1079,6 +1150,41 @@ public class MainActivity extends Activity {
         modelMenuOverlay.addView(menuCard, menuLp);
 
         bodyFrame.addView(modelMenuOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // 2.4 通用弹出浮层容器（承载：最近识别历史 / AI 角色选择 / 快捷 AI 目标切换）
+        final FrameLayout popupOverlay = new FrameLayout(ctx);
+        popupOverlay.setBackgroundColor(Color.parseColor(dark ? "#66000000" : "#1C0F172A"));
+        popupOverlay.setVisibility(View.GONE);
+        popupOverlay.setClickable(true);
+        popupOverlay.setOnClickListener(v -> popupOverlay.setVisibility(View.GONE));
+        popupOverlay.setOnGenericMotionListener((v, ev) -> true);
+
+        final LinearLayout popupCard = new LinearLayout(ctx);
+        popupCard.setOrientation(LinearLayout.VERTICAL);
+        popupCard.setBackground(UiKit.rounded(ctx, UiKit.bgCard(ctx), 12, UiKit.border(ctx)));
+        popupCard.setElevation(dp(ctx, 12));
+        popupCard.setClickable(true);
+        popupCard.setPadding(dp(ctx, 10), dp(ctx, 10), dp(ctx, 10), dp(ctx, 10));
+
+        final ScrollView popupScroll = new ScrollView(ctx);
+        popupScroll.setVerticalScrollBarEnabled(true);
+        final LinearLayout popupList = new LinearLayout(ctx);
+        popupList.setOrientation(LinearLayout.VERTICAL);
+        popupScroll.addView(popupList);
+        popupCard.addView(popupScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        FrameLayout.LayoutParams popLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        popLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        popLp.leftMargin = dp(ctx, 10);
+        popLp.rightMargin = dp(ctx, 10);
+        popLp.topMargin = dp(ctx, 8);
+        popLp.bottomMargin = dp(ctx, 10);
+        popupOverlay.addView(popupCard, popLp);
+
+        bodyFrame.addView(popupOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         card.addView(bodyFrame, new LinearLayout.LayoutParams(
@@ -1192,6 +1298,7 @@ public class MainActivity extends Activity {
             etResult.setText(merged);
             etResult.setSelection(merged.length());
             if (tapWordMode[0]) rebuildTapWordChips.run();
+            OcrHistoryStore.updateLatest(merged, currentShortRef[0], currentRouteKeyRef[0]);
             copyText(ctx, merged, "已合并多余换行并复制");
         });
 
@@ -1361,6 +1468,15 @@ public class MainActivity extends Activity {
                                     + (ModelStore.PROVIDER_CUSTOM.equals(prov.id) ? " 与接口地址" : ""), Toast.LENGTH_SHORT).show();
                             return;
                         }
+                        if (cachedImage == null) {
+                            currentShortRef[0] = targetRoute.shortLabel;
+                            currentRouteKeyRef[0] = targetRoute.routeKey;
+                            refreshRowHighlights.run();
+                            tvModelChip.setText(currentShortRef[0] + " ▾");
+                            modelMenuOverlay.setVisibility(View.GONE);
+                            Toast.makeText(ctx, "已切换讲解模型为 " + targetRoute.shortLabel + "（历史记录不含原图）", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
                         if (isRetrying[0]) return;
                         isRetrying[0] = true;
                         modelMenuOverlay.setVisibility(View.GONE);
@@ -1382,6 +1498,7 @@ public class MainActivity extends Activity {
                                     currentRouteKeyRef[0] = targetRoute.routeKey;
                                     refreshRowHighlights.run();
                                     etResult.setText(cleaned);
+                                    OcrHistoryStore.updateLatest(cleaned, targetRoute.shortLabel, targetRoute.routeKey);
                                     if (tapWordMode[0]) rebuildTapWordChips.run();
                                     tvModelChip.setText(currentShortRef[0] + " ▾");
                                     lastStatusCopyRef[0] = cleaned;
@@ -1428,6 +1545,7 @@ public class MainActivity extends Activity {
 
         tvModelChip.setOnClickListener(v -> {
             if (isRetrying[0]) return;
+            popupOverlay.setVisibility(View.GONE);
             boolean show = modelMenuOverlay.getVisibility() != View.VISIBLE;
             modelMenuOverlay.setVisibility(show ? View.VISIBLE : View.GONE);
             tvModelChip.setText(currentShortRef[0] + (show ? " ▴" : " ▾"));
@@ -1501,7 +1619,7 @@ public class MainActivity extends Activity {
             btnExplain.setText("译/释");
         };
 
-        // 统一起动 SSE 流式解析（支持普通译/释、英语词汇/词根、英语长难句拆解）
+        // 统一起动 SSE 流式解析（支持三角色译/释、英语词汇/词根、英语长难句拆解）
         final java.util.function.IntConsumer startStreamingExplain = mode -> {
             final int mySeq = ++explainSeq[0];
             if (explaining[0]) {
@@ -1509,14 +1627,23 @@ public class MainActivity extends Activity {
             }
             final String src = getSelectedOrAll.get();
             if (src.isEmpty()) return;
-            final OcrRouter.Route route = OcrRouter.findRouteByKey(currentRouteKeyRef[0], cfg);
+            OcrRouter.Route route = OcrRouter.findRouteByKey(currentRouteKeyRef[0], cfg);
             if (route == null) {
-                Toast.makeText(ctx, "未找到当前模型", Toast.LENGTH_SHORT).show();
+                List<OcrRouter.Route> cands = OcrRouter.buildCandidateRoutes(cfg, true);
+                for (OcrRouter.Route c : cands) {
+                    if (!c.dedicatedOcr) { route = c; break; }
+                }
+            }
+            if (route == null) {
+                Toast.makeText(ctx, "请先配置至少一个通用模型", Toast.LENGTH_SHORT).show();
                 return;
             }
+            final OcrRouter.Route chosenRoute = route;
+            final int role = currentRoleRef[0];
             String modeTitle = mode == OcrRouter.EXPLAIN_MODE_VOCAB ? "📖 词汇与词根精讲"
-                    : (mode == OcrRouter.EXPLAIN_MODE_SENTENCE ? "🧩 长难句结构拆解" : "✨ AI 翻译与讲解");
-            tvExplainMode.setText(modeTitle + " · " + route.shortLabel);
+                    : (mode == OcrRouter.EXPLAIN_MODE_SENTENCE ? "🧩 长难句结构拆解"
+                    : ("✨ " + OcrRouter.getExplainRoleName(role)));
+            tvExplainMode.setText(modeTitle + " · " + chosenRoute.shortLabel);
             lastExplainSourceRef[0] = src;
             lastExplainResultRef[0] = "";
 
@@ -1535,7 +1662,8 @@ public class MainActivity extends Activity {
                     finalOut = OcrRouter.explainTextStream(
                             src,
                             mode,
-                            route,
+                            role,
+                            chosenRoute,
                             cfg,
                             retryConnRef,
                             () -> dismissed[0] || mySeq != explainSeq[0],
@@ -1568,6 +1696,120 @@ public class MainActivity extends Activity {
                 });
             }).start();
         };
+
+        // 🕘 最近识别历史浮层面板
+        btnHistory.setOnClickListener(v -> {
+            hideModelMenu.run();
+            popupList.removeAllViews();
+            List<OcrHistoryStore.Entry> list = OcrHistoryStore.getAll();
+
+            LinearLayout head = new LinearLayout(ctx);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.addView(UiKit.text(ctx, "🕘 最近识别历史（最多保留 10 条）", 13f, UiKit.textMain(ctx), true),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            if (!list.isEmpty()) {
+                TextView btnClr = UiKit.text(ctx, "清空", 12f, UiKit.redText(ctx), true);
+                btnClr.setPadding(dp(ctx, 8), dp(ctx, 2), dp(ctx, 4), dp(ctx, 2));
+                btnClr.setOnClickListener(cv -> {
+                    OcrHistoryStore.clear();
+                    btnHistory.setText("🕘 历史(0)");
+                    PhraseDockManager.refreshHistoryShortcut();
+                    popupOverlay.setVisibility(View.GONE);
+                });
+                head.addView(btnClr);
+            }
+            popupList.addView(head, UiKit.matchWrap(ctx, 0));
+
+            if (list.isEmpty()) {
+                TextView empty = UiKit.text(ctx, "暂无识别历史", 12.5f, UiKit.textSub(ctx), false);
+                empty.setGravity(Gravity.CENTER);
+                empty.setPadding(0, dp(ctx, 18), 0, dp(ctx, 14));
+                popupList.addView(empty);
+            } else {
+                for (int i = 0; i < list.size(); i++) {
+                    final OcrHistoryStore.Entry item = list.get(i);
+                    LinearLayout row = new LinearLayout(ctx);
+                    row.setOrientation(LinearLayout.VERTICAL);
+                    row.setPadding(dp(ctx, 10), dp(ctx, 7), dp(ctx, 10), dp(ctx, 7));
+                    row.setBackground(UiKit.rounded(ctx, UiKit.bgSurface(ctx), 9, UiKit.border(ctx)));
+
+                    LinearLayout meta = new LinearLayout(ctx);
+                    meta.setOrientation(LinearLayout.HORIZONTAL);
+                    meta.addView(UiKit.text(ctx, item.modelShortLabel, 11f, UiKit.blueText(ctx), true),
+                            new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    meta.addView(UiKit.text(ctx, OcrHistoryStore.formatTimeAgo(item.timestampMs) + " · " + item.text.length() + "字",
+                            10.5f, UiKit.textMuted(ctx), false));
+                    row.addView(meta);
+
+                    TextView preview = UiKit.text(ctx, item.text.replace("\n", " "), 12.5f, UiKit.textMain(ctx), false);
+                    preview.setMaxLines(2);
+                    preview.setEllipsize(TextUtils.TruncateAt.END);
+                    row.addView(preview, UiKit.matchWrap(ctx, 3));
+
+                    row.setOnClickListener(rv -> {
+                        if (explainShowing[0]) exitExplainView.run();
+                        etResult.setText(item.text);
+                        etResult.setSelection(item.text.length());
+                        if (tapWordMode[0]) rebuildTapWordChips.run();
+                        copyText(ctx, item.text, "已加载历史记录并复制");
+                        popupOverlay.setVisibility(View.GONE);
+                    });
+                    popupList.addView(row, UiKit.matchWrap(ctx, i == 0 ? 8 : 6));
+                }
+            }
+            popupOverlay.setVisibility(View.VISIBLE);
+        });
+
+        // 🎭 AI 讲解角色切换面板（语言老师 / 医考辅学 / 考公行测）
+        final String[] roleDescs = {
+                "中英文翻译 · 生词音标例句 · 成语近义词",
+                "提炼病例题眼 · 首选诊断机制 · 易混鉴别与口诀",
+                "言语语境切入 · 成语侧重搭配 · 逻辑设错陷阱"
+        };
+        final Runnable showRolePicker = () -> {
+            hideModelMenu.run();
+            popupList.removeAllViews();
+            popupList.addView(UiKit.text(ctx, "🎭 选择「译/释」AI 角色", 13.5f, UiKit.textMain(ctx), true));
+            for (int i = 0; i < OcrRouter.EXPLAIN_ROLE_NAMES.length; i++) {
+                final int rIdx = i;
+                boolean sel = (rIdx == currentRoleRef[0]);
+                LinearLayout row = new LinearLayout(ctx);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(ctx, 10), dp(ctx, 8), dp(ctx, 10), dp(ctx, 8));
+                row.setBackground(UiKit.rounded(ctx,
+                        sel ? UiKit.greenSoftBg(ctx) : UiKit.bgSurface(ctx),
+                        9,
+                        sel ? UiKit.greenSoftStroke(ctx) : UiKit.border(ctx)));
+
+                LinearLayout col = new LinearLayout(ctx);
+                col.setOrientation(LinearLayout.VERTICAL);
+                col.addView(UiKit.text(ctx, OcrRouter.EXPLAIN_ROLE_NAMES[i], 13.5f,
+                        sel ? UiKit.greenText(ctx) : UiKit.textMain(ctx), true));
+                col.addView(UiKit.text(ctx, roleDescs[i], 11f, UiKit.textSub(ctx), false), UiKit.matchWrap(ctx, 1));
+                row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                if (sel) row.addView(UiKit.text(ctx, "✓", 14f, UiKit.greenText(ctx), true));
+
+                row.setOnClickListener(rv -> {
+                    currentRoleRef[0] = rIdx;
+                    OcrRouter.saveExplainRole(ctx, rIdx);
+                    String chipLabel = "🎭 " + OcrRouter.getExplainRoleShort(rIdx) + " ▾";
+                    btnRoleChip.setText(chipLabel);
+                    btnExplainRoleSwitch.setText(chipLabel);
+                    popupOverlay.setVisibility(View.GONE);
+                    if (explainShowing[0]) {
+                        startStreamingExplain.accept(OcrRouter.EXPLAIN_MODE_GENERAL);
+                    } else {
+                        Toast.makeText(ctx, "已切换为「" + OcrRouter.getExplainRoleName(rIdx) + "」", Toast.LENGTH_SHORT).show();
+                    }
+                });
+                popupList.addView(row, UiKit.matchWrap(ctx, i == 0 ? 8 : 6));
+            }
+            popupOverlay.setVisibility(View.VISIBLE);
+        };
+        btnRoleChip.setOnClickListener(v -> showRolePicker.run());
+        btnExplainRoleSwitch.setOnClickListener(v -> showRolePicker.run());
 
         // 点词切换按钮
         btnTapWord.setOnClickListener(v -> {
@@ -1605,16 +1847,64 @@ public class MainActivity extends Activity {
         exLp.rightMargin = dp(ctx, 6);
         footer.addView(btnExplain, exLp);
 
-        Button btnAiStudio = UiKit.pillButton(ctx, "AI Studio", UiKit.bgSubtle(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+        final Button btnAiStudio = UiKit.pillButton(ctx, currentAiTargetRef[0].label + " ▾",
+                UiKit.bgSubtle(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
         btnAiStudio.setTextSize(12f);
         btnAiStudio.setSingleLine(true);
         btnAiStudio.setOnClickListener(v -> {
             String edited = etResult.getText().toString().trim();
-            copyText(ctx, edited, "已复制，去 AI Studio 粘贴即可");
-            Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(AI_STUDIO_URL));
-            webIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(webIntent);
+            AiTargetStore.Target target = currentAiTargetRef[0];
+            copyText(ctx, edited, null);
+            AiTargetStore.launch(ctx, target, "已复制，去 " + target.label + " 粘贴即可");
             closeWindow.run();
+        });
+        // 长按快捷切换默认 AI 目标（AI Studio / Gemini / DeepSeek / 千问 / 自定义）并立即跳转
+        btnAiStudio.setOnLongClickListener(v -> {
+            hideModelMenu.run();
+            popupList.removeAllViews();
+            popupList.addView(UiKit.text(ctx, "🚀 切换快捷跳转 AI（点击设为默认并直达）", 13f, UiKit.textMain(ctx), true));
+            List<AiTargetStore.Target> list = new ArrayList<>();
+            for (AiTargetStore.Target p : AiTargetStore.PRESETS) list.add(p);
+            AiTargetStore.Target cur = currentAiTargetRef[0];
+            boolean curInPresets = false;
+            for (AiTargetStore.Target p : list) {
+                if (p.id.equals(cur.id)) curInPresets = true;
+            }
+            if (!curInPresets) list.add(cur);
+
+            for (int i = 0; i < list.size(); i++) {
+                final AiTargetStore.Target t = list.get(i);
+                boolean sel = t.id.equals(cur.id) && t.label.equals(cur.label);
+                LinearLayout row = new LinearLayout(ctx);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(ctx, 10), dp(ctx, 8), dp(ctx, 10), dp(ctx, 8));
+                row.setBackground(UiKit.rounded(ctx,
+                        sel ? UiKit.blueSoftBg(ctx) : UiKit.bgSurface(ctx),
+                        9,
+                        sel ? UiKit.blueSoftStroke(ctx) : UiKit.border(ctx)));
+
+                LinearLayout col = new LinearLayout(ctx);
+                col.setOrientation(LinearLayout.VERTICAL);
+                col.addView(UiKit.text(ctx, t.label, 13.5f, sel ? UiKit.blueText(ctx) : UiKit.textMain(ctx), true));
+                col.addView(UiKit.text(ctx, AiTargetStore.describe(t), 11f, UiKit.textSub(ctx), false), UiKit.matchWrap(ctx, 1));
+                row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                if (sel) row.addView(UiKit.text(ctx, "当前", 11f, UiKit.blueText(ctx), true));
+
+                row.setOnClickListener(rv -> {
+                    currentAiTargetRef[0] = t;
+                    AiTargetStore.save(ctx, t);
+                    btnAiStudio.setText(t.label + " ▾");
+                    popupOverlay.setVisibility(View.GONE);
+                    String edited = etResult.getText().toString().trim();
+                    copyText(ctx, edited, null);
+                    AiTargetStore.launch(ctx, t, "已切换默认 AI 为 " + t.label + " 并复制");
+                    closeWindow.run();
+                });
+                popupList.addView(row, UiKit.matchWrap(ctx, i == 0 ? 8 : 6));
+            }
+            popupOverlay.setVisibility(View.VISIBLE);
+            return true;
         });
         LinearLayout.LayoutParams aiLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 32));
         aiLp.rightMargin = dp(ctx, 6);

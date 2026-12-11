@@ -51,6 +51,14 @@ public class PhraseDockManager {
     private static View expandedView;
     private static LinearLayout phrasesContainer;
     private static Button pinUnlockBtn;
+    private static Button historyShortcutBtn;
+    private static Button quickTimerBtn;
+    private static LinearLayout moduleTimerBox;
+    private static TextView moduleTimerStatusTv;
+    private static LinearLayout moduleTimerRunningRow;
+    private static Button moduleTimerPauseBtn;
+    private static HorizontalScrollView modulePresetScroll;
+    private static LinearLayout modulePresetRow;
     private static TextView expandedTitleTv;
     private static volatile boolean isExpanded = false;
     private static volatile boolean keyboardPickMode = false;
@@ -118,6 +126,26 @@ public class PhraseDockManager {
             if (pinUnlockBtn != null) {
                 pinUnlockBtn.setVisibility(PinOverlayManager.hasLockedPins() ? View.VISIBLE : View.GONE);
             }
+        });
+    }
+
+    public static void refreshHistoryShortcut() {
+        mainHandler.post(() -> {
+            if (historyShortcutBtn != null) {
+                int cnt = OcrHistoryStore.count();
+                historyShortcutBtn.setVisibility(cnt > 0 ? View.VISIBLE : View.GONE);
+                if (cnt > 0) {
+                    historyShortcutBtn.setText("🕘 回看最近识别（" + cnt + " 条）");
+                }
+            }
+        });
+    }
+
+    public static void refreshModuleTimerUi() {
+        mainHandler.post(() -> {
+            if (dockAppCtx == null || activeDockView == null) return;
+            applyHealth();
+            updateModuleTimerSection(dockAppCtx, false);
         });
     }
 
@@ -279,6 +307,14 @@ public class PhraseDockManager {
             expandedView = null;
             phrasesContainer = null;
             pinUnlockBtn = null;
+            historyShortcutBtn = null;
+            quickTimerBtn = null;
+            moduleTimerBox = null;
+            moduleTimerStatusTv = null;
+            moduleTimerRunningRow = null;
+            moduleTimerPauseBtn = null;
+            modulePresetScroll = null;
+            modulePresetRow = null;
             expandedTitleTv = null;
             stopBreath();
             pillView = null;
@@ -342,7 +378,9 @@ public class PhraseDockManager {
     }
 
     private static boolean isUrgentNoticeActive() {
-        return eyeCareHintUntil > System.currentTimeMillis() || lastLevel == 1 || lastLevel == 2;
+        return eyeCareHintUntil > System.currentTimeMillis()
+                || ModuleTimerManager.isUrgentWarning()
+                || lastLevel == 1 || lastLevel == 2;
     }
 
     private static void scheduleIdleTuck() {
@@ -448,6 +486,34 @@ public class PhraseDockManager {
                 breathAnim.setRepeatMode(android.animation.ObjectAnimator.REVERSE);
                 breathAnim.start();
             }
+        } else if (ModuleTimerManager.isActive()) {
+            String mBadge = ModuleTimerManager.getBadgeText();
+            badgeView.setText(mBadge != null ? mBadge : "⏱");
+            badgeView.setVisibility(View.VISIBLE);
+            boolean urgent = ModuleTimerManager.isUrgentWarning();
+            boolean paused = ModuleTimerManager.isPaused();
+            String bg = urgent ? "#E6DC2626" : (paused ? "#E6475569" : "#E64338CA");
+            String stroke = urgent ? "#FCA5A5" : (paused ? "#94A3B8" : "#A5B4FC");
+            String barColor = urgent ? "#FDE047" : (paused ? "#CBD5E1" : "#C4B5FD");
+            pillBg.setStyle(
+                    Color.parseColor(bg),
+                    Color.parseColor(stroke),
+                    Color.parseColor(barColor),
+                    ModuleTimerManager.getProgress(),
+                    urgent || !paused);
+            if (urgent) {
+                wakeFromIdleTuck();
+                if (breathAnim == null) {
+                    breathAnim = android.animation.ObjectAnimator.ofFloat(pillView, "alpha", 1f, 0.58f);
+                    breathAnim.setDuration(850);
+                    breathAnim.setRepeatCount(android.animation.ObjectAnimator.INFINITE);
+                    breathAnim.setRepeatMode(android.animation.ObjectAnimator.REVERSE);
+                    breathAnim.start();
+                }
+            } else {
+                stopBreath();
+                if (!isExpanded && !isIdleTucked) scheduleIdleTuck();
+            }
         } else if (lastBadge == null) {
             badgeView.setVisibility(View.GONE);
             stopBreath();
@@ -534,12 +600,13 @@ public class PhraseDockManager {
             }
         }
         refreshQuickDndBtn(ctx);
+        updateModuleTimerSection(ctx, false);
     }
 
     private static void refreshQuickDndBtn(Context ctx) {
         if (quickDndBtn == null || ctx == null) return;
         boolean dnd = HealthReminder.isDndActive();
-        quickDndBtn.setText(dnd ? "🔔 恢复提醒" : "🔕 模考预设");
+        quickDndBtn.setText(dnd ? "🔔 恢复" : "🔕 模考");
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor(dnd ? UiKit.greenSoftBg(ctx) : UiKit.bgSubtle(ctx)));
         bg.setCornerRadius(MainActivity.dp(ctx, 8));
@@ -548,6 +615,93 @@ public class PhraseDockManager {
         if (dnd && dndPresetScroll != null) {
             dndPresetScroll.setVisibility(View.GONE);
         }
+    }
+
+    private static void updateModuleTimerSection(final Context ctx, boolean togglePresetsIfIdle) {
+        if (moduleTimerBox == null || moduleTimerStatusTv == null || moduleTimerRunningRow == null
+                || modulePresetScroll == null || modulePresetRow == null) return;
+        boolean running = ModuleTimerManager.isActive();
+        if (quickTimerBtn != null) {
+            quickTimerBtn.setText(running ? "⏱ 计时中" : "⏱ 掐表");
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.parseColor(running ? (UiKit.isDark(ctx) ? "#312E81" : "#E0E7FF") : UiKit.bgSubtle(ctx)));
+            bg.setCornerRadius(MainActivity.dp(ctx, 8));
+            quickTimerBtn.setBackground(bg);
+            quickTimerBtn.setTextColor(Color.parseColor(running ? (UiKit.isDark(ctx) ? "#C7D2FE" : "#3730A3") : UiKit.textBody(ctx)));
+        }
+
+        if (running) {
+            moduleTimerBox.setVisibility(View.VISIBLE);
+            moduleTimerStatusTv.setVisibility(View.VISIBLE);
+            moduleTimerStatusTv.setText("⏱ " + ModuleTimerManager.getDetailStatus());
+            moduleTimerRunningRow.setVisibility(View.VISIBLE);
+            if (moduleTimerPauseBtn != null) {
+                moduleTimerPauseBtn.setText(ModuleTimerManager.isPaused() ? "继续" : "暂停");
+            }
+            modulePresetScroll.setVisibility(View.GONE);
+        } else {
+            moduleTimerStatusTv.setVisibility(View.GONE);
+            moduleTimerRunningRow.setVisibility(View.GONE);
+            if (togglePresetsIfIdle) {
+                boolean show = moduleTimerBox.getVisibility() != View.VISIBLE;
+                if (show) {
+                    rebuildModulePresetChips(ctx);
+                    modulePresetScroll.setVisibility(View.VISIBLE);
+                    moduleTimerBox.setVisibility(View.VISIBLE);
+                } else {
+                    modulePresetScroll.setVisibility(View.GONE);
+                    moduleTimerBox.setVisibility(View.GONE);
+                }
+            } else {
+                if (modulePresetScroll.getVisibility() == View.VISIBLE) {
+                    rebuildModulePresetChips(ctx);
+                } else {
+                    moduleTimerBox.setVisibility(View.GONE);
+                }
+            }
+        }
+    }
+
+    private static void rebuildModulePresetChips(final Context ctx) {
+        if (modulePresetRow == null) return;
+        modulePresetRow.removeAllViews();
+        boolean dark = UiKit.isDark(ctx);
+        List<ModuleTimerManager.ModulePreset> presets = ModuleTimerManager.loadPresets(ctx);
+        for (int i = 0; i < presets.size(); i++) {
+            final ModuleTimerManager.ModulePreset p = presets.get(i);
+            Button pb = MainActivity.createActionButton(ctx, p.chipLabel(),
+                    dark ? "#312E81" : "#EEF2FF", dark ? "#C7D2FE" : "#3730A3");
+            pb.setTextSize(10.5f);
+            pb.setMinWidth(0);
+            pb.setMinimumWidth(0);
+            pb.setPadding(MainActivity.dp(ctx, 8), 0, MainActivity.dp(ctx, 8), 0);
+            pb.setOnClickListener(v -> {
+                ModuleTimerManager.start(ctx, p.name, p.minutes);
+                collapse(ctx);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, MainActivity.dp(ctx, 26));
+            if (i > 0) lp.leftMargin = MainActivity.dp(ctx, 5);
+            modulePresetRow.addView(pb, lp);
+        }
+        Button btnCfg = MainActivity.createActionButton(ctx, "⚙ 自定义", UiKit.bgSubtle(ctx), UiKit.textSub(ctx));
+        btnCfg.setTextSize(10.5f);
+        btnCfg.setMinWidth(0);
+        btnCfg.setMinimumWidth(0);
+        btnCfg.setPadding(MainActivity.dp(ctx, 8), 0, MainActivity.dp(ctx, 8), 0);
+        btnCfg.setOnClickListener(v -> {
+            collapse(ctx);
+            try {
+                Intent intent = new Intent(ctx.getApplicationContext(), HealthSettingsActivity.class);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.getApplicationContext().startActivity(intent);
+            } catch (Throwable ignored) {
+            }
+        });
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, MainActivity.dp(ctx, 26));
+        cLp.leftMargin = MainActivity.dp(ctx, 5);
+        modulePresetRow.addView(btnCfg, cLp);
     }
 
     public static boolean setTemporarilyHidden(final boolean hidden) {
@@ -810,13 +964,13 @@ public class PhraseDockManager {
         card.addView(header, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 快捷工具条：一键区域截屏 + 模考预设
+        // 快捷工具条：一键区域截屏 + 模块掐表 + 模考免打扰
         LinearLayout quickBar = new LinearLayout(ctx);
         quickBar.setOrientation(LinearLayout.HORIZONTAL);
         quickBar.setGravity(Gravity.CENTER_VERTICAL);
         quickBar.setPadding(MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 6), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 2));
 
-        Button btnQuickShot = MainActivity.createActionButton(ctx, "📸 区域截屏", UiKit.bluePillBg(ctx), UiKit.bluePillText(ctx));
+        Button btnQuickShot = MainActivity.createActionButton(ctx, "📸 截屏", UiKit.bluePillBg(ctx), UiKit.bluePillText(ctx));
         btnQuickShot.setTextSize(11.5f);
         btnQuickShot.setMinWidth(0);
         btnQuickShot.setMinimumWidth(0);
@@ -825,10 +979,22 @@ public class PhraseDockManager {
             ShortcutAccessibilityService.triggerAreaScreenshotFromUi(ctx);
         });
         LinearLayout.LayoutParams shotLp = new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 30), 1f);
-        shotLp.rightMargin = MainActivity.dp(ctx, 6);
+        shotLp.rightMargin = MainActivity.dp(ctx, 5);
         quickBar.addView(btnQuickShot, shotLp);
 
-        quickDndBtn = MainActivity.createActionButton(ctx, "🔕 模考预设", UiKit.bgSubtle(ctx), UiKit.textBody(ctx));
+        quickTimerBtn = MainActivity.createActionButton(ctx, "⏱ 掐表", UiKit.bgSubtle(ctx), UiKit.textBody(ctx));
+        quickTimerBtn.setTextSize(11.5f);
+        quickTimerBtn.setMinWidth(0);
+        quickTimerBtn.setMinimumWidth(0);
+        quickTimerBtn.setOnClickListener(v -> {
+            if (dndPresetScroll != null) dndPresetScroll.setVisibility(View.GONE);
+            updateModuleTimerSection(ctx, true);
+        });
+        LinearLayout.LayoutParams tmLp = new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 30), 1f);
+        tmLp.rightMargin = MainActivity.dp(ctx, 5);
+        quickBar.addView(quickTimerBtn, tmLp);
+
+        quickDndBtn = MainActivity.createActionButton(ctx, "🔕 模考", UiKit.bgSubtle(ctx), UiKit.textBody(ctx));
         quickDndBtn.setTextSize(11.5f);
         quickDndBtn.setMinWidth(0);
         quickDndBtn.setMinimumWidth(0);
@@ -849,6 +1015,90 @@ public class PhraseDockManager {
 
         card.addView(quickBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 模块掐表区（运行中自动展开显示计时/记一题；空闲时点击「⏱ 掐表」展开自定义模块预设）
+        moduleTimerBox = new LinearLayout(ctx);
+        moduleTimerBox.setOrientation(LinearLayout.VERTICAL);
+        moduleTimerBox.setPadding(MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 5), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 5));
+        moduleTimerBox.setBackgroundColor(Color.parseColor(dark ? "#1B1E3B" : "#EEF2FF"));
+
+        moduleTimerStatusTv = new TextView(ctx);
+        moduleTimerStatusTv.setTextColor(Color.parseColor(dark ? "#C7D2FE" : "#3730A3"));
+        moduleTimerStatusTv.setTextSize(11.5f);
+        moduleTimerStatusTv.setTypeface(null, Typeface.BOLD);
+        moduleTimerBox.addView(moduleTimerStatusTv);
+
+        moduleTimerRunningRow = new LinearLayout(ctx);
+        moduleTimerRunningRow.setOrientation(LinearLayout.HORIZONTAL);
+        moduleTimerRunningRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        Button btnAddQ = MainActivity.createActionButton(ctx, "+1 题", UiKit.BLUE, "#FFFFFF");
+        btnAddQ.setTextSize(11f);
+        btnAddQ.setMinWidth(0);
+        btnAddQ.setMinimumWidth(0);
+        btnAddQ.setOnClickListener(v -> ModuleTimerManager.recordQuestion(ctx));
+        LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 27), 1.1f);
+        qLp.rightMargin = MainActivity.dp(ctx, 5);
+        moduleTimerRunningRow.addView(btnAddQ, qLp);
+
+        moduleTimerPauseBtn = MainActivity.createActionButton(ctx, "暂停", UiKit.bgCard(ctx), UiKit.textBody(ctx));
+        moduleTimerPauseBtn.setTextSize(11f);
+        moduleTimerPauseBtn.setMinWidth(0);
+        moduleTimerPauseBtn.setMinimumWidth(0);
+        moduleTimerPauseBtn.setOnClickListener(v -> ModuleTimerManager.togglePause(ctx));
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 27), 1f);
+        pLp.rightMargin = MainActivity.dp(ctx, 5);
+        moduleTimerRunningRow.addView(moduleTimerPauseBtn, pLp);
+
+        Button btnStopTimer = MainActivity.createActionButton(ctx, "结束", UiKit.redSoftBg(ctx), UiKit.redText(ctx));
+        btnStopTimer.setTextSize(11f);
+        btnStopTimer.setMinWidth(0);
+        btnStopTimer.setMinimumWidth(0);
+        btnStopTimer.setOnClickListener(v -> ModuleTimerManager.stop(ctx));
+        moduleTimerRunningRow.addView(btnStopTimer, new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 27), 0.9f));
+
+        LinearLayout.LayoutParams mrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mrLp.topMargin = MainActivity.dp(ctx, 5);
+        moduleTimerBox.addView(moduleTimerRunningRow, mrLp);
+
+        modulePresetScroll = new HorizontalScrollView(ctx);
+        modulePresetScroll.setHorizontalScrollBarEnabled(false);
+        modulePresetRow = new LinearLayout(ctx);
+        modulePresetRow.setOrientation(LinearLayout.HORIZONTAL);
+        modulePresetRow.setGravity(Gravity.CENTER_VERTICAL);
+        modulePresetScroll.addView(modulePresetRow);
+        moduleTimerBox.addView(modulePresetScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        moduleTimerBox.setVisibility(View.GONE);
+        LinearLayout.LayoutParams mtbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mtbLp.topMargin = MainActivity.dp(ctx, 4);
+        card.addView(moduleTimerBox, mtbLp);
+
+        // 若内存中有最近识别历史，提供一键重新打开核对浮窗入口（误关浮窗秒找回）
+        historyShortcutBtn = MainActivity.createActionButton(ctx,
+                "🕘 回看最近识别（" + OcrHistoryStore.count() + " 条）",
+                UiKit.bgSubtle(ctx), UiKit.textBody(ctx));
+        historyShortcutBtn.setTextSize(11.5f);
+        historyShortcutBtn.setOnClickListener(v -> {
+            collapse(ctx);
+            try {
+                Intent i = new Intent(ctx.getApplicationContext(), MainActivity.class);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                i.putExtra(MainActivity.EXTRA_REOPEN_HISTORY, true);
+                ctx.getApplicationContext().startActivity(i);
+            } catch (Throwable ignored) {
+            }
+        });
+        LinearLayout.LayoutParams hsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, MainActivity.dp(ctx, 28));
+        hsLp.leftMargin = MainActivity.dp(ctx, 8);
+        hsLp.rightMargin = MainActivity.dp(ctx, 8);
+        hsLp.topMargin = MainActivity.dp(ctx, 4);
+        historyShortcutBtn.setVisibility(OcrHistoryStore.count() > 0 ? View.VISIBLE : View.GONE);
+        card.addView(historyShortcutBtn, hsLp);
 
         // 若有穿透锁定的贴图，提供一键解锁入口
         pinUnlockBtn = MainActivity.createActionButton(ctx, "🔓 解锁全部穿透贴图",
@@ -962,6 +1212,12 @@ public class PhraseDockManager {
         if (pinUnlockBtn != null) {
             pinUnlockBtn.setVisibility(PinOverlayManager.hasLockedPins() ? View.VISIBLE : View.GONE);
         }
+        if (historyShortcutBtn != null) {
+            int cnt = OcrHistoryStore.count();
+            historyShortcutBtn.setVisibility(cnt > 0 ? View.VISIBLE : View.GONE);
+            if (cnt > 0) historyShortcutBtn.setText("🕘 回看最近识别（" + cnt + " 条）");
+        }
+        updateModuleTimerSection(ctx, false);
         List<PhraseStore.Phrase> list = PhraseStore.load(ctx);
         if (list.isEmpty()) {
             TextView empty = new TextView(ctx);
@@ -1050,6 +1306,10 @@ public class PhraseDockManager {
             wakeFromIdleTuck();
             clearEyeCareHint();
             if (dndPresetScroll != null) dndPresetScroll.setVisibility(View.GONE);
+            if (modulePresetScroll != null && !ModuleTimerManager.isActive()) {
+                modulePresetScroll.setVisibility(View.GONE);
+                if (moduleTimerBox != null) moduleTimerBox.setVisibility(View.GONE);
+            }
             keyboardPickMode = fromKeyboard;
 
             collapsedX = activeDockLp.x;
