@@ -61,8 +61,10 @@ public class PhraseDockManager {
 
     // ---- 健康提醒联动 ----
     private static LinearLayout pillView;
+    private static TextView pillLabelTv;
     private static PillProgressDrawable pillBg;
     private static TextView badgeView;
+    private static boolean lastDockDark = false;
     private static LinearLayout healthRow;
     private static TextView healthStatusTv;
     private static HealthProgressBar healthProgressBar;
@@ -177,11 +179,16 @@ public class PhraseDockManager {
         final Context app = UiKit.themedOverlayContext(ctx);
         if (!Settings.canDrawOverlays(app)) return;
 
+        boolean nowDark = UiKit.isDark(app);
+        if (activeDockView != null && lastDockDark != nowDark) {
+            hide();
+        }
         if (activeDockView != null) {
             dockAppCtx = app;
             renderPhraseItems(app);
             return;
         }
+        lastDockDark = nowDark;
 
         dockAppCtx = app;
         final WindowManager wm = (WindowManager) app.getSystemService(Context.WINDOW_SERVICE);
@@ -275,6 +282,7 @@ public class PhraseDockManager {
             expandedTitleTv = null;
             stopBreath();
             pillView = null;
+            pillLabelTv = null;
             pillBg = null;
             badgeView = null;
             healthRow = null;
@@ -343,32 +351,68 @@ public class PhraseDockManager {
         mainHandler.postDelayed(idleTuckRunnable, IDLE_TUCK_DELAY_MS);
     }
 
+    private static int measurePillWidth(Context ctx) {
+        if (pillView == null) return MainActivity.dp(ctx, 88);
+        int spec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        pillView.measure(spec, spec);
+        return Math.max(pillView.getMeasuredWidth(), MainActivity.dp(ctx, 36));
+    }
+
     private static void applyIdleTuck() {
-        if (activeDockView == null || pillView == null || activeDockLp == null || dockAppCtx == null) return;
+        if (activeDockView == null || pillView == null || pillLabelTv == null || activeDockLp == null || dockAppCtx == null) return;
         if (isExpanded || isUrgentNoticeActive()) return;
-        DisplayMetrics dm = dockAppCtx.getResources().getDisplayMetrics();
-        int pillW = pillView.getWidth() > 0 ? pillView.getWidth() : MainActivity.dp(dockAppCtx, 88);
-        boolean onRight = (activeDockLp.x + pillW / 2) >= (dm.widthPixels / 2);
-        // 仅当悬浮球靠近屏幕左右边缘（或贴边）时向边沿微收半身，并降至 40% 透明
-        float shiftX = onRight ? (pillW * 0.36f) : -(pillW * 0.36f);
+        Context ctx = dockAppCtx;
+        DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+        int oldW = pillView.getWidth() > 0 ? pillView.getWidth() : measurePillWidth(ctx);
+        boolean onRight = (collapsedX + oldW / 2) >= (dm.widthPixels / 2);
+
+        // 收起文字为极简「💬」图标，完整保留右侧已学时长角标不被裁切
         isIdleTucked = true;
+        pillLabelTv.setText("💬");
+        pillView.setPadding(MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 7), MainActivity.dp(ctx, 9), MainActivity.dp(ctx, 8));
+        int compactW = measurePillWidth(ctx);
+
+        int targetX = onRight
+                ? MainActivity.clamp(collapsedX + (oldW - compactW), 0, Math.max(0, dm.widthPixels - compactW))
+                : MainActivity.clamp(collapsedX, 0, Math.max(0, dm.widthPixels - compactW));
+        activeDockLp.x = targetX;
+        try {
+            if (activeDockWm != null) activeDockWm.updateViewLayout(activeDockView, activeDockLp);
+        } catch (Exception ignored) {
+        }
+
         pillView.animate().cancel();
+        pillView.setTranslationX(0f);
         pillView.animate()
-                .alpha(0.40f)
-                .translationX(shiftX)
-                .setDuration(240)
+                .alpha(0.52f)
+                .setDuration(220)
                 .start();
     }
 
     private static void wakeFromIdleTuck() {
         mainHandler.removeCallbacks(idleTuckRunnable);
-        if (pillView == null) return;
-        if (isIdleTucked || pillView.getTranslationX() != 0f || pillView.getAlpha() < 0.99f) {
-            isIdleTucked = false;
+        if (pillView == null || pillLabelTv == null) return;
+        boolean wasTucked = isIdleTucked;
+        isIdleTucked = false;
+        if (wasTucked && dockAppCtx != null) {
+            Context ctx = dockAppCtx;
+            pillLabelTv.setText("💬 常用语");
+            pillView.setPadding(MainActivity.dp(ctx, 11), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 12), MainActivity.dp(ctx, 9));
+            if (activeDockLp != null && activeDockWm != null && activeDockView != null && !isExpanded) {
+                DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+                int fullW = measurePillWidth(ctx);
+                activeDockLp.x = MainActivity.clamp(collapsedX, 0, Math.max(0, dm.widthPixels - fullW));
+                try {
+                    activeDockWm.updateViewLayout(activeDockView, activeDockLp);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        if (wasTucked || pillView.getTranslationX() != 0f || pillView.getAlpha() < 0.99f) {
             pillView.animate().cancel();
+            pillView.setTranslationX(0f);
             pillView.animate()
                     .alpha(1f)
-                    .translationX(0f)
                     .setDuration(140)
                     .start();
         }
@@ -539,6 +583,7 @@ public class PhraseDockManager {
         tv.setTextSize(12.5f);
         tv.setTypeface(null, Typeface.BOLD);
         pill.addView(tv);
+        pillLabelTv = tv;
 
         badgeView = new TextView(ctx);
         badgeView.setTextColor(Color.parseColor("#FDE68A"));

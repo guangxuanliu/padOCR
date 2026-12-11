@@ -756,11 +756,11 @@ public class MainActivity extends Activity {
 
         float r = dp(ctx, 14);
 
-        // 1. 极简顶栏（左侧拖动区 + 原图对照 + 合并换行 + 朗读 + 模型切换胶囊 + 关闭）
+        // 1. 极简顶栏（充裕拖动区 + 右侧模型切换胶囊 + 关闭）
         LinearLayout header = new LinearLayout(ctx);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(ctx, 10), dp(ctx, 7), dp(ctx, 6), dp(ctx, 7));
+        header.setPadding(dp(ctx, 12), dp(ctx, 7), dp(ctx, 6), dp(ctx, 7));
 
         GradientDrawable headerBg = new GradientDrawable();
         headerBg.setColor(Color.parseColor(UiKit.bgHeader(ctx)));
@@ -771,61 +771,22 @@ public class MainActivity extends Activity {
         tvDrag.setText("⠿");
         tvDrag.setTextColor(Color.parseColor(UiKit.textMuted(ctx)));
         tvDrag.setTextSize(15f);
-        tvDrag.setPadding(0, 0, dp(ctx, 5), 0);
+        tvDrag.setPadding(0, 0, dp(ctx, 6), 0);
         header.addView(tvDrag);
 
-        TextView tvHeaderLabel = UiKit.text(ctx, "识别结果", 12.5f, UiKit.textSub(ctx), true);
+        TextView tvHeaderLabel = UiKit.text(ctx, "识别结果", 13f, UiKit.textSub(ctx), true);
         tvHeaderLabel.setSingleLine(true);
         header.addView(tvHeaderLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        // 顶栏微型功能按钮：原图对照 / 合并换行 / 朗读
-        final TextView btnOrigImg = new TextView(ctx);
-        btnOrigImg.setText("🖼原图");
-        btnOrigImg.setTextColor(Color.parseColor(UiKit.textBody(ctx)));
-        btnOrigImg.setTextSize(11.5f);
-        btnOrigImg.setTypeface(null, Typeface.BOLD);
-        btnOrigImg.setSingleLine(true);
-        btnOrigImg.setPadding(dp(ctx, 7), dp(ctx, 4), dp(ctx, 7), dp(ctx, 4));
-        btnOrigImg.setBackground(UiKit.rounded(ctx, UiKit.bgSubtle(ctx), 10, UiKit.border(ctx)));
-        LinearLayout.LayoutParams oiLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        oiLp.rightMargin = dp(ctx, 4);
-        header.addView(btnOrigImg, oiLp);
-
-        final TextView btnMergeLines = new TextView(ctx);
-        btnMergeLines.setText("¶合并");
-        btnMergeLines.setTextColor(Color.parseColor(UiKit.textBody(ctx)));
-        btnMergeLines.setTextSize(11.5f);
-        btnMergeLines.setTypeface(null, Typeface.BOLD);
-        btnMergeLines.setSingleLine(true);
-        btnMergeLines.setPadding(dp(ctx, 7), dp(ctx, 4), dp(ctx, 7), dp(ctx, 4));
-        btnMergeLines.setBackground(UiKit.rounded(ctx, UiKit.bgSubtle(ctx), 10, UiKit.border(ctx)));
-        LinearLayout.LayoutParams mlLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        mlLp.rightMargin = dp(ctx, 4);
-        header.addView(btnMergeLines, mlLp);
-
-        final TextView btnSpeak = new TextView(ctx);
-        btnSpeak.setText("🔊");
-        btnSpeak.setTextColor(Color.parseColor(UiKit.blueText(ctx)));
-        btnSpeak.setTextSize(12.5f);
-        btnSpeak.setSingleLine(true);
-        btnSpeak.setPadding(dp(ctx, 7), dp(ctx, 3), dp(ctx, 7), dp(ctx, 3));
-        btnSpeak.setBackground(UiKit.rounded(ctx, UiKit.blueSoftBg(ctx), 10, UiKit.blueSoftStroke(ctx)));
-        LinearLayout.LayoutParams spkLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        spkLp.rightMargin = dp(ctx, 4);
-        header.addView(btnSpeak, spkLp);
 
         final TextView tvModelChip = new TextView(ctx);
         tvModelChip.setText(currentShortRef[0] + " ▾");
         tvModelChip.setTextColor(Color.parseColor(UiKit.blueText(ctx)));
-        tvModelChip.setTextSize(11.5f);
+        tvModelChip.setTextSize(12f);
         tvModelChip.setTypeface(null, Typeface.BOLD);
         tvModelChip.setSingleLine(true);
-        tvModelChip.setMaxWidth(dp(ctx, 130));
+        tvModelChip.setMaxWidth(dp(ctx, 155));
         tvModelChip.setEllipsize(TextUtils.TruncateAt.END);
-        tvModelChip.setPadding(dp(ctx, 8), dp(ctx, 4), dp(ctx, 8), dp(ctx, 4));
+        tvModelChip.setPadding(dp(ctx, 9), dp(ctx, 4), dp(ctx, 9), dp(ctx, 4));
         tvModelChip.setBackground(UiKit.rounded(ctx, UiKit.blueSoftBg(ctx), 12, UiKit.blueSoftStroke(ctx)));
         LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -848,7 +809,7 @@ public class MainActivity extends Activity {
         btnClose.setTextColor(Color.parseColor(UiKit.textMuted(ctx)));
         btnClose.setTextSize(15f);
         btnClose.setGravity(Gravity.CENTER);
-        btnClose.setPadding(dp(ctx, 8), dp(ctx, 4), dp(ctx, 6), dp(ctx, 4));
+        btnClose.setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 8), dp(ctx, 4));
         btnClose.setOnClickListener(v -> closeWindow.run());
         header.addView(btnClose);
 
@@ -856,46 +817,74 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(UiKit.hairline(ctx, 0));
 
-        // 1.5 英语学习辅助条（仅文本含英文时自动显现：点词 / 词汇词根 / 长难句 / +生词本）
-        final HorizontalScrollView englishBarWrap = new HorizontalScrollView(ctx);
-        englishBarWrap.setHorizontalScrollBarEnabled(false);
-        englishBarWrap.setBackgroundColor(Color.parseColor(UiKit.bgSurface(ctx)));
-        LinearLayout englishBar = new LinearLayout(ctx);
-        englishBar.setOrientation(LinearLayout.HORIZONTAL);
-        englishBar.setGravity(Gravity.CENTER_VERTICAL);
-        englishBar.setPadding(dp(ctx, 10), dp(ctx, 5), dp(ctx, 10), dp(ctx, 5));
+        // 1.5 横滑快捷辅助条（常驻：原图对照 / 合并换行 / 朗读；含英文时自动附带点词 / 词汇词根 / 长难句 / +生词本）
+        final HorizontalScrollView subToolbarScroll = new HorizontalScrollView(ctx);
+        subToolbarScroll.setHorizontalScrollBarEnabled(false);
+        subToolbarScroll.setBackgroundColor(Color.parseColor(UiKit.bgSurface(ctx)));
+        LinearLayout subToolbar = new LinearLayout(ctx);
+        subToolbar.setOrientation(LinearLayout.HORIZONTAL);
+        subToolbar.setGravity(Gravity.CENTER_VERTICAL);
+        subToolbar.setPadding(dp(ctx, 10), dp(ctx, 5), dp(ctx, 10), dp(ctx, 5));
+
+        final Button btnOrigImg = UiKit.pillButton(ctx, "🖼 原图", UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+        btnOrigImg.setTextSize(11.5f);
+        LinearLayout.LayoutParams oiLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 26));
+        oiLp.rightMargin = dp(ctx, 6);
+        subToolbar.addView(btnOrigImg, oiLp);
+
+        final Button btnMergeLines = UiKit.pillButton(ctx, "¶ 合并换行", UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+        btnMergeLines.setTextSize(11.5f);
+        LinearLayout.LayoutParams mlLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 26));
+        mlLp.rightMargin = dp(ctx, 6);
+        subToolbar.addView(btnMergeLines, mlLp);
+
+        final Button btnSpeak = UiKit.pillButton(ctx, "🔊 朗读", UiKit.blueSoftBg(ctx), UiKit.blueText(ctx), UiKit.blueSoftStroke(ctx));
+        btnSpeak.setTextSize(11.5f);
+        LinearLayout.LayoutParams spkLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 26));
+        spkLp.rightMargin = dp(ctx, 6);
+        subToolbar.addView(btnSpeak, spkLp);
+
+        final LinearLayout englishGroup = new LinearLayout(ctx);
+        englishGroup.setOrientation(LinearLayout.HORIZONTAL);
+        englishGroup.setGravity(Gravity.CENTER_VERTICAL);
+
+        View enSep = new View(ctx);
+        enSep.setBackgroundColor(Color.parseColor(UiKit.border(ctx)));
+        LinearLayout.LayoutParams esLp = new LinearLayout.LayoutParams(Math.max(1, dp(ctx, 1)), dp(ctx, 16));
+        esLp.rightMargin = dp(ctx, 6);
+        englishGroup.addView(enSep, esLp);
 
         final Button btnTapWord = UiKit.pillButton(ctx, "👆 点词", UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
         btnTapWord.setTextSize(11.5f);
         LinearLayout.LayoutParams twLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 26));
         twLp.rightMargin = dp(ctx, 6);
-        englishBar.addView(btnTapWord, twLp);
+        englishGroup.addView(btnTapWord, twLp);
 
         final Button btnVocabRoot = UiKit.pillButton(ctx, "词汇/词根", UiKit.blueSoftBg(ctx), UiKit.blueText(ctx), UiKit.blueSoftStroke(ctx));
         btnVocabRoot.setTextSize(11.5f);
         LinearLayout.LayoutParams vrLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 26));
         vrLp.rightMargin = dp(ctx, 6);
-        englishBar.addView(btnVocabRoot, vrLp);
+        englishGroup.addView(btnVocabRoot, vrLp);
 
         final Button btnLongSent = UiKit.pillButton(ctx, "长难句拆解",
                 dark ? "#2E1065" : "#F5F3FF", dark ? "#C4B5FD" : "#6D28D9", dark ? "#5B21B6" : "#DDD6FE");
         btnLongSent.setTextSize(11.5f);
         LinearLayout.LayoutParams lsLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 26));
         lsLp.rightMargin = dp(ctx, 6);
-        englishBar.addView(btnLongSent, lsLp);
+        englishGroup.addView(btnLongSent, lsLp);
 
         final Button btnAddVocab = UiKit.pillButton(ctx, "+ 生词本", UiKit.amberSoftBg(ctx), UiKit.amberText(ctx), UiKit.amberSoftStroke(ctx));
         btnAddVocab.setTextSize(11.5f);
-        englishBar.addView(btnAddVocab, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 26)));
+        englishGroup.addView(btnAddVocab, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 26)));
 
-        englishBarWrap.addView(englishBar);
-        final View englishBarDivider = UiKit.hairline(ctx, 0);
         boolean hasEnInit = TtsHelper.containsEnglishWord(initialText);
-        englishBarWrap.setVisibility(hasEnInit ? View.VISIBLE : View.GONE);
-        englishBarDivider.setVisibility(hasEnInit ? View.VISIBLE : View.GONE);
-        card.addView(englishBarWrap, new LinearLayout.LayoutParams(
+        englishGroup.setVisibility(hasEnInit ? View.VISIBLE : View.GONE);
+        subToolbar.addView(englishGroup);
+
+        subToolbarScroll.addView(subToolbar);
+        card.addView(subToolbarScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        card.addView(englishBarDivider);
+        card.addView(UiKit.hairline(ctx, 0));
 
         // 2. 主体容器（底层：原图对照区 + 状态条 + 编辑区/点词区/流式解析区；顶层：右侧模型列表）
         FrameLayout bodyFrame = new FrameLayout(ctx);
@@ -1170,7 +1159,7 @@ public class MainActivity extends Activity {
             if (showing) {
                 origPreviewWrap.setVisibility(View.GONE);
                 origPreviewDivider.setVisibility(View.GONE);
-                btnOrigImg.setBackground(UiKit.rounded(ctx, UiKit.bgSubtle(ctx), 10, UiKit.border(ctx)));
+                btnOrigImg.setBackground(UiKit.rounded(ctx, UiKit.bgCard(ctx), 18, UiKit.border(ctx)));
                 btnOrigImg.setTextColor(Color.parseColor(UiKit.textBody(ctx)));
             } else {
                 if (cachedImage == null || cachedImage.bytes == null || cachedImage.bytes.length == 0) {
@@ -1190,7 +1179,7 @@ public class MainActivity extends Activity {
                 ivOrigPreview.setImageBitmap(previewBmpRef[0]);
                 origPreviewWrap.setVisibility(View.VISIBLE);
                 origPreviewDivider.setVisibility(View.VISIBLE);
-                btnOrigImg.setBackground(UiKit.rounded(ctx, UiKit.blueSoftBg(ctx), 10, UiKit.blueSoftStroke(ctx)));
+                btnOrigImg.setBackground(UiKit.rounded(ctx, UiKit.blueSoftBg(ctx), 18, UiKit.blueSoftStroke(ctx)));
                 btnOrigImg.setTextColor(Color.parseColor(UiKit.blueText(ctx)));
             }
         };
@@ -1484,8 +1473,7 @@ public class MainActivity extends Activity {
                 String txt = s == null ? "" : s.toString();
                 tvCount.setText(txt.length() + " 字");
                 boolean hasEn = TtsHelper.containsEnglishWord(txt);
-                englishBarWrap.setVisibility(hasEn ? View.VISIBLE : View.GONE);
-                englishBarDivider.setVisibility(hasEn ? View.VISIBLE : View.GONE);
+                englishGroup.setVisibility(hasEn ? View.VISIBLE : View.GONE);
             }
         });
 

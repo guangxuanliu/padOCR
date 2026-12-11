@@ -471,11 +471,10 @@ public final class PinOverlayManager {
             bg.setStroke(MainActivity.dp(ctx, 1), Color.parseColor("#5EEAD4"));
             badge.setBackground(bg);
             badge.setElevation(MainActivity.dp(ctx, 12));
-            badge.setOnClickListener(v -> setClickThroughLocked(false));
 
             DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
             int estW = MainActivity.dp(ctx, 64);
-            WindowManager.LayoutParams ulp = new WindowManager.LayoutParams(
+            final WindowManager.LayoutParams ulp = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     winType,
@@ -486,6 +485,53 @@ public final class PinOverlayManager {
             ulp.gravity = Gravity.TOP | Gravity.START;
             ulp.x = MainActivity.clamp(lp.x + lp.width - estW - MainActivity.dp(ctx, 4), 0, Math.max(0, dm.widthPixels - estW));
             ulp.y = MainActivity.clamp(lp.y + MainActivity.dp(ctx, 4), statusH, Math.max(statusH, dm.heightPixels - MainActivity.dp(ctx, 36)));
+
+            // 轻点解锁，拖动可移开避免挡住下方按钮
+            final int slop = ViewConfiguration.get(ctx).getScaledTouchSlop();
+            badge.setOnTouchListener(new View.OnTouchListener() {
+                private float downRawX, downRawY;
+                private int startX, startY;
+                private boolean dragging;
+
+                @Override
+                public boolean onTouch(View v, MotionEvent e) {
+                    switch (e.getActionMasked()) {
+                        case MotionEvent.ACTION_DOWN:
+                            downRawX = e.getRawX();
+                            downRawY = e.getRawY();
+                            startX = ulp.x;
+                            startY = ulp.y;
+                            dragging = false;
+                            return true;
+                        case MotionEvent.ACTION_MOVE: {
+                            float dx = e.getRawX() - downRawX;
+                            float dy = e.getRawY() - downRawY;
+                            if (!dragging && (Math.abs(dx) > slop || Math.abs(dy) > slop)) {
+                                dragging = true;
+                            }
+                            if (dragging) {
+                                DisplayMetrics curDm = ctx.getResources().getDisplayMetrics();
+                                int bw = Math.max(v.getWidth(), MainActivity.dp(ctx, 60));
+                                int bh = Math.max(v.getHeight(), MainActivity.dp(ctx, 28));
+                                ulp.x = MainActivity.clamp(startX + Math.round(dx), 0, Math.max(0, curDm.widthPixels - bw));
+                                ulp.y = MainActivity.clamp(startY + Math.round(dy), statusH, Math.max(statusH, curDm.heightPixels - bh));
+                                try {
+                                    wm.updateViewLayout(badge, ulp);
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                            return true;
+                        }
+                        case MotionEvent.ACTION_UP:
+                            if (!dragging) {
+                                setClickThroughLocked(false);
+                            }
+                            return true;
+                        default:
+                            return true;
+                    }
+                }
+            });
             try {
                 wm.addView(badge, ulp);
                 unlockBadgeView = badge;

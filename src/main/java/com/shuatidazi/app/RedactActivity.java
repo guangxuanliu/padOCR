@@ -528,6 +528,11 @@ public class RedactActivity extends Activity {
         if ((keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT) && canvasView != null) {
             canvasView.setShiftHeld(true);
         }
+        if (keyCode == KeyEvent.KEYCODE_Z && event != null && event.isCtrlPressed()
+                && !event.isAltPressed() && canvasView != null) {
+            canvasView.undo();
+            return true;
+        }
         if (canvasView != null && canvasView.getTool() == TOOL_CROP) {
             if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
                 confirmCurrentCrop();
@@ -2434,7 +2439,7 @@ public class RedactActivity extends Activity {
         }
 
         private static int toHighlighterColor(int rgbColor) {
-            return Color.argb(95, Color.red(rgbColor), Color.green(rgbColor), Color.blue(rgbColor));
+            return Color.argb(85, Color.red(rgbColor), Color.green(rgbColor), Color.blue(rgbColor));
         }
 
         private float computeTextSizePx(int level) {

@@ -23,6 +23,7 @@ public class ModelStore {
     private static final String KEY_MODELS_JSON = "ocr_models_v1";
     private static final String KEY_MIGRATED_V19 = "migrated_model_preset_v19";
     private static final String KEY_MIGRATED_V20 = "migrated_model_preset_v20";
+    private static final String KEY_MIGRATED_V22 = "migrated_model_preset_v22";
 
     public static class ProviderConfig {
         public String id;
@@ -95,13 +96,13 @@ public class ModelStore {
         list.add(new ModelItem(PROVIDER_MODELSCOPE, "Qwen/Qwen3.5-122B-A10B",
                 "Qwen3.5-122B", "疑难重识·超大杯", false, true, false, false));
 
-        // 2. 智谱开放平台 (BigModel)
-        list.add(new ModelItem(PROVIDER_ZHIPU, "glm-4.6v-flash",
-                "glm-4.6v-flash", "免费兜底·关思考更稳", false, true, true, false));
-        list.add(new ModelItem(PROVIDER_ZHIPU, "glm-4.1v-thinking-flash",
-                "glm-4.1v-flash", "免费备选", false, false, true, false));
+        // 2. 智谱开放平台 (BigModel) — 4v / 4.1v 稳定性高排在前面，4.6v 容易并发繁忙放后面兜底
         list.add(new ModelItem(PROVIDER_ZHIPU, "glm-4v-flash",
-                "glm-4v-flash", "免费极速", false, false, true, false));
+                "glm-4v-flash", "免费极速·高可用", false, false, true, false));
+        list.add(new ModelItem(PROVIDER_ZHIPU, "glm-4.1v-thinking-flash",
+                "glm-4.1v-flash", "免费主力·识别稳", false, false, true, false));
+        list.add(new ModelItem(PROVIDER_ZHIPU, "glm-4.6v-flash",
+                "glm-4.6v-flash", "免费备选·易繁忙", false, true, true, false));
 
         // 3. 硅基流动 (SiliconFlow) - 排在最后兜底
         list.add(new ModelItem(PROVIDER_SILICONFLOW, "PaddlePaddle/PaddleOCR-VL-1.5",
@@ -220,6 +221,7 @@ public class ModelStore {
     public static List<ModelItem> loadModels(Context ctx) {
         ensureMigratedV19(ctx);
         ensureMigratedV20(ctx);
+        ensureMigratedV22(ctx);
         return loadModelsRaw(ctx);
     }
 
@@ -356,6 +358,31 @@ public class ModelStore {
         String sel = sp.getString(OcrRouter.KEY_SELECTED_ROUTE, "").trim();
         if ((PROVIDER_SILICONFLOW + ":THUDM/GLM-4.1V-9B-Thinking").equalsIgnoreCase(sel)) {
             sp.edit().putString(OcrRouter.KEY_SELECTED_ROUTE, OcrRouter.ROUTE_AUTO).apply();
+        }
+    }
+
+    /** 将易繁忙的 glm-4.6v-flash 顺延至智谱其余免费模型之后，提升默认识别与测速成功率。 */
+    private static synchronized void ensureMigratedV22(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        if (sp.getBoolean(KEY_MIGRATED_V22, false)) return;
+        sp.edit().putBoolean(KEY_MIGRATED_V22, true).apply();
+
+        List<ModelItem> curModels = loadModelsRaw(ctx);
+        int idx46 = -1;
+        int lastZhipuIdx = -1;
+        for (int i = 0; i < curModels.size(); i++) {
+            ModelItem m = curModels.get(i);
+            if (PROVIDER_ZHIPU.equalsIgnoreCase(m.providerId)) {
+                lastZhipuIdx = i;
+                if ("glm-4.6v-flash".equalsIgnoreCase(m.modelId)) {
+                    idx46 = i;
+                }
+            }
+        }
+        if (idx46 >= 0 && lastZhipuIdx > idx46) {
+            ModelItem m46 = curModels.remove(idx46);
+            curModels.add(lastZhipuIdx, m46);
+            saveModels(ctx, curModels);
         }
     }
 

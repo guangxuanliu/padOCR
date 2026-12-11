@@ -826,11 +826,21 @@ public final class HealthReminder {
         Toast.makeText(app, "🔔「" + endedLabel + "」时间到，请注意交卷！已恢复久坐提醒", Toast.LENGTH_LONG).show();
     }
 
+    /** 供设置页开启提示音开关时即时试听。 */
+    public static void playGentleChimePreview(Context ctx) {
+        if (ctx == null) return;
+        playGentleChimeWithContext(ctx.getApplicationContext());
+    }
+
     /** 轻柔提示音 + 短震动（遵守静音模式，使用原生 ToneGenerator，零依赖）。 */
     private static void playGentleChime() {
-        if (app == null) return;
+        playGentleChimeWithContext(app);
+    }
+
+    private static void playGentleChimeWithContext(Context ctx) {
+        if (ctx == null) return;
         try {
-            AudioManager am = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
+            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
             int ringer = am != null ? am.getRingerMode() : AudioManager.RINGER_MODE_NORMAL;
             if (ringer == AudioManager.RINGER_MODE_NORMAL) {
                 final ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55);
@@ -840,7 +850,7 @@ public final class HealthReminder {
                 }, 600L);
             }
             if (ringer != AudioManager.RINGER_MODE_SILENT) {
-                Vibrator vib = (Vibrator) app.getSystemService(Context.VIBRATOR_SERVICE);
+                Vibrator vib = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
                 if (vib != null && vib.hasVibrator()) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         vib.vibrate(VibrationEffect.createOneShot(180L, VibrationEffect.DEFAULT_AMPLITUDE));

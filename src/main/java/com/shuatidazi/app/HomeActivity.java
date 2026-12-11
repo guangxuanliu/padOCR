@@ -47,12 +47,20 @@ public class HomeActivity extends Activity {
         int pad = UiKit.dp(this, 16);
         body.setPadding(pad, UiKit.dp(this, 22), pad, UiKit.dp(this, 24));
 
-        // 标题 + 快捷截屏入口
+        // 标题 + 快捷键速查 + 快捷截屏入口
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
         titleRow.addView(UiKit.text(this, "刷题搭子", 26, UiKit.textMain(this), true),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button btnShortcuts = UiKit.pillButton(this, "⌨️ 快捷键", UiKit.bgCard(this), UiKit.textBody(this), UiKit.border(this));
+        btnShortcuts.setOnClickListener(v -> AboutActivity.showShortcutsDialog(this));
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34));
+        scLp.rightMargin = UiKit.dp(this, 8);
+        titleRow.addView(btnShortcuts, scLp);
+
         Button btnQuickShot = UiKit.pillButton(this, "📸 区域截屏", UiKit.bluePillBg(this), UiKit.bluePillText(this), UiKit.blueSoftStroke(this));
         btnQuickShot.setOnClickListener(v -> ShortcutAccessibilityService.triggerAreaScreenshotFromUi(this));
         titleRow.addView(btnQuickShot, new LinearLayout.LayoutParams(
@@ -94,7 +102,7 @@ public class HomeActivity extends Activity {
         menu.addView(divider());
         menu.addView(menuRow("⏳", "倒数日", "星标主目标 · 备考进度 · 桌面小部件", CountdownActivity.class));
         menu.addView(divider());
-        menu.addView(menuRow("ℹ️", "关于", "版本信息 · 功能简介 · 使用方法", AboutActivity.class));
+        menu.addView(menuRow("ℹ️", "关于与快捷键", "快捷键速查 · 手势说明 · 版本信息", AboutActivity.class));
 
         if (twoCol) {
             // 平板横屏双栏清爽排版

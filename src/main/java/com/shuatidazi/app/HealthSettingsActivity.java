@@ -78,7 +78,10 @@ public class HealthSettingsActivity extends Activity {
         c1.addView(UiKit.hairline(this, 0));
         swEyeCare = UiKit.addSwitchRow(this, c1, "护眼 20-20-20 轻提醒", "每 20 分钟悬浮球温和闪烁 20 秒提醒远眺", c.eyeCare20, null);
         c1.addView(UiKit.hairline(this, 0));
-        swRestSound = UiKit.addSwitchRow(this, c1, "休息 / 模考结束轻柔提示音", "离座远眺或考场倒计时结束时轻响与短震动（静音模式不发声）", c.restEndSound, null);
+        swRestSound = UiKit.addSwitchRow(this, c1, "休息 / 模考结束轻柔提示音", "离座远眺或考场倒计时结束时轻响与短震动（静音模式不发声）", c.restEndSound,
+                checked -> {
+                    if (checked) HealthReminder.playGentleChimePreview(this);
+                });
         c1.addView(UiKit.hairline(this, 0));
         swAlt = UiKit.addSwitchRow(this, c1, "交替推荐坐姿与站立学习", "每完成一轮休息后自动切换建议姿势", c.postureAlt, null);
 

@@ -312,7 +312,8 @@ public class OcrRouter {
         payload.put("max_tokens", 4096);
         payload.put("temperature", 0.3);
         payload.put("stream", true);
-        if (PROVIDER_ZHIPU.equals(route.providerId)) {
+        if (PROVIDER_ZHIPU.equals(route.providerId)
+                && (route.disableThinking || route.modelId.toLowerCase(Locale.ROOT).startsWith("glm-4.6v"))) {
             JSONObject thinkingObj = new JSONObject();
             thinkingObj.put("type", "disabled");
             payload.put("thinking", thinkingObj);
@@ -546,7 +547,7 @@ public class OcrRouter {
         return u + "/models";
     }
 
-    /** 测试渠道 API Key 与连通性，成功返回耗时与验证说明，失败抛 ApiException。 */
+    /** 测试渠道 API Key 与连通性（遇到某模型并发繁忙自动顺延测试该渠道其余可用模型）。 */
     public static String testProviderConnection(
             String providerId,
             String baseUrl,
@@ -562,89 +563,110 @@ public class OcrRouter {
         if (url == null || url.isEmpty()) {
             throw new ApiException("请先填写接口地址 (Base URL)", false, false);
         }
-        String testModel = (preferredModelId != null && !preferredModelId.trim().isEmpty())
-                ? preferredModelId.trim() : "";
-        if (testModel.isEmpty() && cfg != null) {
+
+        List<String> testCandidates = new ArrayList<>();
+        if (preferredModelId != null && !preferredModelId.trim().isEmpty()) {
+            testCandidates.add(preferredModelId.trim());
+        }
+        // 智谱优先使用高可用的 glm-4v-flash / glm-4.1v-thinking-flash 测速，避开易繁忙的 4.6v
+        if (PROVIDER_ZHIPU.equalsIgnoreCase(providerId)) {
+            if (!testCandidates.contains("glm-4v-flash")) testCandidates.add("glm-4v-flash");
+            if (!testCandidates.contains("glm-4.1v-thinking-flash")) testCandidates.add("glm-4.1v-thinking-flash");
+        }
+        if (cfg != null) {
             for (ModelStore.ModelItem m : cfg.models) {
-                if (providerId.equalsIgnoreCase(m.providerId) && !m.dedicatedOcr) {
-                    testModel = m.modelId;
-                    break;
+                if (providerId.equalsIgnoreCase(m.providerId) && !m.dedicatedOcr
+                        && !testCandidates.contains(m.modelId)) {
+                    testCandidates.add(m.modelId);
                 }
             }
-            if (testModel.isEmpty()) {
-                for (ModelStore.ModelItem m : cfg.models) {
-                    if (providerId.equalsIgnoreCase(m.providerId)) {
-                        testModel = m.modelId;
-                        break;
-                    }
+            for (ModelStore.ModelItem m : cfg.models) {
+                if (providerId.equalsIgnoreCase(m.providerId) && !testCandidates.contains(m.modelId)) {
+                    testCandidates.add(m.modelId);
                 }
             }
         }
 
         long t0 = System.currentTimeMillis();
-        // 若无可用非 OCR 模型，则回退尝试 GET /models 验证
-        if (testModel.isEmpty()) {
+        if (testCandidates.isEmpty()) {
             List<String> list = fetchModelsList(url, apiKey.trim());
             long ms = System.currentTimeMillis() - t0;
             return "连接成功（" + ms + "ms，拉取到 " + list.size() + " 个模型）";
         }
 
         String endpoint = normalizeChatCompletionsUrl(url);
-        JSONObject payload = new JSONObject();
-        payload.put("model", testModel);
-        payload.put("max_tokens", 8);
-        payload.put("temperature", 0.0);
-        if (PROVIDER_ZHIPU.equals(providerId)) {
-            JSONObject thinkingObj = new JSONObject();
-            thinkingObj.put("type", "disabled");
-            payload.put("thinking", thinkingObj);
-        }
-        JSONArray messages = new JSONArray();
-        JSONObject msg = new JSONObject();
-        msg.put("role", "user");
-        msg.put("content", "hi");
-        messages.put(msg);
-        payload.put("messages", messages);
+        Exception lastErr = null;
+        int maxTries = Math.min(3, testCandidates.size());
 
-        HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
-        try {
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(12000);
-            conn.setReadTimeout(20000);
-            conn.setUseCaches(false);
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Authorization", "Bearer " + apiKey.trim());
-            conn.setRequestProperty("Content-Type", "application/json");
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+        for (int i = 0; i < maxTries; i++) {
+            String testModel = testCandidates.get(i);
+            long reqStart = System.currentTimeMillis();
+            JSONObject payload = new JSONObject();
+            payload.put("model", testModel);
+            payload.put("max_tokens", 8);
+            payload.put("temperature", 0.0);
+            if (PROVIDER_ZHIPU.equals(providerId) && testModel.toLowerCase(Locale.ROOT).startsWith("glm-4.6v")) {
+                JSONObject thinkingObj = new JSONObject();
+                thinkingObj.put("type", "disabled");
+                payload.put("thinking", thinkingObj);
             }
-            int code = conn.getResponseCode();
-            long ms = System.currentTimeMillis() - t0;
-            if (code == 200) {
-                readStream(conn.getInputStream());
-                return "连接正常 · " + ms + "ms（模型 " + testModel + "）";
-            }
-            String errBody = readStream(conn.getErrorStream());
-            // 专用 OCR 模型可能拒收纯文本消息，若返回 400 但非 401/403，改用 /models 复核 Key
-            if (code == 400) {
-                try {
-                    List<String> list = fetchModelsList(url, apiKey.trim());
-                    return "鉴权通过 · " + (System.currentTimeMillis() - t0) + "ms（可用模型 " + list.size() + " 个）";
-                } catch (Exception ignored) {
+            JSONArray messages = new JSONArray();
+            JSONObject msg = new JSONObject();
+            msg.put("role", "user");
+            msg.put("content", "hi");
+            messages.put(msg);
+            payload.put("messages", messages);
+
+            HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
+            try {
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(12000);
+                conn.setReadTimeout(20000);
+                conn.setUseCaches(false);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Authorization", "Bearer " + apiKey.trim());
+                conn.setRequestProperty("Content-Type", "application/json");
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
                 }
+                int code = conn.getResponseCode();
+                long ms = System.currentTimeMillis() - reqStart;
+                if (code == 200) {
+                    readStream(conn.getInputStream());
+                    return "连接正常 · " + ms + "ms（模型 " + testModel + "）";
+                }
+                String errBody = readStream(conn.getErrorStream());
+                if (code == 401 || code == 403) {
+                    String hint = code == 401 ? "Key 无效或已过期 (401)" : "无访问权限 (403)";
+                    String brief = errBody == null ? "" : errBody.trim();
+                    if (brief.length() > 120) brief = brief.substring(0, 120) + "…";
+                    throw new ApiException(hint + (brief.isEmpty() ? "" : "\n" + brief), false, true);
+                }
+                if (isRetryableError(code, errBody) && i < maxTries - 1) {
+                    lastErr = new ApiException(testModel + " 繁忙(" + code + ")", true, false);
+                    continue;
+                }
+                // 专用 OCR 模型可能拒收纯文本消息，若返回 400 但非鉴权错，改用 /models 复核 Key
+                if (code == 400) {
+                    try {
+                        List<String> list = fetchModelsList(url, apiKey.trim());
+                        return "鉴权通过 · " + (System.currentTimeMillis() - t0) + "ms（可用模型 " + list.size() + " 个）";
+                    } catch (Exception ignored) {
+                    }
+                }
+                String hint = code == 429 ? "请求限流或额度不足 (429)" : "接口报错 (" + code + ")";
+                String brief = errBody == null ? "" : errBody.trim();
+                if (brief.length() > 140) brief = brief.substring(0, 140) + "…";
+                lastErr = new ApiException(testModel + " " + hint + (brief.isEmpty() ? "" : "\n" + brief), false, false);
+                if (i == maxTries - 1) throw lastErr;
+            } catch (SocketTimeoutException ste) {
+                lastErr = new ApiException(testModel + " 连接超时，请检查网络或接口地址", true, false);
+                if (i == maxTries - 1) throw lastErr;
+            } finally {
+                conn.disconnect();
             }
-            String hint = code == 401 ? "Key 无效或已过期 (401)"
-                    : code == 403 ? "无访问权限 (403)"
-                    : code == 429 ? "请求限流或额度不足 (429)"
-                    : "接口报错 (" + code + ")";
-            String brief = errBody == null ? "" : errBody.trim();
-            if (brief.length() > 140) brief = brief.substring(0, 140) + "…";
-            throw new ApiException(hint + (brief.isEmpty() ? "" : "\n" + brief), false, code == 401 || code == 403);
-        } catch (SocketTimeoutException ste) {
-            throw new ApiException("连接超时，请检查网络或接口地址", true, false);
-        } finally {
-            conn.disconnect();
         }
+        throw (lastErr != null) ? lastErr : new ApiException("连接测试失败", false, false);
     }
 
     /** 拉取 OpenAI 兼容渠道的 /v1/models 模型 ID 列表。 */
