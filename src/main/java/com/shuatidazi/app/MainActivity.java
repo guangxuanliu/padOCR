@@ -26,6 +26,7 @@ import android.text.TextWatcher;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -49,6 +50,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
@@ -98,6 +100,21 @@ public class MainActivity extends Activity {
         void dismiss();
     }
 
+    private interface BannerFeedback {
+        void show(boolean success, boolean warn, String msg,
+                  String act1Label, Runnable act1,
+                  String act2Label, Runnable act2,
+                  long autoHideMs);
+    }
+
+    private interface ExplainLauncher {
+        void launch(int mode, String explicitSource);
+    }
+
+    private interface StringAction {
+        void run(String value);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -116,27 +133,6 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != REQ_CONFIGURE) return;
-        // 0.5 来自悬浮球「🕘 上次识别」的快捷回看
-        if (intent != null && intent.getBooleanExtra(EXTRA_REOPEN_HISTORY, false)) {
-            OcrHistoryStore.Entry latest = OcrHistoryStore.getLatest();
-            if (latest == null) {
-                Toast.makeText(this, "暂无最近识别历史", Toast.LENGTH_SHORT).show();
-                finish();
-                return;
-            }
-            OcrRouter.Config cfg0 = OcrRouter.loadConfig(this);
-            OcrRouter.Route route = OcrRouter.findRouteByKey(latest.routeKey, cfg0);
-            if (route == null) {
-                List<OcrRouter.Route> cands = OcrRouter.buildCandidateRoutes(cfg0, true);
-                if (!cands.isEmpty()) route = cands.get(0);
-            }
-            if (route == null) {
-                List<OcrRouter.Route> all = OcrRouter.getAllConfiguredRoutes(cfg0);
-                if (!all.isEmpty()) route = all.get(0);
-            }
-            showFloatingVerifyWindow(latest.text, route, null, cfg0);
-            return;
-        }
 
         OcrRouter.Config cfg = OcrRouter.loadConfig(this);
         if ((pendingImageUri != null || pendingLocalPath != null) && cfg.hasAnyConfiguredProvider()) {
@@ -1022,6 +1018,49 @@ public class MainActivity extends Activity {
         editorCol.addView(retryStatusBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        // 2.1b 浮窗内嵌即时反馈条（用于生词本收藏/提示等，不受系统后台 Toast 拦截影响）
+        final LinearLayout vocabBanner = new LinearLayout(ctx);
+        vocabBanner.setOrientation(LinearLayout.HORIZONTAL);
+        vocabBanner.setGravity(Gravity.CENTER_VERTICAL);
+        vocabBanner.setPadding(dp(ctx, 10), dp(ctx, 6), dp(ctx, 6), dp(ctx, 6));
+        vocabBanner.setVisibility(View.GONE);
+
+        final TextView tvVocabBanner = new TextView(ctx);
+        tvVocabBanner.setTextSize(12f);
+        tvVocabBanner.setMaxLines(2);
+        tvVocabBanner.setEllipsize(TextUtils.TruncateAt.END);
+        vocabBanner.addView(tvVocabBanner, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final Button btnVocabBannerAct1 = UiKit.pillButton(ctx, "", UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+        btnVocabBannerAct1.setTextSize(11f);
+        btnVocabBannerAct1.setPadding(dp(ctx, 8), 0, dp(ctx, 8), 0);
+        btnVocabBannerAct1.setVisibility(View.GONE);
+        LinearLayout.LayoutParams vb1Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 24));
+        vb1Lp.leftMargin = dp(ctx, 6);
+        vocabBanner.addView(btnVocabBannerAct1, vb1Lp);
+
+        final Button btnVocabBannerAct2 = UiKit.pillButton(ctx, "", UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+        btnVocabBannerAct2.setTextSize(11f);
+        btnVocabBannerAct2.setPadding(dp(ctx, 8), 0, dp(ctx, 8), 0);
+        btnVocabBannerAct2.setVisibility(View.GONE);
+        LinearLayout.LayoutParams vb2Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 24));
+        vb2Lp.leftMargin = dp(ctx, 4);
+        vocabBanner.addView(btnVocabBannerAct2, vb2Lp);
+
+        TextView btnCloseVocabBanner = new TextView(ctx);
+        btnCloseVocabBanner.setText("✕");
+        btnCloseVocabBanner.setTextColor(Color.parseColor(UiKit.textMuted(ctx)));
+        btnCloseVocabBanner.setTextSize(12.5f);
+        btnCloseVocabBanner.setPadding(dp(ctx, 6), dp(ctx, 2), dp(ctx, 4), dp(ctx, 2));
+        btnCloseVocabBanner.setOnClickListener(v -> vocabBanner.setVisibility(View.GONE));
+        vocabBanner.addView(btnCloseVocabBanner);
+
+        editorCol.addView(vocabBanner, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         // 2.2 纯净无边框文本编辑区
         final EditText etResult = new EditText(ctx);
         etResult.setText(initialText);
@@ -1049,6 +1088,16 @@ public class MainActivity extends Activity {
         tvTapSelected.setSingleLine(true);
         tvTapSelected.setEllipsize(TextUtils.TruncateAt.END);
         tapHintRow.addView(tvTapSelected, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final Button btnTapVocab = UiKit.pillButton(ctx, "+ 生词本", UiKit.amberSoftBg(ctx), UiKit.amberText(ctx), UiKit.amberSoftStroke(ctx));
+        btnTapVocab.setTextSize(11f);
+        btnTapVocab.setPadding(dp(ctx, 9), 0, dp(ctx, 9), 0);
+        btnTapVocab.setVisibility(View.GONE);
+        LinearLayout.LayoutParams tvbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 24));
+        tvbLp.leftMargin = dp(ctx, 6);
+        tvbLp.rightMargin = dp(ctx, 2);
+        tapHintRow.addView(btnTapVocab, tvbLp);
+
         TextView btnClearTap = UiKit.text(ctx, "清空", 11.5f, UiKit.blueText(ctx), true);
         btnClearTap.setPadding(dp(ctx, 8), dp(ctx, 2), dp(ctx, 4), dp(ctx, 2));
         tapHintRow.addView(btnClearTap);
@@ -1081,7 +1130,7 @@ public class MainActivity extends Activity {
         erLp.rightMargin = dp(ctx, 6);
         explainTopBar.addView(btnExplainRoleSwitch, erLp);
 
-        Button btnSaveExplainVocab = UiKit.pillButton(ctx, "+ 生词本", UiKit.amberSoftBg(ctx), UiKit.amberText(ctx), UiKit.amberSoftStroke(ctx));
+        final Button btnSaveExplainVocab = UiKit.pillButton(ctx, "+ 生词本", UiKit.amberSoftBg(ctx), UiKit.amberText(ctx), UiKit.amberSoftStroke(ctx));
         btnSaveExplainVocab.setTextSize(11f);
         LinearLayout.LayoutParams sevLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 25));
         sevLp.rightMargin = dp(ctx, 6);
@@ -1213,19 +1262,167 @@ public class MainActivity extends Activity {
             return full.trim();
         };
 
+        final java.util.function.Supplier<String> getVocabCandidateWord = () -> {
+            String raw = explainShowing[0] ? lastExplainSourceRef[0] : getSelectedOrAll.get();
+            return VocabStore.normalizeWord(raw);
+        };
+
+        final int[] vocabBannerSeq = {0};
+        final String[] pendingVocabAutoSyncWord = {""};
+        final String[] lastJustSavedWord = {""};
+        final long[] lastJustSavedAt = {0L};
+        final Runnable[] exitExplainRef = new Runnable[1];
+        final Runnable[] enterTapWordModeRef = new Runnable[1];
+        final ExplainLauncher[] explainLauncherRef = new ExplainLauncher[1];
+        final List<TextView> tapChipViews = new ArrayList<>();
+
+        final BannerFeedback showVocabBanner = (success, warn, msg, act1Label, act1, act2Label, act2, autoHideMs) -> {
+            final int seq = ++vocabBannerSeq[0];
+            String bg = success ? UiKit.greenSoftBg(ctx) : (warn ? UiKit.amberSoftBg(ctx) : UiKit.blueSoftBg(ctx));
+            String fg = success ? UiKit.greenText(ctx) : (warn ? UiKit.amberText(ctx) : UiKit.blueText(ctx));
+            vocabBanner.setBackgroundColor(Color.parseColor(bg));
+            tvVocabBanner.setTextColor(Color.parseColor(fg));
+            tvVocabBanner.setText(msg);
+
+            if (act1Label != null && !act1Label.isEmpty() && act1 != null) {
+                btnVocabBannerAct1.setText(act1Label);
+                btnVocabBannerAct1.setVisibility(View.VISIBLE);
+                btnVocabBannerAct1.setOnClickListener(v -> {
+                    vocabBanner.setVisibility(View.GONE);
+                    act1.run();
+                });
+            } else {
+                btnVocabBannerAct1.setVisibility(View.GONE);
+                btnVocabBannerAct1.setOnClickListener(null);
+            }
+
+            if (act2Label != null && !act2Label.isEmpty() && act2 != null) {
+                btnVocabBannerAct2.setText(act2Label);
+                btnVocabBannerAct2.setVisibility(View.VISIBLE);
+                btnVocabBannerAct2.setOnClickListener(v -> {
+                    vocabBanner.setVisibility(View.GONE);
+                    act2.run();
+                });
+            } else {
+                btnVocabBannerAct2.setVisibility(View.GONE);
+                btnVocabBannerAct2.setOnClickListener(null);
+            }
+
+            vocabBanner.setVisibility(View.VISIBLE);
+            vocabBanner.setAlpha(0f);
+            vocabBanner.animate().alpha(1f).setDuration(140L).start();
+
+            if (autoHideMs > 0L) {
+                mainHandler.postDelayed(() -> {
+                    if (!dismissed[0] && vocabBannerSeq[0] == seq) {
+                        vocabBanner.setVisibility(View.GONE);
+                    }
+                }, autoHideMs);
+            }
+        };
+
+        final Runnable openVocabBook = () -> {
+            try {
+                Intent i = new Intent(ctx, VocabActivity.class);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(i);
+            } catch (Throwable ignored) {
+            }
+            closeWindow.run();
+        };
+
+        final Runnable refreshTapChipStyles = () -> {
+            if (tapChipViews.isEmpty()) return;
+            Set<String> savedLower = new HashSet<>();
+            for (VocabStore.Entry ve : VocabStore.load(ctx)) {
+                savedLower.add(ve.word.toLowerCase(Locale.ROOT));
+            }
+            for (int i = 0; i < tapChipViews.size() && i < tapTokens.size(); i++) {
+                TextView chip = tapChipViews.get(i);
+                boolean sel = selectedTokenIndices.contains(i);
+                if (sel) {
+                    chip.setBackground(UiKit.rounded(ctx, UiKit.BLUE, 8, null));
+                    chip.setTextColor(Color.WHITE);
+                } else {
+                    boolean inVocab = savedLower.contains(VocabStore.normalizeWord(tapTokens.get(i)).toLowerCase(Locale.ROOT));
+                    if (inVocab) {
+                        chip.setBackground(UiKit.rounded(ctx, UiKit.greenSoftBg(ctx), 8, UiKit.greenSoftStroke(ctx)));
+                        chip.setTextColor(Color.parseColor(UiKit.greenText(ctx)));
+                    } else {
+                        chip.setBackground(UiKit.rounded(ctx, UiKit.bgSurface(ctx), 8, UiKit.border(ctx)));
+                        chip.setTextColor(Color.parseColor(UiKit.textMain(ctx)));
+                    }
+                }
+            }
+        };
+
+        final Runnable refreshVocabButtons = () -> {
+            String cand = getVocabCandidateWord.get();
+            VocabStore.Entry existing = (!cand.isEmpty() && cand.length() <= 80)
+                    ? VocabStore.findByWord(ctx, cand)
+                    : null;
+            boolean hasRicherExplain = false;
+            if (existing != null && cand.equalsIgnoreCase(VocabStore.normalizeWord(lastExplainSourceRef[0]))
+                    && !lastExplainResultRef[0].trim().isEmpty()) {
+                String[] meta = VocabStore.parseWordMetaFromExplain(cand, lastExplainResultRef[0]);
+                hasRicherExplain = (!meta[0].isEmpty() && existing.phonetic.isEmpty())
+                        || (!meta[1].isEmpty() && existing.meaning.isEmpty());
+            }
+
+            final String mainLabel;
+            final String tapLabel;
+            final String bg;
+            final String fg;
+            final String stroke;
+            if (existing != null && hasRicherExplain) {
+                mainLabel = "↻ 补全释义";
+                tapLabel = "↻ 补释义";
+                bg = UiKit.blueSoftBg(ctx);
+                fg = UiKit.blueText(ctx);
+                stroke = UiKit.blueSoftStroke(ctx);
+            } else if (existing != null) {
+                mainLabel = "✓ 已在生词本";
+                tapLabel = "✓ 已收藏";
+                bg = UiKit.greenSoftBg(ctx);
+                fg = UiKit.greenText(ctx);
+                stroke = UiKit.greenSoftStroke(ctx);
+            } else {
+                mainLabel = "+ 生词本";
+                tapLabel = "+ 收藏";
+                bg = UiKit.amberSoftBg(ctx);
+                fg = UiKit.amberText(ctx);
+                stroke = UiKit.amberSoftStroke(ctx);
+            }
+
+            btnAddVocab.setText(mainLabel);
+            btnAddVocab.setBackground(UiKit.rounded(ctx, bg, 18, stroke));
+            btnAddVocab.setTextColor(Color.parseColor(fg));
+
+            btnSaveExplainVocab.setText(mainLabel);
+            btnSaveExplainVocab.setBackground(UiKit.rounded(ctx, bg, 18, stroke));
+            btnSaveExplainVocab.setTextColor(Color.parseColor(fg));
+
+            btnTapVocab.setText(tapLabel);
+            btnTapVocab.setBackground(UiKit.rounded(ctx, bg, 18, stroke));
+            btnTapVocab.setTextColor(Color.parseColor(fg));
+            btnTapVocab.setVisibility(selectedTokenIndices.isEmpty() ? View.GONE : View.VISIBLE);
+        };
+
         final Runnable updateTapSelectedSummary = () -> {
             if (selectedTokenIndices.isEmpty()) {
-                tvTapSelected.setText("轻点英文词块选取（支持连点多个词）");
+                tvTapSelected.setText("轻点英文词块选取（绿底为已收藏）");
                 tvTapSelected.setTextColor(Color.parseColor(UiKit.textSub(ctx)));
             } else {
                 tvTapSelected.setText("已选：" + getSelectedOrAll.get());
                 tvTapSelected.setTextColor(Color.parseColor(UiKit.blueText(ctx)));
             }
+            refreshVocabButtons.run();
         };
 
         final Runnable rebuildTapWordChips = () -> {
             wordFlow.removeAllViews();
             tapTokens.clear();
+            tapChipViews.clear();
             selectedTokenIndices.clear();
             String text = etResult.getText().toString();
             Matcher m = Pattern.compile("[A-Za-z]+(?:['’\\-][A-Za-z]+)*|[\\u4E00-\\u9FFF]+|\\d+(?:\\.\\d+)?").matcher(text);
@@ -1236,24 +1433,21 @@ public class MainActivity extends Activity {
                 final TextView chip = new TextView(ctx);
                 chip.setText(tok);
                 chip.setTextSize(14f);
-                chip.setTextColor(Color.parseColor(UiKit.textMain(ctx)));
                 chip.setPadding(dp(ctx, 8), dp(ctx, 5), dp(ctx, 8), dp(ctx, 5));
-                chip.setBackground(UiKit.rounded(ctx, UiKit.bgSurface(ctx), 8, UiKit.border(ctx)));
                 chip.setOnClickListener(v -> {
                     if (selectedTokenIndices.contains(tokenIdx)) {
                         selectedTokenIndices.remove(tokenIdx);
-                        chip.setBackground(UiKit.rounded(ctx, UiKit.bgSurface(ctx), 8, UiKit.border(ctx)));
-                        chip.setTextColor(Color.parseColor(UiKit.textMain(ctx)));
                     } else {
                         selectedTokenIndices.add(tokenIdx);
-                        chip.setBackground(UiKit.rounded(ctx, UiKit.BLUE, 8, null));
-                        chip.setTextColor(Color.WHITE);
                     }
+                    refreshTapChipStyles.run();
                     updateTapSelectedSummary.run();
                 });
+                tapChipViews.add(chip);
                 wordFlow.addView(chip);
                 if (tapTokens.size() >= 220) break;
             }
+            refreshTapChipStyles.run();
             updateTapSelectedSummary.run();
         };
 
@@ -1319,29 +1513,254 @@ public class MainActivity extends Activity {
             TtsHelper.speak(ctx, toRead);
         });
 
-        // 存入生词本操作
-        final Runnable saveCurrentToVocab = () -> {
-            String word = explainShowing[0] ? lastExplainSourceRef[0] : getSelectedOrAll.get();
-            if (word == null) word = "";
-            word = word.trim();
+        // 浮窗内嵌生词快编面板（支持编辑、查重、移出、直达生词本，兼容系统悬浮窗）
+        final StringAction[] showVocabQuickEditorRef = new StringAction[1];
+        showVocabQuickEditorRef[0] = prefillRaw -> {
+            hideModelMenu.run();
+            popupList.removeAllViews();
+
+            String norm = VocabStore.normalizeWord(prefillRaw);
+            if (norm.length() > 80) norm = "";
+            final VocabStore.Entry existing = norm.isEmpty() ? null : VocabStore.findByWord(ctx, norm);
+            String explainForWord = (!norm.isEmpty() && norm.equalsIgnoreCase(VocabStore.normalizeWord(lastExplainSourceRef[0])))
+                    ? lastExplainResultRef[0] : "";
+            String[] parsedMeta = VocabStore.parseWordMetaFromExplain(norm, explainForWord);
+
+            LinearLayout head = new LinearLayout(ctx);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.addView(UiKit.text(ctx,
+                    existing != null ? "📖 已在生词本中（可直接编辑）" : "📖 添加到生词本",
+                    13.5f, UiKit.textMain(ctx), true),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView tvOpenBook = UiKit.text(ctx, "打开词本 ›", 12f, UiKit.blueText(ctx), true);
+            tvOpenBook.setPadding(dp(ctx, 8), dp(ctx, 2), dp(ctx, 2), dp(ctx, 2));
+            tvOpenBook.setOnClickListener(v -> {
+                popupOverlay.setVisibility(View.GONE);
+                openVocabBook.run();
+            });
+            head.addView(tvOpenBook);
+            popupList.addView(head, UiKit.matchWrap(ctx, 0));
+
+            popupList.addView(UiKit.text(ctx, "单词 / 短语", 11.5f, UiKit.textSub(ctx), true), UiKit.matchWrap(ctx, 8));
+            final EditText etW = UiKit.input(ctx, "输入英文单词或短语");
+            etW.setText(existing != null ? existing.word : norm);
+            popupList.addView(etW, UiKit.matchWrap(ctx, 4));
+
+            popupList.addView(UiKit.text(ctx, "音标（可选）", 11.5f, UiKit.textSub(ctx), true), UiKit.matchWrap(ctx, 8));
+            final EditText etPh = UiKit.input(ctx, "例如：/ˌhaɪpərˈtenʃn/");
+            String initPh = (existing != null && !existing.phonetic.isEmpty()) ? existing.phonetic : parsedMeta[0];
+            etPh.setText(initPh);
+            popupList.addView(etPh, UiKit.matchWrap(ctx, 4));
+
+            popupList.addView(UiKit.text(ctx, "释义 / 词根记忆（可选）", 11.5f, UiKit.textSub(ctx), true), UiKit.matchWrap(ctx, 8));
+            final EditText etM = UiKit.multilineInput(ctx, "可留空，稍后一键 AI 补全", 3);
+            String initM = (existing != null && !existing.meaning.isEmpty()) ? existing.meaning : parsedMeta[1];
+            etM.setText(initM);
+            popupList.addView(etM, UiKit.matchWrap(ctx, 4));
+
+            LinearLayout actRow = new LinearLayout(ctx);
+            actRow.setOrientation(LinearLayout.HORIZONTAL);
+            actRow.setGravity(Gravity.CENTER_VERTICAL);
+
+            Button btnSpeakPop = UiKit.pillButton(ctx, "🔊", UiKit.blueSoftBg(ctx), UiKit.blueText(ctx), UiKit.blueSoftStroke(ctx));
+            btnSpeakPop.setTextSize(12f);
+            btnSpeakPop.setOnClickListener(v -> {
+                String w = VocabStore.normalizeWord(etW.getText().toString());
+                if (!w.isEmpty()) TtsHelper.speak(ctx, w);
+            });
+            LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 30));
+            spLp.rightMargin = dp(ctx, 6);
+            actRow.addView(btnSpeakPop, spLp);
+
+            if (existing != null) {
+                Button btnRemovePop = UiKit.pillButton(ctx, "移出", UiKit.redSoftBg(ctx), UiKit.redText(ctx), UiKit.redSoftStroke(ctx));
+                btnRemovePop.setTextSize(11.5f);
+                btnRemovePop.setOnClickListener(v -> {
+                    VocabStore.removeByWord(ctx, existing.word);
+                    popupOverlay.setVisibility(View.GONE);
+                    refreshVocabButtons.run();
+                    refreshTapChipStyles.run();
+                    showVocabBanner.show(false, true, "已从生词本移出「" + existing.word + "」",
+                            "撤销", () -> {
+                                VocabStore.upsert(ctx, existing.word, existing.phonetic, existing.meaning);
+                                refreshVocabButtons.run();
+                                refreshTapChipStyles.run();
+                                showVocabBanner.show(true, false, "✓ 已恢复「" + existing.word + "」",
+                                        "查看词本", openVocabBook, null, null, 3500L);
+                            }, null, null, 4500L);
+                });
+                LinearLayout.LayoutParams rmLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 30));
+                rmLp.rightMargin = dp(ctx, 6);
+                actRow.addView(btnRemovePop, rmLp);
+            }
+
+            actRow.addView(new View(ctx), new LinearLayout.LayoutParams(0, 1, 1f));
+
+            Button btnCancelPop = UiKit.pillButton(ctx, "取消", UiKit.bgSubtle(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+            btnCancelPop.setTextSize(11.5f);
+            btnCancelPop.setOnClickListener(v -> popupOverlay.setVisibility(View.GONE));
+            LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 30));
+            ccLp.rightMargin = dp(ctx, 6);
+            actRow.addView(btnCancelPop, ccLp);
+
+            Button btnSavePop = UiKit.pillButton(ctx, "保存", UiKit.BLUE, "#FFFFFF", null);
+            btnSavePop.setTextSize(11.5f);
+            btnSavePop.setOnClickListener(v -> {
+                final String w = VocabStore.normalizeWord(etW.getText().toString());
+                if (w.isEmpty()) {
+                    etW.setHint("请先输入单词或短语");
+                    return;
+                }
+                String ph = etPh.getText().toString().trim();
+                String mTxt = etM.getText().toString().trim();
+                if (existing != null) {
+                    VocabStore.updateById(ctx, existing.id, w, ph, mTxt);
+                } else {
+                    VocabStore.upsert(ctx, w, ph, mTxt);
+                }
+                popupOverlay.setVisibility(View.GONE);
+                refreshVocabButtons.run();
+                refreshTapChipStyles.run();
+                showVocabBanner.show(true, false,
+                        (existing != null ? "✓ 已更新生词「" : "✓ 已加入生词本「") + w + "」",
+                        mTxt.isEmpty() ? "✨ AI补释义" : "编辑",
+                        mTxt.isEmpty() ? () -> {
+                            pendingVocabAutoSyncWord[0] = w;
+                            if (explainLauncherRef[0] != null) {
+                                explainLauncherRef[0].launch(OcrRouter.EXPLAIN_MODE_VOCAB, w);
+                            }
+                        } : () -> showVocabQuickEditorRef[0].run(w),
+                        "查看词本", openVocabBook, 4800L);
+            });
+            actRow.addView(btnSavePop, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 30)));
+            popupList.addView(actRow, UiKit.matchWrap(ctx, 12));
+
+            popupOverlay.setVisibility(View.VISIBLE);
+        };
+        final StringAction showVocabQuickEditor = showVocabQuickEditorRef[0];
+
+        // 存入生词本操作（带触觉/动效、按钮变色、内嵌反馈条、过长自动切点词与 AI 自动补全释义）
+        final java.util.function.Consumer<View> handleVocabClick = anchor -> {
+            if (anchor != null) {
+                try {
+                    anchor.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                } catch (Throwable ignored) {
+                }
+                anchor.animate().cancel();
+                anchor.animate().scaleX(1.08f).scaleY(1.08f).setDuration(85L)
+                        .withEndAction(() -> anchor.animate().scaleX(1f).scaleY(1f).setDuration(110L).start())
+                        .start();
+            }
+
+            final String word = getVocabCandidateWord.get();
             if (word.isEmpty()) {
-                Toast.makeText(ctx, "请先点选或选中要收藏的英文单词/短语", Toast.LENGTH_SHORT).show();
+                showVocabBanner.show(false, true, "请先点选或选中要收藏的单词/短语",
+                        "👆 点词", () -> { if (enterTapWordModeRef[0] != null) enterTapWordModeRef[0].run(); },
+                        "手动添加", () -> showVocabQuickEditor.run(""), 4500L);
                 return;
             }
             if (word.length() > 80) {
-                Toast.makeText(ctx, "选中内容过长，请先点击「👆 点词」选取具体单词或短语", Toast.LENGTH_LONG).show();
+                if (!explainShowing[0] && !tapWordMode[0] && enterTapWordModeRef[0] != null) {
+                    enterTapWordModeRef[0].run();
+                    showVocabBanner.show(false, true, "全文较长，已切至点词模式：轻点词块后再收藏",
+                            "手动添加", () -> showVocabQuickEditor.run(""),
+                            null, null, 6000L);
+                } else {
+                    showVocabBanner.show(false, true, "选中内容超过 80 字，请选具体单词或短语",
+                            explainShowing[0] ? "👆 去点词" : null,
+                            explainShowing[0] ? () -> {
+                                if (exitExplainRef[0] != null) exitExplainRef[0].run();
+                                if (enterTapWordModeRef[0] != null) enterTapWordModeRef[0].run();
+                            } : null,
+                            "手动添加", () -> showVocabQuickEditor.run(""), 5000L);
+                }
                 return;
             }
-            String explainForWord = word.equalsIgnoreCase(lastExplainSourceRef[0]) ? lastExplainResultRef[0] : "";
+
+            final VocabStore.Entry existing = VocabStore.findByWord(ctx, word);
+            final boolean isSameExplain = word.equalsIgnoreCase(VocabStore.normalizeWord(lastExplainSourceRef[0]));
+            String explainForWord = isSameExplain ? lastExplainResultRef[0] : "";
             String[] meta = VocabStore.parseWordMetaFromExplain(word, explainForWord);
+            boolean hasRicherMeta = existing != null && (
+                    (!meta[0].isEmpty() && existing.phonetic.isEmpty())
+                            || (!meta[1].isEmpty() && (existing.meaning.isEmpty() || !meta[1].equals(existing.meaning))));
+
+            if (existing != null && !hasRicherMeta) {
+                if (explaining[0] && isSameExplain) {
+                    pendingVocabAutoSyncWord[0] = word;
+                    showVocabBanner.show(false, false, "「" + word + "」已在生词本，讲解完成后自动同步释义",
+                            "查看词本", openVocabBook, null, null, 4500L);
+                    return;
+                }
+                // 防误双击：刚添加完 600ms 内重复点击仅保活成功提示，不误弹编辑框
+                if (word.equalsIgnoreCase(lastJustSavedWord[0]) && System.currentTimeMillis() - lastJustSavedAt[0] < 600L) {
+                    return;
+                }
+                showVocabQuickEditor.run(word);
+                return;
+            }
+
             boolean isNew = VocabStore.upsert(ctx, word, meta[0], meta[1]);
-            Toast.makeText(ctx,
-                    (isNew ? "⭐ 已加入生词本：" : "⭐ 已更新生词本：") + word
-                            + (meta[1].isEmpty() ? "（点词汇/词根可自动补全释义）" : ""),
-                    Toast.LENGTH_SHORT).show();
+            lastJustSavedWord[0] = word;
+            lastJustSavedAt[0] = System.currentTimeMillis();
+            if (explaining[0] && isSameExplain) {
+                pendingVocabAutoSyncWord[0] = word;
+            }
+            refreshVocabButtons.run();
+            refreshTapChipStyles.run();
+
+            int totalCount = VocabStore.countTotal(ctx);
+            if (isNew) {
+                if (!meta[1].isEmpty()) {
+                    String msg = "✓ 已加入生词本「" + word + "」"
+                            + (meta[0].isEmpty() ? "" : " " + meta[0])
+                            + "（共 " + totalCount + " 词）";
+                    showVocabBanner.show(true, false, msg,
+                            "编辑", () -> showVocabQuickEditor.run(word),
+                            "查看词本", openVocabBook, 5000L);
+                } else if (explaining[0] && isSameExplain) {
+                    showVocabBanner.show(true, false, "✓ 已加入生词本「" + word + "」，讲解完自动补释义",
+                            "编辑", () -> showVocabQuickEditor.run(word),
+                            "查看词本", openVocabBook, 5000L);
+                } else {
+                    showVocabBanner.show(true, false, "✓ 已加入生词本「" + word + "」（暂无释义）",
+                            "✨ AI补释义", () -> {
+                                pendingVocabAutoSyncWord[0] = word;
+                                if (explainLauncherRef[0] != null) {
+                                    explainLauncherRef[0].launch(OcrRouter.EXPLAIN_MODE_VOCAB, word);
+                                }
+                            },
+                            "查看词本", openVocabBook, 5500L);
+                }
+            } else {
+                showVocabBanner.show(true, false, "✓ 已同步音标与释义至「" + word + "」",
+                        "编辑", () -> showVocabQuickEditor.run(word),
+                        "查看词本", openVocabBook, 4800L);
+            }
         };
-        btnAddVocab.setOnClickListener(v -> saveCurrentToVocab.run());
-        btnSaveExplainVocab.setOnClickListener(v -> saveCurrentToVocab.run());
+
+        btnAddVocab.setOnClickListener(handleVocabClick::accept);
+        btnSaveExplainVocab.setOnClickListener(handleVocabClick::accept);
+        btnTapVocab.setOnClickListener(handleVocabClick::accept);
+
+        View.OnLongClickListener openQuickEditorLongClick = v -> {
+            showVocabQuickEditor.run(getVocabCandidateWord.get());
+            return true;
+        };
+        btnAddVocab.setOnLongClickListener(openQuickEditorLongClick);
+        btnSaveExplainVocab.setOnLongClickListener(openQuickEditorLongClick);
+        btnTapVocab.setOnLongClickListener(openQuickEditorLongClick);
+
+        etResult.setOnTouchListener((v, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                mainHandler.postDelayed(refreshVocabButtons, 120L);
+            }
+            return false;
+        });
+
+        refreshVocabButtons.run();
+
         btnCopyExplain.setOnClickListener(v -> {
             String txt = tvExplain.getText().toString().trim();
             if (!txt.isEmpty()) copyText(ctx, txt, "已复制解析内容");
@@ -1592,6 +2011,7 @@ public class MainActivity extends Activity {
                 tvCount.setText(txt.length() + " 字");
                 boolean hasEn = TtsHelper.containsEnglishWord(txt);
                 englishGroup.setVisibility(hasEn ? View.VISIBLE : View.GONE);
+                refreshVocabButtons.run();
             }
         });
 
@@ -1617,15 +2037,19 @@ public class MainActivity extends Activity {
                 tapWordScroll.setVisibility(View.GONE);
             }
             btnExplain.setText("译/释");
+            refreshVocabButtons.run();
         };
+        exitExplainRef[0] = exitExplainView;
 
         // 统一起动 SSE 流式解析（支持三角色译/释、英语词汇/词根、英语长难句拆解）
-        final java.util.function.IntConsumer startStreamingExplain = mode -> {
+        final ExplainLauncher launchStreamingExplain = (mode, explicitSrc) -> {
             final int mySeq = ++explainSeq[0];
             if (explaining[0]) {
                 disconnectInBackground(retryConnRef.getAndSet(null));
             }
-            final String src = getSelectedOrAll.get();
+            final String src = (explicitSrc != null && !explicitSrc.trim().isEmpty())
+                    ? explicitSrc.trim()
+                    : getSelectedOrAll.get();
             if (src.isEmpty()) return;
             OcrRouter.Route route = OcrRouter.findRouteByKey(currentRouteKeyRef[0], cfg);
             if (route == null) {
@@ -1635,7 +2059,8 @@ public class MainActivity extends Activity {
                 }
             }
             if (route == null) {
-                Toast.makeText(ctx, "请先配置至少一个通用模型", Toast.LENGTH_SHORT).show();
+                showVocabBanner.show(false, true, "请先配置至少一个通用模型才能使用 AI 讲解",
+                        null, null, null, null, 4000L);
                 return;
             }
             final OcrRouter.Route chosenRoute = route;
@@ -1654,6 +2079,7 @@ public class MainActivity extends Activity {
             explainPanel.setVisibility(View.VISIBLE);
             tvExplain.setText("⏳ 正在流式生成...");
             btnExplain.setText("返回原文");
+            refreshVocabButtons.run();
 
             new Thread(() -> {
                 String finalOut = "";
@@ -1685,7 +2111,7 @@ public class MainActivity extends Activity {
                     if (!success) {
                         if (lastExplainResultRef[0].isEmpty()) {
                             exitExplainView.run();
-                            Toast.makeText(ctx, result, Toast.LENGTH_LONG).show();
+                            showVocabBanner.show(false, true, result, null, null, null, null, 5000L);
                         } else {
                             tvExplain.setText(lastExplainResultRef[0] + "\n\n[" + result + "]");
                         }
@@ -1693,9 +2119,32 @@ public class MainActivity extends Activity {
                     }
                     lastExplainResultRef[0] = result;
                     tvExplain.setText(result.isEmpty() ? "（模型未返回内容）" : result);
+
+                    // 若该词等待自动补全释义，或已在生词本中但缺少释义，自动静默同步并给出明确反馈
+                    final String normSrc = VocabStore.normalizeWord(src);
+                    if (!normSrc.isEmpty() && normSrc.length() <= 80 && !result.trim().isEmpty()) {
+                        VocabStore.Entry saved = VocabStore.findByWord(ctx, normSrc);
+                        boolean wantAutoSync = normSrc.equalsIgnoreCase(pendingVocabAutoSyncWord[0])
+                                || (mode == OcrRouter.EXPLAIN_MODE_VOCAB && saved != null && saved.meaning.isEmpty());
+                        if (wantAutoSync) {
+                            String[] meta = VocabStore.parseWordMetaFromExplain(normSrc, result);
+                            if (!meta[0].isEmpty() || !meta[1].isEmpty()) {
+                                VocabStore.upsert(ctx, normSrc, meta[0], meta[1]);
+                                pendingVocabAutoSyncWord[0] = "";
+                                refreshTapChipStyles.run();
+                                showVocabBanner.show(true, false,
+                                        "✨ 已自动补全生词「" + normSrc + "」的音标与释义",
+                                        "编辑", () -> showVocabQuickEditor.run(normSrc),
+                                        "查看词本", openVocabBook, 5000L);
+                            }
+                        }
+                    }
+                    refreshVocabButtons.run();
                 });
             }).start();
         };
+        explainLauncherRef[0] = launchStreamingExplain;
+        final java.util.function.IntConsumer startStreamingExplain = mode -> launchStreamingExplain.launch(mode, null);
 
         // 🕘 最近识别历史浮层面板
         btnHistory.setOnClickListener(v -> {
@@ -1812,11 +2261,11 @@ public class MainActivity extends Activity {
         btnExplainRoleSwitch.setOnClickListener(v -> showRolePicker.run());
 
         // 点词切换按钮
-        btnTapWord.setOnClickListener(v -> {
+        final java.util.function.Consumer<Boolean> setTapWordMode = enable -> {
             if (explainShowing[0]) {
                 exitExplainView.run();
             }
-            tapWordMode[0] = !tapWordMode[0];
+            tapWordMode[0] = enable;
             if (tapWordMode[0]) {
                 rebuildTapWordChips.run();
                 etResult.setVisibility(View.GONE);
@@ -1831,7 +2280,10 @@ public class MainActivity extends Activity {
                 btnTapWord.setTextColor(Color.parseColor(UiKit.textBody(ctx)));
                 btnTapWord.setText("👆 点词");
             }
-        });
+            refreshVocabButtons.run();
+        };
+        enterTapWordModeRef[0] = () -> setTapWordMode.accept(true);
+        btnTapWord.setOnClickListener(v -> setTapWordMode.accept(!tapWordMode[0]));
 
         btnVocabRoot.setOnClickListener(v -> startStreamingExplain.accept(OcrRouter.EXPLAIN_MODE_VOCAB));
         btnLongSent.setOnClickListener(v -> startStreamingExplain.accept(OcrRouter.EXPLAIN_MODE_SENTENCE));

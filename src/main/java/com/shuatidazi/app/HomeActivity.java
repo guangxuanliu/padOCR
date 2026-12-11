@@ -24,6 +24,7 @@ public class HomeActivity extends Activity {
     private SharedPreferences sp;
     private Switch swAltA;
     private Switch swPhraseDock;
+    private TextView tvVocabMenuSub;
     private boolean syncingUi = false;
     private boolean autoReboundTried = false;
     private int a11yPollCount = 0;
@@ -96,7 +97,9 @@ public class HomeActivity extends Activity {
         menu.addView(divider());
         menu.addView(menuRow("💬", "常用语管理", "编辑 · 排序 · Alt+Q 键盘快捷唤出", PhraseManagerActivity.class));
         menu.addView(divider());
-        menu.addView(menuRow("📖", "生词速记本", "英语发音 · 遮挡自测 · 导出 CSV/Markdown", VocabActivity.class));
+        View vocabRow = menuRow("📖", "生词速记本", "英语发音 · 遮挡自测 · 导出 CSV/Markdown", VocabActivity.class);
+        tvVocabMenuSub = (TextView) vocabRow.getTag();
+        menu.addView(vocabRow);
         menu.addView(divider());
         menu.addView(menuRow("🧘", "久坐提醒与掐表", "专注热力图 · 模块掐表预设 · 考场倒计时", HealthSettingsActivity.class));
         menu.addView(divider());
@@ -146,7 +149,19 @@ public class HomeActivity extends Activity {
         }
         renderDashboard();
         renderPermissions();
+        refreshVocabSummary();
         PhraseDockManager.syncWithPreference(getApplicationContext());
+    }
+
+    private void refreshVocabSummary() {
+        if (tvVocabMenuSub == null) return;
+        int total = VocabStore.countTotal(this);
+        if (total > 0) {
+            int learning = VocabStore.countLearning(this);
+            tvVocabMenuSub.setText("待复习 " + learning + " 词 · 共 " + total + " 词 · 遮挡自测与导出");
+        } else {
+            tvVocabMenuSub.setText("英语发音 · 遮挡自测 · 导出 CSV/Markdown");
+        }
     }
 
     @Override
@@ -569,7 +584,9 @@ public class HomeActivity extends Activity {
         LinearLayout mid = new LinearLayout(this);
         mid.setOrientation(LinearLayout.VERTICAL);
         mid.addView(UiKit.text(this, title, 15.5f, UiKit.textMain(this), true));
-        mid.addView(UiKit.text(this, sub, 12, UiKit.textSub(this), false));
+        TextView tvSub = UiKit.text(this, sub, 12, UiKit.textSub(this), false);
+        mid.addView(tvSub);
+        row.setTag(tvSub);
         row.addView(mid, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         row.addView(UiKit.text(this, "›", 22, UiKit.textMuted(this), false));
