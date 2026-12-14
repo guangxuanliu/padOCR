@@ -161,6 +161,7 @@ public final class HealthReminder {
     private static final int ST_PROMPT = 2;
     private static final int ST_RESTING = 3;
     private static final int ST_DND = 4;
+    private static final int ST_LEISURE = 5;
 
     public static final String DEFAULT_STRETCH =
             "1. 离开座位走动、远眺放松眼睛\n2. 拇指顶风池转眼\n3. 麦肯基收下巴\n4. 坐姿神经滑动术\n5. 站姿叉腰微后仰";
@@ -348,6 +349,12 @@ public final class HealthReminder {
             persist();
             removeOverlay();
             PhraseDockManager.updateHealth(null, 0, null, -1f);
+            return;
+        }
+        // 重新启用时若处于休闲模式，保持暂停计时与提醒，仅刷新悬浮球角标
+        if (state == ST_LEISURE) {
+            removeOverlay();
+            refreshDock();
             return;
         }
         // 重新启用时若处于无意义的旧状态，从当前时间重新开始
@@ -644,6 +651,9 @@ public final class HealthReminder {
             segStart = t; lastActive = t; state = ST_LEARNING;
             return;
         }
+        if (state == ST_LEISURE) {
+            return;
+        }
         if (state == ST_LEARNING) {
             long end = Math.min(lastTick, t);
             if (end > segStart) accMs += end - segStart;
@@ -661,6 +671,7 @@ public final class HealthReminder {
     /** 屏幕/键盘/触摸交互（由无障碍服务转发）。 */
     public static void onInteraction() {
         if (!started || cfg == null || !cfg.enabled) return;
+        if (state == ST_LEISURE) return;
         long t = now();
         if (state == ST_DND) {
             if (isScreenOn()) {
@@ -704,6 +715,10 @@ public final class HealthReminder {
         long t = now();
         cancelTick();
         handler.removeCallbacks(wakeRetryRunnable);
+        if (state == ST_LEISURE) {
+            persist();
+            return;
+        }
         if (state == ST_LEARNING) {
             settleIdle(t);
             if (state == ST_LEARNING) {
@@ -722,6 +737,10 @@ public final class HealthReminder {
         checkWidgetDayRollover();
         if (!started || cfg == null || !cfg.enabled) return;
         if (!isScreenOn()) return;
+        if (state == ST_LEISURE) {
+            refreshDock();
+            return;
+        }
         long t = now();
         if (state == ST_DND) {
             if (t >= dndEnd) {
@@ -902,6 +921,10 @@ public final class HealthReminder {
     private static void tick() {
         cancelTick();
         if (!started || cfg == null || !cfg.enabled || app == null) return;
+        if (state == ST_LEISURE) {
+            refreshDock();
+            return;
+        }
         if (!isScreenOn()) return;
         long t = now();
         long next = 15000;
@@ -1014,6 +1037,86 @@ public final class HealthReminder {
 
     public static boolean isDndActive() {
         return started && cfg != null && cfg.enabled && state == ST_DND && now() < dndEnd;
+    }
+
+    public static boolean isLeisureMode() {
+        return started && cfg != null && cfg.enabled && state == ST_LEISURE;
+    }
+
+    public static boolean isLeisureMode(Context ctx) {
+        if (started && cfg != null) {
+            return cfg.enabled && state == ST_LEISURE;
+        }
+        if (ctx == null) return false;
+        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        return sp.getBoolean(K_ENABLED, false) && sp.getInt(S_STATE, ST_LEARNING) == ST_LEISURE;
+    }
+
+    /** 开启娱乐/休闲模式：暂停久坐计时与提醒，不计入学习时长，直到手动退出。 */
+    public static void startLeisureMode(Context ctx) {
+        Context toastCtx = (ctx != null) ? ctx.getApplicationContext() : app;
+        if (!isEnabled(toastCtx)) {
+            if (toastCtx != null) {
+                Toast.makeText(toastCtx, "久坐提醒尚未开启，当前未在计时", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        if (!started) {
+            if (toastCtx != null) {
+                toastCtx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+                        .edit().putInt(S_STATE, ST_LEISURE).apply();
+                Toast.makeText(toastCtx, "🎮 已开启休闲模式：暂停计时与提醒", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        long t = now();
+        if (state == ST_LEARNING) {
+            accMs = elapsed(t);
+            flushAccToTodayStats(false);
+        }
+        cancelTick();
+        removeOverlay();
+        state = ST_LEISURE;
+        segStart = 0;
+        awayStart = 0;
+        restEnd = 0;
+        dndEnd = 0;
+        dndDurationMs = 0;
+        dnd15WarnFired = false;
+        dndLabel = "模考免打扰";
+        persist();
+        refreshDock();
+        if (toastCtx != null) {
+            Toast.makeText(toastCtx, "🎮 已进入休闲模式：暂停计时与提醒，不计入学习时长", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** 退出娱乐/休闲模式：重新开始新一轮专注计时。 */
+    public static void exitLeisureMode(Context ctx) {
+        Context toastCtx = (ctx != null) ? ctx.getApplicationContext() : app;
+        if (!started) {
+            if (toastCtx != null) {
+                toastCtx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+                        .edit().putInt(S_STATE, ST_LEARNING).apply();
+                Toast.makeText(toastCtx, "📚 已退出休闲模式，恢复学习计时", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        if (cfg == null || !cfg.enabled) return;
+        startNewRound(now());
+        if (toastCtx != null) {
+            Toast.makeText(toastCtx, "📚 已退出休闲模式，恢复久坐学习计时", Toast.LENGTH_SHORT).show();
+        }
+        cancelTick();
+        tick();
+    }
+
+    public static void toggleLeisureMode(Context ctx) {
+        if (isLeisureMode(ctx)) {
+            exitLeisureMode(ctx);
+        } else {
+            startLeisureMode(ctx);
+        }
     }
 
     public static long getDndRemainingMs() {
@@ -1167,6 +1270,12 @@ public final class HealthReminder {
                 progress = dndDurationMs > 0L ? clamp01(1f - (float) rem / dndDurationMs) : -1f;
                 break;
             }
+            case ST_LEISURE:
+                badge = "🎮休闲";
+                level = 3;
+                status = "休闲模式中 · 已暂停久坐计时与提醒";
+                progress = -1f;
+                break;
             default:
                 long remain = tg - el;
                 if (remain <= 0) {

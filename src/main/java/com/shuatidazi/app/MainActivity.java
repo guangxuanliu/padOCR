@@ -25,10 +25,13 @@ import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.DisplayMetrics;
 import android.util.Log;
+import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
@@ -36,7 +39,6 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -83,10 +85,16 @@ public class MainActivity extends Activity {
     public static class EncodedImage {
         final String mimeType;
         final byte[] bytes;
+        final boolean blankImage;
 
         EncodedImage(String mimeType, byte[] bytes) {
+            this(mimeType, bytes, false);
+        }
+
+        EncodedImage(String mimeType, byte[] bytes, boolean blankImage) {
             this.mimeType = mimeType;
             this.bytes = bytes;
+            this.blankImage = blankImage;
         }
     }
 
@@ -97,6 +105,8 @@ public class MainActivity extends Activity {
         int getHeight();
         void update(int x, int y, int width, int height);
         void saveBounds();
+        void setFocusable(boolean focusable);
+        boolean isFocusable();
         void dismiss();
     }
 
@@ -428,6 +438,12 @@ public class MainActivity extends Activity {
             }
         }
 
+        // 在添加白边前先检测是否为纯色/空白背景，避免大模型对无文字画面产生幻觉
+        if (OcrRouter.isLikelyBlankBitmap(scaled)) {
+            scaled.recycle();
+            return new EncodedImage("image/png", new byte[0], true);
+        }
+
         int padPx = 80;
         Bitmap padded = Bitmap.createBitmap(
                 scaled.getWidth() + padPx * 2,
@@ -478,9 +494,19 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             try {
                 final EncodedImage image = loadAndCompressImage(imageUri, localPath);
+                if (image.blankImage) {
+                    runOnUiThread(() -> {
+                        loadingHud.dismiss();
+                        if (isFinishing() || isDestroyed()) return;
+                        Toast.makeText(MainActivity.this, "未检测到文字内容（空白或纯色画面）", Toast.LENGTH_SHORT).show();
+                        finish();
+                    });
+                    return;
+                }
                 String recognizedText = null;
                 OcrRouter.Route usedRoute = firstRoute;
                 Exception lastError = null;
+                boolean explicitNoText = false;
                 Set<String> authFailedProviders = new HashSet<>();
 
                 for (int i = 0; i < candidates.size(); i++) {
@@ -498,6 +524,11 @@ public class MainActivity extends Activity {
                     }
                     try {
                         String rawText = OcrRouter.callRoute(image, currentRoute, cfg, activeConnRef, () -> isCancelled);
+                        if (OcrRouter.isExplicitNoTextResponse(rawText)) {
+                            explicitNoText = true;
+                            recognizedText = "";
+                            break;
+                        }
                         recognizedText = OcrRouter.cleanOcrResult(rawText);
                         if (!recognizedText.isEmpty()) {
                             usedRoute = currentRoute;
@@ -516,6 +547,15 @@ public class MainActivity extends Activity {
                 }
 
                 if (isCancelled) return;
+                if (explicitNoText && (recognizedText == null || recognizedText.isEmpty())) {
+                    runOnUiThread(() -> {
+                        loadingHud.dismiss();
+                        if (isFinishing() || isDestroyed()) return;
+                        Toast.makeText(MainActivity.this, "图片中未检测到有效文字", Toast.LENGTH_SHORT).show();
+                        finish();
+                    });
+                    return;
+                }
                 if (recognizedText == null || recognizedText.isEmpty()) {
                     throw (lastError != null) ? lastError : new Exception("所有候选渠道均识别失败");
                 }
@@ -620,10 +660,10 @@ public class MainActivity extends Activity {
         int initW = (savedW > 0) ? clamp(savedW, dp(this, 300), screenW - dp(this, 12)) : defW;
         int initH = (savedH > 0) ? clamp(savedH, dp(this, 240), screenH - statusBarH - dp(this, 16)) : defH;
         int initX = (savedW > 0)
-                ? clamp(sp.getInt(prefix + "x", defX), -initW / 3, screenW - dp(this, 80))
+                ? clamp(sp.getInt(prefix + "x", defX), -initW / 3, screenW - dp(this, 100))
                 : defX;
         int initY = (savedH > 0)
-                ? clamp(sp.getInt(prefix + "y", defY), statusBarH, screenH - dp(this, 60))
+                ? clamp(sp.getInt(prefix + "y", defY), statusBarH, screenH - dp(this, 120))
                 : defY;
 
         if (Settings.canDrawOverlays(this)) {
@@ -635,12 +675,15 @@ public class MainActivity extends Activity {
                     ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                     : WindowManager.LayoutParams.TYPE_PHONE;
 
+            // 默认带 FLAG_NOT_FOCUSABLE（不抢焦点，底层 App 可随时弹键盘）+ FLAG_LAYOUT_NO_LIMITS（允许最大限度移出屏幕核对原题）
             final WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                     initW,
                     initH,
                     overlayType,
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                            | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                            | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                     PixelFormat.TRANSLUCENT);
             lp.gravity = Gravity.TOP | Gravity.START;
             lp.x = initX;
@@ -677,12 +720,35 @@ public class MainActivity extends Activity {
 
                 @Override
                 public void saveBounds() {
+                    if (lp.width <= 0 || lp.height <= 0) return;
                     appCtx.getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                             .putInt(prefix + "x", lp.x)
                             .putInt(prefix + "y", lp.y)
                             .putInt(prefix + "w", lp.width)
                             .putInt(prefix + "h", lp.height)
                             .apply();
+                }
+
+                @Override
+                public void setFocusable(boolean focusable) {
+                    boolean cur = (lp.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0;
+                    if (cur == focusable) return;
+                    if (focusable) {
+                        lp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+                    } else {
+                        lp.flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+                    }
+                    if (holder[0] != null) {
+                        try {
+                            wm.updateViewLayout(holder[0], lp);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+
+                @Override
+                public boolean isFocusable() {
+                    return (lp.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0;
                 }
 
                 @Override
@@ -737,12 +803,22 @@ public class MainActivity extends Activity {
 
                 @Override
                 public void saveBounds() {
+                    if (flp.width <= 0 || flp.height <= 0) return;
                     prefsCtx.getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                             .putInt(prefix + "x", flp.leftMargin)
                             .putInt(prefix + "y", flp.topMargin)
                             .putInt(prefix + "w", flp.width)
                             .putInt(prefix + "h", flp.height)
                             .apply();
+                }
+
+                @Override
+                public void setFocusable(boolean focusable) {
+                }
+
+                @Override
+                public boolean isFocusable() {
+                    return true;
                 }
 
                 @Override
@@ -778,8 +854,10 @@ public class MainActivity extends Activity {
         final String[] lastStatusCopyRef = {""};
         final boolean[] isRetrying = {false};
         final boolean[] dismissed = {false};
+        final boolean[] minimized = {false};
+        final int[] savedExpandedBounds = {controller.getX(), controller.getY(), controller.getWidth(), controller.getHeight()};
+        final String[] activePopupTag = {""};
         final AtomicReference<HttpURLConnection> retryConnRef = new AtomicReference<>();
-        final Bitmap[] previewBmpRef = {null};
         final boolean[] explainShowing = {false};
         final boolean[] explaining = {false};
         final boolean[] tapWordMode = {false};
@@ -790,9 +868,26 @@ public class MainActivity extends Activity {
 
         final boolean dark = UiKit.isDark(ctx);
 
+        final Runnable[] backKeyHandlerRef = new Runnable[1];
+        final FrameLayout rootContainer = new FrameLayout(ctx) {
+            @Override
+            public boolean dispatchKeyEvent(KeyEvent event) {
+                if (event != null && event.getAction() == KeyEvent.ACTION_UP
+                        && (event.getKeyCode() == KeyEvent.KEYCODE_BACK
+                        || event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE)) {
+                    if (backKeyHandlerRef[0] != null) {
+                        backKeyHandlerRef[0].run();
+                        return true;
+                    }
+                }
+                return super.dispatchKeyEvent(event);
+            }
+        };
+
         final LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setElevation(dp(ctx, 14));
+        card.setFocusableInTouchMode(true);
 
         GradientDrawable cardBg = new GradientDrawable();
         cardBg.setColor(Color.parseColor(UiKit.bgCard(ctx)));
@@ -800,9 +895,25 @@ public class MainActivity extends Activity {
         cardBg.setStroke(dp(ctx, 1), Color.parseColor(UiKit.border(ctx)));
         card.setBackground(cardBg);
 
+        // 最小化贴边胶囊浮标（默认隐藏，点击还原）
+        final TextView minimizedPill = new TextView(ctx);
+        minimizedPill.setText("📄 识别结果");
+        minimizedPill.setTextColor(Color.WHITE);
+        minimizedPill.setTextSize(12.5f);
+        minimizedPill.setTypeface(null, Typeface.BOLD);
+        minimizedPill.setGravity(Gravity.CENTER);
+        minimizedPill.setPadding(dp(ctx, 12), dp(ctx, 8), dp(ctx, 12), dp(ctx, 8));
+        minimizedPill.setElevation(dp(ctx, 10));
+        GradientDrawable minPillBg = new GradientDrawable();
+        minPillBg.setColor(Color.parseColor("#E61E293B"));
+        minPillBg.setCornerRadius(dp(ctx, 18));
+        minPillBg.setStroke(dp(ctx, 1), Color.parseColor("#60A5FA"));
+        minimizedPill.setBackground(minPillBg);
+        minimizedPill.setVisibility(View.GONE);
+
         float r = dp(ctx, 14);
 
-        // 1. 极简顶栏（充裕拖动区 + 右侧模型切换胶囊 + 关闭）
+        // 1. 极简顶栏（充裕拖动区 + 右侧模型切换胶囊 + 最小化 + 关闭）
         LinearLayout header = new LinearLayout(ctx);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -830,7 +941,7 @@ public class MainActivity extends Activity {
         tvModelChip.setTextSize(12f);
         tvModelChip.setTypeface(null, Typeface.BOLD);
         tvModelChip.setSingleLine(true);
-        tvModelChip.setMaxWidth(dp(ctx, 155));
+        tvModelChip.setMaxWidth(dp(ctx, 145));
         tvModelChip.setEllipsize(TextUtils.TruncateAt.END);
         tvModelChip.setPadding(dp(ctx, 9), dp(ctx, 4), dp(ctx, 9), dp(ctx, 4));
         tvModelChip.setBackground(UiKit.rounded(ctx, UiKit.blueSoftBg(ctx), 12, UiKit.blueSoftStroke(ctx)));
@@ -843,19 +954,30 @@ public class MainActivity extends Activity {
             dismissed[0] = true;
             TtsHelper.stop();
             disconnectInBackground(retryConnRef.getAndSet(null));
-            if (previewBmpRef[0] != null && !previewBmpRef[0].isRecycled()) {
-                previewBmpRef[0].recycle();
-                previewBmpRef[0] = null;
-            }
             controller.dismiss();
         };
+
+        final Runnable[] minimizeWindowRef = new Runnable[1];
+        TextView btnMinimize = new TextView(ctx);
+        btnMinimize.setText("—");
+        btnMinimize.setTextColor(Color.parseColor(UiKit.textSub(ctx)));
+        btnMinimize.setTextSize(14f);
+        btnMinimize.setTypeface(null, Typeface.BOLD);
+        btnMinimize.setGravity(Gravity.CENTER);
+        btnMinimize.setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 8), dp(ctx, 4));
+        btnMinimize.setContentDescription("最小化");
+        btnMinimize.setOnClickListener(v -> {
+            if (minimizeWindowRef[0] != null) minimizeWindowRef[0].run();
+        });
+        header.addView(btnMinimize);
 
         TextView btnClose = new TextView(ctx);
         btnClose.setText("✕");
         btnClose.setTextColor(Color.parseColor(UiKit.textMuted(ctx)));
         btnClose.setTextSize(15f);
         btnClose.setGravity(Gravity.CENTER);
-        btnClose.setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 8), dp(ctx, 4));
+        btnClose.setPadding(dp(ctx, 8), dp(ctx, 4), dp(ctx, 8), dp(ctx, 4));
+        btnClose.setContentDescription("关闭");
         btnClose.setOnClickListener(v -> closeWindow.run());
         header.addView(btnClose);
 
@@ -863,7 +985,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(UiKit.hairline(ctx, 0));
 
-        // 1.5 横滑快捷辅助条（常驻：原图对照 / 合并换行 / 朗读 / 历史 / AI角色；含英文时自动附带英语精学按钮）
+        // 1.5 横滑快捷辅助条（常驻：合并换行 / 朗读 / 历史 / AI角色；含英文时自动附带英语精学按钮）
         final HorizontalScrollView subToolbarScroll = new HorizontalScrollView(ctx);
         subToolbarScroll.setHorizontalScrollBarEnabled(false);
         subToolbarScroll.setBackgroundColor(Color.parseColor(UiKit.bgSurface(ctx)));
@@ -871,12 +993,6 @@ public class MainActivity extends Activity {
         subToolbar.setOrientation(LinearLayout.HORIZONTAL);
         subToolbar.setGravity(Gravity.CENTER_VERTICAL);
         subToolbar.setPadding(dp(ctx, 10), dp(ctx, 5), dp(ctx, 10), dp(ctx, 5));
-
-        final Button btnOrigImg = UiKit.pillButton(ctx, "🖼 原图", UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
-        btnOrigImg.setTextSize(11.5f);
-        LinearLayout.LayoutParams oiLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 26));
-        oiLp.rightMargin = dp(ctx, 6);
-        subToolbar.addView(btnOrigImg, oiLp);
 
         final Button btnMergeLines = UiKit.pillButton(ctx, "¶ 合并换行", UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
         btnMergeLines.setTextSize(11.5f);
@@ -946,37 +1062,11 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(UiKit.hairline(ctx, 0));
 
-        // 2. 主体容器（底层：原图对照区 + 状态条 + 编辑区/点词区/流式解析区；顶层：右侧模型列表）
+        // 2. 主体容器（底层：状态条 + 编辑区/点词区/流式解析区；顶层：右侧模型列表与通用浮层）
         FrameLayout bodyFrame = new FrameLayout(ctx);
 
         LinearLayout editorCol = new LinearLayout(ctx);
         editorCol.setOrientation(LinearLayout.VERTICAL);
-
-        // 2.0 原图对照预览区（默认隐藏，点击顶栏「🖼原图」展开上下分屏对照）
-        final FrameLayout origPreviewWrap = new FrameLayout(ctx);
-        origPreviewWrap.setBackgroundColor(Color.parseColor(dark ? "#090E1A" : "#F1F5F9"));
-        origPreviewWrap.setVisibility(View.GONE);
-        final ImageView ivOrigPreview = new ImageView(ctx);
-        ivOrigPreview.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        ivOrigPreview.setPadding(dp(ctx, 6), dp(ctx, 6), dp(ctx, 6), dp(ctx, 6));
-        origPreviewWrap.addView(ivOrigPreview, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        TextView tvPreviewHint = UiKit.text(ctx, "原图对照（点击收起）", 10.5f, "#FFFFFF", false);
-        tvPreviewHint.setPadding(dp(ctx, 7), dp(ctx, 2), dp(ctx, 7), dp(ctx, 2));
-        tvPreviewHint.setBackground(UiKit.rounded(ctx, "#990F172A", 8, null));
-        FrameLayout.LayoutParams phLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        phLp.gravity = Gravity.TOP | Gravity.END;
-        phLp.topMargin = dp(ctx, 6);
-        phLp.rightMargin = dp(ctx, 8);
-        origPreviewWrap.addView(tvPreviewHint, phLp);
-
-        final View origPreviewDivider = UiKit.hairline(ctx, 0);
-        origPreviewDivider.setVisibility(View.GONE);
-        editorCol.addView(origPreviewWrap, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.72f));
-        editorCol.addView(origPreviewDivider);
 
         // 2.1 极简状态条（仅重识中/失败时显示，成功后自动收起）
         final LinearLayout retryStatusBar = new LinearLayout(ctx);
@@ -1160,7 +1250,45 @@ public class MainActivity extends Activity {
         bodyFrame.addView(editorCol, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 2.3 右侧悬浮分组模型列表（点击外部自动关闭，原生支持鼠标滚轮纵向滚动）
+        final Runnable releaseWindowFocus = () -> {
+            try {
+                InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null && rootContainer.getWindowToken() != null) {
+                    imm.hideSoftInputFromWindow(rootContainer.getWindowToken(), 0);
+                }
+            } catch (Throwable ignored) {
+            }
+            etResult.clearFocus();
+            controller.setFocusable(false);
+        };
+
+        final java.util.function.Consumer<EditText> attachEditableFocusGuard = et -> {
+            et.setOnTouchListener((v, event) -> {
+                int act = event.getActionMasked();
+                if (act == MotionEvent.ACTION_DOWN) {
+                    if (!controller.isFocusable()) {
+                        controller.setFocusable(true);
+                    }
+                } else if (act == MotionEvent.ACTION_UP) {
+                    if (!controller.isFocusable()) {
+                        controller.setFocusable(true);
+                    }
+                    v.post(() -> {
+                        v.requestFocus();
+                        try {
+                            InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+                            if (imm != null) {
+                                imm.showSoftInput(v, InputMethodManager.SHOW_IMPLICIT);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    });
+                }
+                return false;
+            });
+        };
+
+        // 2.3 右侧悬浮分组模型列表（带顶部关闭按钮 + 点击外部自动关闭，原生支持鼠标滚轮纵向滚动）
         final FrameLayout modelMenuOverlay = new FrameLayout(ctx);
         modelMenuOverlay.setBackgroundColor(Color.parseColor(dark ? "#55000000" : "#140F172A"));
         modelMenuOverlay.setVisibility(View.GONE);
@@ -1181,6 +1309,19 @@ public class MainActivity extends Activity {
         menuCard.setElevation(dp(ctx, 10));
         menuCard.setClickable(true);
 
+        LinearLayout menuTopBar = new LinearLayout(ctx);
+        menuTopBar.setOrientation(LinearLayout.HORIZONTAL);
+        menuTopBar.setGravity(Gravity.CENTER_VERTICAL);
+        menuTopBar.setPadding(dp(ctx, 10), dp(ctx, 6), dp(ctx, 6), dp(ctx, 4));
+        menuTopBar.addView(UiKit.text(ctx, "切换识别模型", 12f, UiKit.textSub(ctx), true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView btnCloseModelMenu = UiKit.text(ctx, "✕", 13.5f, UiKit.textMuted(ctx), true);
+        btnCloseModelMenu.setPadding(dp(ctx, 8), dp(ctx, 2), dp(ctx, 6), dp(ctx, 2));
+        btnCloseModelMenu.setOnClickListener(v -> hideModelMenu.run());
+        menuTopBar.addView(btnCloseModelMenu);
+        menuCard.addView(menuTopBar);
+        menuCard.addView(UiKit.hairline(ctx, 0));
+
         ScrollView menuScroll = new ScrollView(ctx);
         menuScroll.setVerticalScrollBarEnabled(true);
         LinearLayout menuList = new LinearLayout(ctx);
@@ -1195,18 +1336,23 @@ public class MainActivity extends Activity {
         menuLp.gravity = Gravity.TOP | Gravity.END;
         menuLp.topMargin = dp(ctx, 6);
         menuLp.rightMargin = dp(ctx, 8);
-        menuLp.bottomMargin = dp(ctx, 8);
+        menuLp.bottomMargin = dp(ctx, 16);
         modelMenuOverlay.addView(menuCard, menuLp);
 
         bodyFrame.addView(modelMenuOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 2.4 通用弹出浮层容器（承载：最近识别历史 / AI 角色选择 / 快捷 AI 目标切换）
+        // 2.4 通用弹出浮层容器（承载：最近识别历史 / AI 角色选择 / 快捷 AI 目标切换 / 生词快编）
         final FrameLayout popupOverlay = new FrameLayout(ctx);
         popupOverlay.setBackgroundColor(Color.parseColor(dark ? "#66000000" : "#1C0F172A"));
         popupOverlay.setVisibility(View.GONE);
         popupOverlay.setClickable(true);
-        popupOverlay.setOnClickListener(v -> popupOverlay.setVisibility(View.GONE));
+        final Runnable hidePopupOverlay = () -> {
+            popupOverlay.setVisibility(View.GONE);
+            activePopupTag[0] = "";
+            releaseWindowFocus.run();
+        };
+        popupOverlay.setOnClickListener(v -> hidePopupOverlay.run());
         popupOverlay.setOnGenericMotionListener((v, ev) -> true);
 
         final LinearLayout popupCard = new LinearLayout(ctx);
@@ -1230,11 +1376,21 @@ public class MainActivity extends Activity {
         popLp.leftMargin = dp(ctx, 10);
         popLp.rightMargin = dp(ctx, 10);
         popLp.topMargin = dp(ctx, 8);
-        popLp.bottomMargin = dp(ctx, 10);
+        popLp.bottomMargin = dp(ctx, 20);
         popupOverlay.addView(popupCard, popLp);
 
         bodyFrame.addView(popupOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        backKeyHandlerRef[0] = () -> {
+            if (popupOverlay.getVisibility() == View.VISIBLE) {
+                hidePopupOverlay.run();
+            } else if (modelMenuOverlay.getVisibility() == View.VISIBLE) {
+                hideModelMenu.run();
+            } else {
+                releaseWindowFocus.run();
+            }
+        };
 
         card.addView(bodyFrame, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -1453,41 +1609,9 @@ public class MainActivity extends Activity {
 
         btnClearTap.setOnClickListener(v -> rebuildTapWordChips.run());
 
-        // 原图对照开关
-        final Runnable toggleOrigPreview = () -> {
-            boolean showing = origPreviewWrap.getVisibility() == View.VISIBLE;
-            if (showing) {
-                origPreviewWrap.setVisibility(View.GONE);
-                origPreviewDivider.setVisibility(View.GONE);
-                btnOrigImg.setBackground(UiKit.rounded(ctx, UiKit.bgCard(ctx), 18, UiKit.border(ctx)));
-                btnOrigImg.setTextColor(Color.parseColor(UiKit.textBody(ctx)));
-            } else {
-                if (cachedImage == null || cachedImage.bytes == null || cachedImage.bytes.length == 0) {
-                    Toast.makeText(ctx, "暂无原图缓存", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                if (previewBmpRef[0] == null || previewBmpRef[0].isRecycled()) {
-                    try {
-                        previewBmpRef[0] = BitmapFactory.decodeByteArray(cachedImage.bytes, 0, cachedImage.bytes.length);
-                    } catch (Throwable ignored) {
-                    }
-                }
-                if (previewBmpRef[0] == null) {
-                    Toast.makeText(ctx, "原图解码失败", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                ivOrigPreview.setImageBitmap(previewBmpRef[0]);
-                origPreviewWrap.setVisibility(View.VISIBLE);
-                origPreviewDivider.setVisibility(View.VISIBLE);
-                btnOrigImg.setBackground(UiKit.rounded(ctx, UiKit.blueSoftBg(ctx), 18, UiKit.blueSoftStroke(ctx)));
-                btnOrigImg.setTextColor(Color.parseColor(UiKit.blueText(ctx)));
-            }
-        };
-        btnOrigImg.setOnClickListener(v -> toggleOrigPreview.run());
-        origPreviewWrap.setOnClickListener(v -> toggleOrigPreview.run());
-
         // 合并多余换行
         btnMergeLines.setOnClickListener(v -> {
+            releaseWindowFocus.run();
             String merged = OcrRouter.mergeLineBreaks(etResult.getText().toString());
             etResult.setText(merged);
             etResult.setSelection(merged.length());
@@ -1534,29 +1658,37 @@ public class MainActivity extends Activity {
                     13.5f, UiKit.textMain(ctx), true),
                     new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             TextView tvOpenBook = UiKit.text(ctx, "打开词本 ›", 12f, UiKit.blueText(ctx), true);
-            tvOpenBook.setPadding(dp(ctx, 8), dp(ctx, 2), dp(ctx, 2), dp(ctx, 2));
+            tvOpenBook.setPadding(dp(ctx, 8), dp(ctx, 2), dp(ctx, 6), dp(ctx, 2));
             tvOpenBook.setOnClickListener(v -> {
-                popupOverlay.setVisibility(View.GONE);
+                hidePopupOverlay.run();
                 openVocabBook.run();
             });
             head.addView(tvOpenBook);
+
+            TextView btnClosePop = UiKit.text(ctx, "✕", 14f, UiKit.textMuted(ctx), true);
+            btnClosePop.setPadding(dp(ctx, 6), dp(ctx, 2), dp(ctx, 2), dp(ctx, 2));
+            btnClosePop.setOnClickListener(v -> hidePopupOverlay.run());
+            head.addView(btnClosePop);
             popupList.addView(head, UiKit.matchWrap(ctx, 0));
 
             popupList.addView(UiKit.text(ctx, "单词 / 短语", 11.5f, UiKit.textSub(ctx), true), UiKit.matchWrap(ctx, 8));
             final EditText etW = UiKit.input(ctx, "输入英文单词或短语");
             etW.setText(existing != null ? existing.word : norm);
+            attachEditableFocusGuard.accept(etW);
             popupList.addView(etW, UiKit.matchWrap(ctx, 4));
 
             popupList.addView(UiKit.text(ctx, "音标（可选）", 11.5f, UiKit.textSub(ctx), true), UiKit.matchWrap(ctx, 8));
             final EditText etPh = UiKit.input(ctx, "例如：/ˌhaɪpərˈtenʃn/");
             String initPh = (existing != null && !existing.phonetic.isEmpty()) ? existing.phonetic : parsedMeta[0];
             etPh.setText(initPh);
+            attachEditableFocusGuard.accept(etPh);
             popupList.addView(etPh, UiKit.matchWrap(ctx, 4));
 
             popupList.addView(UiKit.text(ctx, "释义 / 词根记忆（可选）", 11.5f, UiKit.textSub(ctx), true), UiKit.matchWrap(ctx, 8));
             final EditText etM = UiKit.multilineInput(ctx, "可留空，稍后一键 AI 补全", 3);
             String initM = (existing != null && !existing.meaning.isEmpty()) ? existing.meaning : parsedMeta[1];
             etM.setText(initM);
+            attachEditableFocusGuard.accept(etM);
             popupList.addView(etM, UiKit.matchWrap(ctx, 4));
 
             LinearLayout actRow = new LinearLayout(ctx);
@@ -1578,7 +1710,7 @@ public class MainActivity extends Activity {
                 btnRemovePop.setTextSize(11.5f);
                 btnRemovePop.setOnClickListener(v -> {
                     VocabStore.removeByWord(ctx, existing.word);
-                    popupOverlay.setVisibility(View.GONE);
+                    hidePopupOverlay.run();
                     refreshVocabButtons.run();
                     refreshTapChipStyles.run();
                     showVocabBanner.show(false, true, "已从生词本移出「" + existing.word + "」",
@@ -1599,7 +1731,7 @@ public class MainActivity extends Activity {
 
             Button btnCancelPop = UiKit.pillButton(ctx, "取消", UiKit.bgSubtle(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
             btnCancelPop.setTextSize(11.5f);
-            btnCancelPop.setOnClickListener(v -> popupOverlay.setVisibility(View.GONE));
+            btnCancelPop.setOnClickListener(v -> hidePopupOverlay.run());
             LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 30));
             ccLp.rightMargin = dp(ctx, 6);
             actRow.addView(btnCancelPop, ccLp);
@@ -1619,7 +1751,7 @@ public class MainActivity extends Activity {
                 } else {
                     VocabStore.upsert(ctx, w, ph, mTxt);
                 }
-                popupOverlay.setVisibility(View.GONE);
+                hidePopupOverlay.run();
                 refreshVocabButtons.run();
                 refreshTapChipStyles.run();
                 showVocabBanner.show(true, false,
@@ -1636,6 +1768,7 @@ public class MainActivity extends Activity {
             actRow.addView(btnSavePop, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 30)));
             popupList.addView(actRow, UiKit.matchWrap(ctx, 12));
 
+            activePopupTag[0] = "vocab";
             popupOverlay.setVisibility(View.VISIBLE);
         };
         final StringAction showVocabQuickEditor = showVocabQuickEditorRef[0];
@@ -1753,7 +1886,25 @@ public class MainActivity extends Activity {
         btnTapVocab.setOnLongClickListener(openQuickEditorLongClick);
 
         etResult.setOnTouchListener((v, event) -> {
-            if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+            int act = event.getActionMasked();
+            if (act == MotionEvent.ACTION_DOWN) {
+                if (!controller.isFocusable()) {
+                    controller.setFocusable(true);
+                }
+            } else if (act == MotionEvent.ACTION_UP) {
+                if (!controller.isFocusable()) {
+                    controller.setFocusable(true);
+                }
+                v.post(() -> {
+                    v.requestFocus();
+                    try {
+                        InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+                        if (imm != null) {
+                            imm.showSoftInput(v, InputMethodManager.SHOW_IMPLICIT);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                });
                 mainHandler.postDelayed(refreshVocabButtons, 120L);
             }
             return false;
@@ -1822,8 +1973,9 @@ public class MainActivity extends Activity {
                 GradientDrawable dotBg = new GradientDrawable();
                 dotBg.setShape(GradientDrawable.OVAL);
                 String dotColor = ModelStore.PROVIDER_MODELSCOPE.equals(prov.id) ? "#2563EB"
+                        : (ModelStore.PROVIDER_GOOGLE.equals(prov.id) ? "#EA4335"
                         : (ModelStore.PROVIDER_SILICONFLOW.equals(prov.id) ? "#0D9488"
-                        : (ModelStore.PROVIDER_ZHIPU.equals(prov.id) ? "#4F46E5" : "#64748B"));
+                        : (ModelStore.PROVIDER_ZHIPU.equals(prov.id) ? "#4F46E5" : "#64748B")));
                 dotBg.setColor(Color.parseColor(hasKey ? dotColor : UiKit.border(ctx)));
                 dot.setBackground(dotBg);
                 LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(ctx, 7), dp(ctx, 7));
@@ -1909,6 +2061,9 @@ public class MainActivity extends Activity {
                         new Thread(() -> {
                             try {
                                 String raw = OcrRouter.callRoute(cachedImage, targetRoute, cfg, retryConnRef, () -> dismissed[0]);
+                                if (OcrRouter.isExplicitNoTextResponse(raw)) {
+                                    throw new Exception("模型判断图片中无文字内容");
+                                }
                                 String cleaned = OcrRouter.cleanOcrResult(raw);
                                 if (cleaned.isEmpty()) throw new Exception("未提取到文字");
                                 mainHandler.post(() -> {
@@ -1964,19 +2119,16 @@ public class MainActivity extends Activity {
 
         tvModelChip.setOnClickListener(v -> {
             if (isRetrying[0]) return;
-            popupOverlay.setVisibility(View.GONE);
+            releaseWindowFocus.run();
+            hidePopupOverlay.run();
             boolean show = modelMenuOverlay.getVisibility() != View.VISIBLE;
             modelMenuOverlay.setVisibility(show ? View.VISIBLE : View.GONE);
             tvModelChip.setText(currentShortRef[0] + (show ? " ▴" : " ▾"));
         });
 
-        card.setOnTouchListener((v, event) -> {
+        rootContainer.setOnTouchListener((v, event) -> {
             if (event.getAction() == MotionEvent.ACTION_OUTSIDE) {
-                InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
-                if (imm != null) {
-                    imm.hideSoftInputFromWindow(etResult.getWindowToken(), 0);
-                }
-                etResult.clearFocus();
+                releaseWindowFocus.run();
             }
             return false;
         });
@@ -2043,6 +2195,7 @@ public class MainActivity extends Activity {
 
         // 统一起动 SSE 流式解析（支持三角色译/释、英语词汇/词根、英语长难句拆解）
         final ExplainLauncher launchStreamingExplain = (mode, explicitSrc) -> {
+            releaseWindowFocus.run();
             final int mySeq = ++explainSeq[0];
             if (explaining[0]) {
                 disconnectInBackground(retryConnRef.getAndSet(null));
@@ -2146,8 +2299,13 @@ public class MainActivity extends Activity {
         explainLauncherRef[0] = launchStreamingExplain;
         final java.util.function.IntConsumer startStreamingExplain = mode -> launchStreamingExplain.launch(mode, null);
 
-        // 🕘 最近识别历史浮层面板
+        // 🕘 最近识别历史浮层面板（支持再次点击切换关闭 + 顶部 ✕ + 底部返回）
         btnHistory.setOnClickListener(v -> {
+            releaseWindowFocus.run();
+            if (popupOverlay.getVisibility() == View.VISIBLE && "history".equals(activePopupTag[0])) {
+                hidePopupOverlay.run();
+                return;
+            }
             hideModelMenu.run();
             popupList.removeAllViews();
             List<OcrHistoryStore.Entry> list = OcrHistoryStore.getAll();
@@ -2155,19 +2313,23 @@ public class MainActivity extends Activity {
             LinearLayout head = new LinearLayout(ctx);
             head.setOrientation(LinearLayout.HORIZONTAL);
             head.setGravity(Gravity.CENTER_VERTICAL);
-            head.addView(UiKit.text(ctx, "🕘 最近识别历史（最多保留 10 条）", 13f, UiKit.textMain(ctx), true),
+            head.addView(UiKit.text(ctx, "🕘 最近识别历史（最多 10 条）", 13f, UiKit.textMain(ctx), true),
                     new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             if (!list.isEmpty()) {
                 TextView btnClr = UiKit.text(ctx, "清空", 12f, UiKit.redText(ctx), true);
-                btnClr.setPadding(dp(ctx, 8), dp(ctx, 2), dp(ctx, 4), dp(ctx, 2));
+                btnClr.setPadding(dp(ctx, 8), dp(ctx, 2), dp(ctx, 8), dp(ctx, 2));
                 btnClr.setOnClickListener(cv -> {
                     OcrHistoryStore.clear();
                     btnHistory.setText("🕘 历史(0)");
                     PhraseDockManager.refreshHistoryShortcut();
-                    popupOverlay.setVisibility(View.GONE);
+                    hidePopupOverlay.run();
                 });
                 head.addView(btnClr);
             }
+            TextView btnCloseHist = UiKit.text(ctx, "✕", 14.5f, UiKit.textMuted(ctx), true);
+            btnCloseHist.setPadding(dp(ctx, 8), dp(ctx, 2), dp(ctx, 4), dp(ctx, 2));
+            btnCloseHist.setOnClickListener(cv -> hidePopupOverlay.run());
+            head.addView(btnCloseHist);
             popupList.addView(head, UiKit.matchWrap(ctx, 0));
 
             if (list.isEmpty()) {
@@ -2202,24 +2364,50 @@ public class MainActivity extends Activity {
                         etResult.setSelection(item.text.length());
                         if (tapWordMode[0]) rebuildTapWordChips.run();
                         copyText(ctx, item.text, "已加载历史记录并复制");
-                        popupOverlay.setVisibility(View.GONE);
+                        hidePopupOverlay.run();
                     });
                     popupList.addView(row, UiKit.matchWrap(ctx, i == 0 ? 8 : 6));
                 }
             }
+            LinearLayout histFoot = new LinearLayout(ctx);
+            histFoot.setOrientation(LinearLayout.HORIZONTAL);
+            histFoot.setGravity(Gravity.END);
+            Button btnHistBack = UiKit.pillButton(ctx, "返回", UiKit.bgSubtle(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+            btnHistBack.setTextSize(11.5f);
+            btnHistBack.setOnClickListener(bv -> hidePopupOverlay.run());
+            histFoot.addView(btnHistBack, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 28)));
+            popupList.addView(histFoot, UiKit.matchWrap(ctx, 10));
+
+            activePopupTag[0] = "history";
             popupOverlay.setVisibility(View.VISIBLE);
         });
 
-        // 🎭 AI 讲解角色切换面板（语言老师 / 医考辅学 / 考公行测）
+        // 🎭 AI 讲解角色切换面板（语言老师 / 医考辅学 / 考公行测；支持再次点击关闭 + 顶部 ✕ + 底部返回）
         final String[] roleDescs = {
                 "中英文翻译 · 生词音标例句 · 成语近义词",
                 "提炼病例题眼 · 首选诊断机制 · 易混鉴别与口诀",
                 "言语语境切入 · 成语侧重搭配 · 逻辑设错陷阱"
         };
         final Runnable showRolePicker = () -> {
+            releaseWindowFocus.run();
+            if (popupOverlay.getVisibility() == View.VISIBLE && "role".equals(activePopupTag[0])) {
+                hidePopupOverlay.run();
+                return;
+            }
             hideModelMenu.run();
             popupList.removeAllViews();
-            popupList.addView(UiKit.text(ctx, "🎭 选择「译/释」AI 角色", 13.5f, UiKit.textMain(ctx), true));
+
+            LinearLayout roleHead = new LinearLayout(ctx);
+            roleHead.setOrientation(LinearLayout.HORIZONTAL);
+            roleHead.setGravity(Gravity.CENTER_VERTICAL);
+            roleHead.addView(UiKit.text(ctx, "🎭 选择「译/释」AI 角色", 13.5f, UiKit.textMain(ctx), true),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView btnCloseRole = UiKit.text(ctx, "✕", 14.5f, UiKit.textMuted(ctx), true);
+            btnCloseRole.setPadding(dp(ctx, 8), dp(ctx, 2), dp(ctx, 4), dp(ctx, 2));
+            btnCloseRole.setOnClickListener(cv -> hidePopupOverlay.run());
+            roleHead.addView(btnCloseRole);
+            popupList.addView(roleHead, UiKit.matchWrap(ctx, 0));
+
             for (int i = 0; i < OcrRouter.EXPLAIN_ROLE_NAMES.length; i++) {
                 final int rIdx = i;
                 boolean sel = (rIdx == currentRoleRef[0]);
@@ -2246,7 +2434,7 @@ public class MainActivity extends Activity {
                     String chipLabel = "🎭 " + OcrRouter.getExplainRoleShort(rIdx) + " ▾";
                     btnRoleChip.setText(chipLabel);
                     btnExplainRoleSwitch.setText(chipLabel);
-                    popupOverlay.setVisibility(View.GONE);
+                    hidePopupOverlay.run();
                     if (explainShowing[0]) {
                         startStreamingExplain.accept(OcrRouter.EXPLAIN_MODE_GENERAL);
                     } else {
@@ -2255,6 +2443,16 @@ public class MainActivity extends Activity {
                 });
                 popupList.addView(row, UiKit.matchWrap(ctx, i == 0 ? 8 : 6));
             }
+            LinearLayout roleFoot = new LinearLayout(ctx);
+            roleFoot.setOrientation(LinearLayout.HORIZONTAL);
+            roleFoot.setGravity(Gravity.END);
+            Button btnRoleBack = UiKit.pillButton(ctx, "返回", UiKit.bgSubtle(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+            btnRoleBack.setTextSize(11.5f);
+            btnRoleBack.setOnClickListener(bv -> hidePopupOverlay.run());
+            roleFoot.addView(btnRoleBack, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 28)));
+            popupList.addView(roleFoot, UiKit.matchWrap(ctx, 10));
+
+            activePopupTag[0] = "role";
             popupOverlay.setVisibility(View.VISIBLE);
         };
         btnRoleChip.setOnClickListener(v -> showRolePicker.run());
@@ -2262,6 +2460,7 @@ public class MainActivity extends Activity {
 
         // 点词切换按钮
         final java.util.function.Consumer<Boolean> setTapWordMode = enable -> {
+            releaseWindowFocus.run();
             if (explainShowing[0]) {
                 exitExplainView.run();
             }
@@ -2312,9 +2511,21 @@ public class MainActivity extends Activity {
         });
         // 长按快捷切换默认 AI 目标（AI Studio / Gemini / DeepSeek / 千问 / 自定义）并立即跳转
         btnAiStudio.setOnLongClickListener(v -> {
+            releaseWindowFocus.run();
             hideModelMenu.run();
             popupList.removeAllViews();
-            popupList.addView(UiKit.text(ctx, "🚀 切换快捷跳转 AI（点击设为默认并直达）", 13f, UiKit.textMain(ctx), true));
+
+            LinearLayout aiHead = new LinearLayout(ctx);
+            aiHead.setOrientation(LinearLayout.HORIZONTAL);
+            aiHead.setGravity(Gravity.CENTER_VERTICAL);
+            aiHead.addView(UiKit.text(ctx, "🚀 切换快捷跳转 AI（点击直达）", 13f, UiKit.textMain(ctx), true),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView btnCloseAi = UiKit.text(ctx, "✕", 14.5f, UiKit.textMuted(ctx), true);
+            btnCloseAi.setPadding(dp(ctx, 8), dp(ctx, 2), dp(ctx, 4), dp(ctx, 2));
+            btnCloseAi.setOnClickListener(cv -> hidePopupOverlay.run());
+            aiHead.addView(btnCloseAi);
+            popupList.addView(aiHead, UiKit.matchWrap(ctx, 0));
+
             List<AiTargetStore.Target> list = new ArrayList<>();
             for (AiTargetStore.Target p : AiTargetStore.PRESETS) list.add(p);
             AiTargetStore.Target cur = currentAiTargetRef[0];
@@ -2347,7 +2558,7 @@ public class MainActivity extends Activity {
                     currentAiTargetRef[0] = t;
                     AiTargetStore.save(ctx, t);
                     btnAiStudio.setText(t.label + " ▾");
-                    popupOverlay.setVisibility(View.GONE);
+                    hidePopupOverlay.run();
                     String edited = etResult.getText().toString().trim();
                     copyText(ctx, edited, null);
                     AiTargetStore.launch(ctx, t, "已切换默认 AI 为 " + t.label + " 并复制");
@@ -2355,6 +2566,16 @@ public class MainActivity extends Activity {
                 });
                 popupList.addView(row, UiKit.matchWrap(ctx, i == 0 ? 8 : 6));
             }
+            LinearLayout aiFoot = new LinearLayout(ctx);
+            aiFoot.setOrientation(LinearLayout.HORIZONTAL);
+            aiFoot.setGravity(Gravity.END);
+            Button btnAiBack = UiKit.pillButton(ctx, "返回", UiKit.bgSubtle(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+            btnAiBack.setTextSize(11.5f);
+            btnAiBack.setOnClickListener(bv -> hidePopupOverlay.run());
+            aiFoot.addView(btnAiBack, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 28)));
+            popupList.addView(aiFoot, UiKit.matchWrap(ctx, 10));
+
+            activePopupTag[0] = "ai_target";
             popupOverlay.setVisibility(View.VISIBLE);
             return true;
         });
@@ -2398,42 +2619,155 @@ public class MainActivity extends Activity {
         card.addView(footer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 顶部拖动并记忆位置
-        header.setOnTouchListener(new View.OnTouchListener() {
+        // 最小化贴边 / 还原逻辑
+        final Runnable minimizeWindow = () -> {
+            if (dismissed[0] || minimized[0]) return;
+            minimized[0] = true;
+            savedExpandedBounds[0] = controller.getX();
+            savedExpandedBounds[1] = controller.getY();
+            savedExpandedBounds[2] = controller.getWidth();
+            savedExpandedBounds[3] = controller.getHeight();
+
+            releaseWindowFocus.run();
+            hideModelMenu.run();
+            hidePopupOverlay.run();
+
+            card.setVisibility(View.GONE);
+            minimizedPill.setVisibility(View.VISIBLE);
+
+            int spec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+            minimizedPill.measure(spec, spec);
+            int pillW = Math.max(minimizedPill.getMeasuredWidth(), dp(ctx, 96));
+            int pillH = Math.max(minimizedPill.getMeasuredHeight(), dp(ctx, 36));
+            boolean snapRight = (savedExpandedBounds[0] + savedExpandedBounds[2] / 2) > (screenW / 2);
+            int targetX = snapRight ? Math.max(0, screenW - pillW - dp(ctx, 4)) : dp(ctx, 4);
+            int targetY = clamp(savedExpandedBounds[1], statusBarH + dp(ctx, 4), Math.max(statusBarH + dp(ctx, 4), screenH - pillH - dp(ctx, 16)));
+            controller.update(targetX, targetY, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        };
+        minimizeWindowRef[0] = minimizeWindow;
+
+        final Runnable expandWindow = () -> {
+            if (dismissed[0] || !minimized[0]) return;
+            minimized[0] = false;
+            minimizedPill.setVisibility(View.GONE);
+            card.setVisibility(View.VISIBLE);
+
+            int w = savedExpandedBounds[2] > 0 ? savedExpandedBounds[2] : dp(ctx, 340);
+            int h = savedExpandedBounds[3] > 0 ? savedExpandedBounds[3] : dp(ctx, 320);
+            int peek = dp(ctx, 44);
+            int rx = clamp(savedExpandedBounds[0], -w + peek, screenW - peek);
+            int ry = clamp(savedExpandedBounds[1], statusBarH, screenH - dp(ctx, 42));
+            controller.update(rx, ry, w, h);
+        };
+
+        final int minTouchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
+        minimizedPill.setOnTouchListener(new View.OnTouchListener() {
+            private float downRawX, downRawY;
+            private int startX, startY;
+            private boolean dragging;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                if (!minimized[0] || dismissed[0]) return false;
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downRawX = e.getRawX();
+                        downRawY = e.getRawY();
+                        startX = controller.getX();
+                        startY = controller.getY();
+                        dragging = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = e.getRawX() - downRawX;
+                        float dy = e.getRawY() - downRawY;
+                        if (!dragging && (Math.abs(dx) > minTouchSlop || Math.abs(dy) > minTouchSlop)) {
+                            dragging = true;
+                        }
+                        if (dragging) {
+                            int pw = Math.max(v.getWidth(), dp(ctx, 96));
+                            int ph = Math.max(v.getHeight(), dp(ctx, 36));
+                            int nx = clamp(startX + Math.round(dx), 0, Math.max(0, screenW - pw));
+                            int ny = clamp(startY + Math.round(dy), statusBarH, Math.max(statusBarH, screenH - ph));
+                            controller.update(nx, ny, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                        if (!dragging) {
+                            expandWindow.run();
+                        } else {
+                            int pw = Math.max(v.getWidth(), dp(ctx, 96));
+                            boolean right = (controller.getX() + pw / 2) > (screenW / 2);
+                            int snapX = right ? Math.max(0, screenW - pw - dp(ctx, 4)) : dp(ctx, 4);
+                            controller.update(snapX, controller.getY(), ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        }
+                        return true;
+                    default:
+                        return true;
+                }
+            }
+        });
+
+        // 顶部拖动并记忆位置（支持最大限度移出左/右/下边缘，仅留 44dp 把手方便拉回；双击顶栏快速最小化）
+        final GestureDetector headerDoubleTap = new GestureDetector(ctx, new GestureDetector.SimpleOnGestureListener() {
+            @Override
+            public boolean onDoubleTap(MotionEvent e) {
+                minimizeWindow.run();
+                return true;
+            }
+        });
+        View.OnTouchListener windowDragListener = new View.OnTouchListener() {
             private float startRawX, startRawY;
             private int startX, startY;
+            private boolean dragged;
 
             @Override
             public boolean onTouch(View v, MotionEvent event) {
-                switch (event.getAction()) {
+                if (v == header) {
+                    headerDoubleTap.onTouchEvent(event);
+                }
+                switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
+                        releaseWindowFocus.run();
                         startRawX = event.getRawX();
                         startRawY = event.getRawY();
                         startX = controller.getX();
                         startY = controller.getY();
+                        dragged = false;
                         return true;
-                    case MotionEvent.ACTION_MOVE:
+                    case MotionEvent.ACTION_MOVE: {
                         int dx = Math.round(event.getRawX() - startRawX);
                         int dy = Math.round(event.getRawY() - startRawY);
-                        int minX = -controller.getWidth() / 3;
-                        int maxX = screenW - dp(ctx, 80);
-                        int minY = statusBarH;
-                        int maxY = screenH - dp(ctx, 60);
-                        controller.update(
-                                clamp(startX + dx, minX, maxX),
-                                clamp(startY + dy, minY, maxY),
-                                controller.getWidth(),
-                                controller.getHeight());
+                        if (!dragged && (Math.abs(dx) > minTouchSlop || Math.abs(dy) > minTouchSlop)) {
+                            dragged = true;
+                        }
+                        if (dragged) {
+                            int peek = dp(ctx, 44);
+                            int minX = -controller.getWidth() + peek;
+                            int maxX = screenW - peek;
+                            int minY = statusBarH;
+                            int maxY = screenH - dp(ctx, 42);
+                            controller.update(
+                                    clamp(startX + dx, minX, maxX),
+                                    clamp(startY + dy, minY, maxY),
+                                    controller.getWidth(),
+                                    controller.getHeight());
+                        }
                         return true;
+                    }
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
-                        controller.saveBounds();
+                        if (dragged) {
+                            controller.saveBounds();
+                        }
                         return true;
                     default:
                         return false;
                 }
             }
-        });
+        };
+        header.setOnTouchListener(windowDragListener);
+        tvCount.setOnTouchListener(windowDragListener);
 
         // 右下角缩放并记忆尺寸
         resizeGrip.setOnTouchListener(new View.OnTouchListener() {
@@ -2444,6 +2778,7 @@ public class MainActivity extends Activity {
             public boolean onTouch(View v, MotionEvent event) {
                 switch (event.getAction()) {
                     case MotionEvent.ACTION_DOWN:
+                        releaseWindowFocus.run();
                         startRawX = event.getRawX();
                         startRawY = event.getRawY();
                         startW = controller.getWidth();
@@ -2466,7 +2801,12 @@ public class MainActivity extends Activity {
             }
         });
 
-        return card;
+        rootContainer.addView(card, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        rootContainer.addView(minimizedPill, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        return rootContainer;
     }
 
     public static Button createActionButton(Context ctx, String text, String bgColor, String textColor) {

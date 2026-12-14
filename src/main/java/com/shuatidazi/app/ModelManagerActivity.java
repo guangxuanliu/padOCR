@@ -517,6 +517,7 @@ public class ModelManagerActivity extends Activity {
 
     private static String getProviderColorHex(String providerId) {
         if (ModelStore.PROVIDER_MODELSCOPE.equals(providerId)) return "#2563EB";
+        if (ModelStore.PROVIDER_GOOGLE.equals(providerId)) return "#EA4335";
         if (ModelStore.PROVIDER_SILICONFLOW.equals(providerId)) return "#0D9488";
         if (ModelStore.PROVIDER_ZHIPU.equals(providerId)) return "#4F46E5";
         return "#64748B";

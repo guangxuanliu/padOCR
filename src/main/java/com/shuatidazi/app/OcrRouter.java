@@ -2,6 +2,8 @@ package com.shuatidazi.app;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.util.Base64;
 
 import org.json.JSONArray;
@@ -19,9 +21,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 public class OcrRouter {
     public static final String PROVIDER_MODELSCOPE = ModelStore.PROVIDER_MODELSCOPE;
+    public static final String PROVIDER_GOOGLE = ModelStore.PROVIDER_GOOGLE;
     public static final String PROVIDER_SILICONFLOW = ModelStore.PROVIDER_SILICONFLOW;
     public static final String PROVIDER_ZHIPU = ModelStore.PROVIDER_ZHIPU;
     public static final String PROVIDER_CUSTOM = ModelStore.PROVIDER_CUSTOM;
@@ -32,6 +36,7 @@ public class OcrRouter {
 
     public static final String KEY_SELECTED_ROUTE = "selected_ocr_route";
     public static final String KEY_MODELSCOPE_KEY = "modelscope_api_key";
+    public static final String KEY_GOOGLE_KEY = "google_api_key";
     public static final String KEY_SILICONFLOW_KEY = "siliconflow_api_key";
     public static final String KEY_ZHIPU_KEY = "zhipu_api_key";
     public static final String KEY_CUSTOM_URL = "custom_openai_url";
@@ -43,11 +48,29 @@ public class OcrRouter {
     public static final String LEGACY_KEY_MODEL = "model_name";
     public static final String LEGACY_KEY_API_KEY = "api_key";
 
+    public static final String NO_TEXT_SENTINEL = "[[NO_TEXT]]";
+
     private static final String PROMPT_GENERAL_FAITHFUL =
-            "请忠实提取图片中的全部文字内容，严格按照原图内容、排版、标点、换行、表格（可用 Markdown）和公式（可用 LaTeX）原样输出，不要自行改写、猜测、补充或省略任何内容，不要输出开场白或额外说明。";
+            "你是一个严格的 OCR 文字提取引擎。请忠实提取图片中清晰可见的全部文字内容，严格按照原图排版、标点、换行、表格（Markdown）和公式（LaTeX）原样输出。\n"
+            + "严格遵守以下规则：\n"
+            + "1. 只输出图片中真实存在的文字，绝不要改写、猜测、编造或补充任何不存在的内容。\n"
+            + "2. 不要输出任何解释、开场白、图片描述或客套话。\n"
+            + "3. 如果图片中没有任何可辨认的文字（例如纯色背景、空白画面、纯风景/图标等），请只输出 " + NO_TEXT_SENTINEL + "，不要输出其他任何字符。";
 
     private static final String PROMPT_DEDICATED_OCR =
-            "提取图片中的全部文字和表格，使用 Markdown 格式输出，公式用 LaTeX 表示";
+            "提取图片中的全部文字和表格，使用 Markdown 格式输出，公式用 LaTeX 表示。仅输出图片中真实存在的文字；若图片中没有任何文字，请留空或仅输出 " + NO_TEXT_SENTINEL + "，不要描述图片。";
+
+    private static final Pattern NO_TEXT_REFUSAL_ZH = Pattern.compile(
+            "^(?:抱歉|很抱歉|对不起|提示|说明)?[，,：:。\\s]*(?:这?张?|该|此|当前)?(?:图[片像]|画面|背景|截图)?[中里内]?"
+            + "(?:仅?展示的?是?|显示|为|看起来是|只有|是)?[^？?\\n]{0,45}?"
+            + "(?:没有任何|没有发现|没有检测到|未检测到|未发现|不包含|不含|不存在|无任何|没有可识别的?|没有可辨认的?|没有)[^？?\\n]{0,16}?"
+            + "(?:文字|文本|字符|字迹|内容)[^？?\\n]{0,30}$");
+
+    private static final Pattern NO_TEXT_REFUSAL_EN = Pattern.compile(
+            "(?i)^(?:sorry|apologies|note)?[,:.\\s]*(?:(?:this|the)\\s+(?:image|picture|screenshot|photo)\\s+"
+            + "(?:shows|is|contains|appears to be|displays)?\\s*[^?\\n]{0,60}?)?"
+            + "(?:there\\s+(?:is|are)\\s+)?(?:no\\s+|does\\s+not\\s+contain\\s+(?:any\\s+)?|contains?\\s+no\\s+)"
+            + "(?:visible\\s+|readable\\s+|recognizable\\s+|detectable\\s+)?(?:text|words|characters|letters|writing)[^?\\n]{0,40}$");
 
     public static class Route {
         public final String routeKey;
@@ -384,6 +407,8 @@ public class OcrRouter {
             payload.put("thinking", thinkingObj);
         } else if (route.disableThinking && PROVIDER_MODELSCOPE.equals(route.providerId)) {
             payload.put("enable_thinking", false);
+        } else if (route.disableThinking && PROVIDER_GOOGLE.equals(route.providerId)) {
+            payload.put("reasoning_effort", "none");
         }
         JSONArray messages = new JSONArray();
         JSONObject userMsg = new JSONObject();
@@ -395,10 +420,13 @@ public class OcrRouter {
         try {
             return executeChatCompletionsStream(endpoint, route, apiKey, payload, activeConnRef, cancelCheck, callback);
         } catch (ApiException ae) {
-            if (payload.has("enable_thinking")
-                    && ae.getMessage() != null
-                    && ae.getMessage().toLowerCase(Locale.ROOT).contains("enable_thinking")) {
+            String em = ae.getMessage() == null ? "" : ae.getMessage().toLowerCase(Locale.ROOT);
+            if (payload.has("enable_thinking") && em.contains("enable_thinking")) {
                 payload.remove("enable_thinking");
+                return executeChatCompletionsStream(endpoint, route, apiKey, payload, activeConnRef, cancelCheck, callback);
+            }
+            if (payload.has("reasoning_effort") && (em.contains("reasoning_effort") || em.contains("thinking"))) {
+                payload.remove("reasoning_effort");
                 return executeChatCompletionsStream(endpoint, route, apiKey, payload, activeConnRef, cancelCheck, callback);
             }
             throw ae;
@@ -637,6 +665,9 @@ public class OcrRouter {
         if (PROVIDER_ZHIPU.equalsIgnoreCase(providerId)) {
             if (!testCandidates.contains("glm-4v-flash")) testCandidates.add("glm-4v-flash");
             if (!testCandidates.contains("glm-4.1v-thinking-flash")) testCandidates.add("glm-4.1v-thinking-flash");
+        } else if (PROVIDER_GOOGLE.equalsIgnoreCase(providerId)) {
+            if (!testCandidates.contains("gemini-2.5-flash")) testCandidates.add("gemini-2.5-flash");
+            if (!testCandidates.contains("gemini-2.5-flash-lite")) testCandidates.add("gemini-2.5-flash-lite");
         }
         if (cfg != null) {
             for (ModelStore.ModelItem m : cfg.models) {
@@ -668,12 +699,15 @@ public class OcrRouter {
             long reqStart = System.currentTimeMillis();
             JSONObject payload = new JSONObject();
             payload.put("model", testModel);
-            payload.put("max_tokens", 8);
+            payload.put("max_tokens", PROVIDER_GOOGLE.equalsIgnoreCase(providerId) ? 16 : 8);
             payload.put("temperature", 0.0);
             if (PROVIDER_ZHIPU.equals(providerId) && testModel.toLowerCase(Locale.ROOT).startsWith("glm-4.6v")) {
                 JSONObject thinkingObj = new JSONObject();
                 thinkingObj.put("type", "disabled");
                 payload.put("thinking", thinkingObj);
+            } else if (PROVIDER_GOOGLE.equals(providerId)
+                    && testModel.toLowerCase(Locale.ROOT).contains("flash")) {
+                payload.put("reasoning_effort", "none");
             }
             JSONArray messages = new JSONArray();
             JSONObject msg = new JSONObject();
@@ -761,18 +795,22 @@ public class OcrRouter {
             JSONObject obj = new JSONObject(body);
             JSONArray data = obj.optJSONArray("data");
             if (data == null) data = obj.optJSONArray("models");
+            boolean stripGooglePrefix = endpoint.toLowerCase(Locale.ROOT).contains("generativelanguage.googleapis.com");
             List<String> ids = new ArrayList<>();
             if (data != null) {
                 for (int i = 0; i < data.length(); i++) {
                     JSONObject item = data.optJSONObject(i);
+                    String id;
                     if (item != null) {
-                        String id = item.optString("id", "").trim();
+                        id = item.optString("id", "").trim();
                         if (id.isEmpty()) id = item.optString("name", "").trim();
-                        if (!id.isEmpty() && !ids.contains(id)) ids.add(id);
                     } else {
-                        String s = data.optString(i, "").trim();
-                        if (!s.isEmpty() && !ids.contains(s)) ids.add(s);
+                        id = data.optString(i, "").trim();
                     }
+                    if (stripGooglePrefix && id.startsWith("models/")) {
+                        id = id.substring("models/".length());
+                    }
+                    if (!id.isEmpty() && !ids.contains(id)) ids.add(id);
                 }
             }
             java.util.Collections.sort(ids, String::compareToIgnoreCase);
@@ -896,6 +934,7 @@ public class OcrRouter {
 
         String lowerModel = route.modelId.toLowerCase(Locale.ROOT);
         boolean addedEnableThinking = false;
+        boolean addedReasoningEffort = false;
         if (PROVIDER_ZHIPU.equals(route.providerId)) {
             payload.put("max_tokens", lowerModel.startsWith("glm-4v") ? 1024 : 4096);
             if (route.disableThinking || lowerModel.startsWith("glm-4.6v")) {
@@ -912,6 +951,9 @@ public class OcrRouter {
             if (route.disableThinking && PROVIDER_MODELSCOPE.equals(route.providerId)) {
                 payload.put("enable_thinking", false);
                 addedEnableThinking = true;
+            } else if (route.disableThinking && PROVIDER_GOOGLE.equals(route.providerId)) {
+                payload.put("reasoning_effort", "none");
+                addedReasoningEffort = true;
             }
         }
 
@@ -939,10 +981,13 @@ public class OcrRouter {
         try {
             return executeChatCompletionsRequest(endpoint, route, apiKey, payload, activeConnRef, cancelCheck);
         } catch (ApiException ae) {
-            if (addedEnableThinking
-                    && ae.getMessage() != null
-                    && ae.getMessage().toLowerCase(Locale.ROOT).contains("enable_thinking")) {
+            String em = ae.getMessage() == null ? "" : ae.getMessage().toLowerCase(Locale.ROOT);
+            if (addedEnableThinking && em.contains("enable_thinking")) {
                 payload.remove("enable_thinking");
+                return executeChatCompletionsRequest(endpoint, route, apiKey, payload, activeConnRef, cancelCheck);
+            }
+            if (addedReasoningEffort && (em.contains("reasoning_effort") || em.contains("thinking"))) {
+                payload.remove("reasoning_effort");
                 return executeChatCompletionsRequest(endpoint, route, apiKey, payload, activeConnRef, cancelCheck);
             }
             throw ae;
@@ -1010,7 +1055,96 @@ public class OcrRouter {
         }
     }
 
-    public static String cleanOcrResult(String rawText) {
+    /**
+     * 快速检测截图是否为纯色、空白或平滑无文字渐变背景（在添加白边前调用，耗时 <3ms）。
+     * 采用保守阈值：只要存在明显色差且有 >=2 处锐利边缘即放行，确保单个字也不会误判。
+     */
+    public static boolean isLikelyBlankBitmap(Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return true;
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        if (w < 4 || h < 4) return true;
+
+        int stepX = Math.max(1, w / 240);
+        int stepY = Math.max(1, h / 240);
+        int[] row = new int[w];
+        int[] prevRow = new int[w];
+        boolean hasPrevRow = false;
+
+        int minR = 255, maxR = 0;
+        int minG = 255, maxG = 0;
+        int minB = 255, maxB = 0;
+        int edgeCount = 0;
+
+        for (int y = 0; y < h; y += stepY) {
+            bmp.getPixels(row, 0, w, 0, y, w, 1);
+            int prevPx = row[0];
+            for (int x = 0; x < w; x += stepX) {
+                int px = row[x];
+                int r = Color.red(px);
+                int g = Color.green(px);
+                int b = Color.blue(px);
+                if (r < minR) minR = r;
+                if (r > maxR) maxR = r;
+                if (g < minG) minG = g;
+                if (g > maxG) maxG = g;
+                if (b < minB) minB = b;
+                if (b > maxB) maxB = b;
+
+                if (x > 0) {
+                    int dr = Math.abs(r - Color.red(prevPx));
+                    int dg = Math.abs(g - Color.green(prevPx));
+                    int db = Math.abs(b - Color.blue(prevPx));
+                    if (dr >= 18 || dg >= 18 || db >= 18) {
+                        edgeCount++;
+                    }
+                }
+                if (hasPrevRow) {
+                    int upPx = prevRow[x];
+                    int dr = Math.abs(r - Color.red(upPx));
+                    int dg = Math.abs(g - Color.green(upPx));
+                    int db = Math.abs(b - Color.blue(upPx));
+                    if (dr >= 18 || dg >= 18 || db >= 18) {
+                        edgeCount++;
+                    }
+                }
+                prevPx = px;
+                if (edgeCount >= 4 && (maxR - minR > 16 || maxG - minG > 16 || maxB - minB > 16)) {
+                    return false;
+                }
+            }
+            int[] tmp = prevRow;
+            prevRow = row;
+            row = tmp;
+            hasPrevRow = true;
+        }
+
+        int maxSpread = Math.max(maxR - minR, Math.max(maxG - minG, maxB - minB));
+        return maxSpread <= 14 || edgeCount < 2;
+    }
+
+    /** 判断模型原始回复是否明确表示"图片中没有文字"（含哨兵标记或常见大模型说明语）。 */
+    public static boolean isExplicitNoTextResponse(String rawText) {
+        if (rawText == null) return false;
+        String text = stripThinkAndFence(rawText);
+        if (text.isEmpty()) return false;
+        if (NO_TEXT_SENTINEL.equalsIgnoreCase(text)
+                || "[NO_TEXT]".equalsIgnoreCase(text)
+                || "NO_TEXT".equalsIgnoreCase(text)
+                || "（无文字）".equals(text)
+                || "(无文字)".equals(text)
+                || "无文字".equals(text)) {
+            return true;
+        }
+        if (text.length() <= 120 && !text.contains("\n")) {
+            if (NO_TEXT_REFUSAL_ZH.matcher(text).matches() || NO_TEXT_REFUSAL_EN.matcher(text).matches()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String stripThinkAndFence(String rawText) {
         if (rawText == null) return "";
         String text = rawText.trim();
         text = text.replaceAll("(?s)<think>.*?</think>", "").trim();
@@ -1026,6 +1160,14 @@ public class OcrRouter {
             }
         }
         return text.trim();
+    }
+
+    public static String cleanOcrResult(String rawText) {
+        String text = stripThinkAndFence(rawText);
+        if (text.isEmpty() || isExplicitNoTextResponse(text)) {
+            return "";
+        }
+        return text;
     }
 
     private static boolean isRetryableError(int code, String errBody) {

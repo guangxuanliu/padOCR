@@ -73,6 +73,8 @@
         <activity
             android:name=".RedactActivity"
             android:exported="false"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
         <activity
             android:name=".CropActivity"

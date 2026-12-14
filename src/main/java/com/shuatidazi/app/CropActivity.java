@@ -355,11 +355,13 @@ public class CropActivity extends Activity {
 
             if (directOcr) {
                 Intent intent = new Intent(this, MainActivity.class);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 intent.putExtra(MainActivity.EXTRA_LOCAL_IMAGE_PATH, outFile.getAbsolutePath());
                 intent.putExtra(MainActivity.EXTRA_DIRECT_OCR, true);
                 startActivity(intent);
             } else {
                 Intent intent = new Intent(this, RedactActivity.class);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 intent.putExtra(MainActivity.EXTRA_LOCAL_IMAGE_PATH, outFile.getAbsolutePath());
                 startActivity(intent);
             }

@@ -292,6 +292,7 @@ public class HomeActivity extends Activity {
         int dailyGoalMin = HealthReminder.getDailyGoalMin(this);
         boolean hrOn = HealthReminder.isEnabled(this);
         boolean dndOn = HealthReminder.isDndActive();
+        boolean leisureOn = HealthReminder.isLeisureMode(this);
 
         LinearLayout focusRow = new LinearLayout(this);
         focusRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -320,35 +321,78 @@ public class HomeActivity extends Activity {
         focusInfo.addView(focusTitleLine);
 
         String subText;
+        String subColor;
         if (!hrOn) {
             subText = "久坐护脊提醒未开启 · 点击前往设置";
+            subColor = UiKit.textSub(this);
+        } else if (leisureOn) {
+            subText = "🎮 休闲模式中 · 已暂停久坐计时与提醒";
+            subColor = UiKit.blueText(this);
         } else if (dndOn) {
             long leftMin = Math.max(1L, (HealthReminder.getDndRemainingMs() + 59999L) / 60000L);
             subText = "🔕 " + HealthReminder.getDndLabel() + "中（剩余 " + leftMin + " 分钟）";
+            subColor = "#EA580C";
         } else {
             subText = "🧘 久坐护脊计时运行中 · 点击查看统计与设置";
+            subColor = UiKit.textSub(this);
         }
-        focusInfo.addView(UiKit.text(this, subText, 12, dndOn ? "#EA580C" : UiKit.textSub(this), false),
+        focusInfo.addView(UiKit.text(this, subText, 12, subColor, false),
                 UiKit.matchWrap(this, 2));
         focusRow.addView(focusInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         if (hrOn) {
-            Button btnDnd = UiKit.pillButton(
-                    this,
-                    dndOn ? "🔔 恢复" : "🔕 考场预设",
-                    dndOn ? UiKit.greenSoftBg(this) : UiKit.bgSubtle(this),
-                    dndOn ? UiKit.greenText(this) : UiKit.textBody(this),
-                    dndOn ? UiKit.greenSoftStroke(this) : UiKit.border(this));
-            btnDnd.setOnClickListener(v -> {
-                if (HealthReminder.isDndActive()) {
+            if (leisureOn) {
+                Button btnResumeStudy = UiKit.pillButton(
+                        this,
+                        "📚 恢复学习",
+                        UiKit.greenSoftBg(this),
+                        UiKit.greenText(this),
+                        UiKit.greenSoftStroke(this));
+                btnResumeStudy.setOnClickListener(v -> {
+                    HealthReminder.exitLeisureMode(this);
+                    renderDashboard();
+                });
+                focusRow.addView(btnResumeStudy, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 32)));
+            } else if (dndOn) {
+                Button btnDnd = UiKit.pillButton(
+                        this,
+                        "🔔 恢复",
+                        UiKit.greenSoftBg(this),
+                        UiKit.greenText(this),
+                        UiKit.greenSoftStroke(this));
+                btnDnd.setOnClickListener(v -> {
                     HealthReminder.cancelDnd();
                     renderDashboard();
-                } else {
-                    showExamPresetDialog();
-                }
-            });
-            focusRow.addView(btnDnd, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 32)));
+                });
+                focusRow.addView(btnDnd, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 32)));
+            } else {
+                Button btnLeisure = UiKit.pillButton(
+                        this,
+                        "🎮 休闲",
+                        UiKit.blueSoftBg(this),
+                        UiKit.blueText(this),
+                        UiKit.blueSoftStroke(this));
+                btnLeisure.setOnClickListener(v -> {
+                    HealthReminder.startLeisureMode(this);
+                    renderDashboard();
+                });
+                LinearLayout.LayoutParams leLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 32));
+                leLp.rightMargin = UiKit.dp(this, 6);
+                focusRow.addView(btnLeisure, leLp);
+
+                Button btnDnd = UiKit.pillButton(
+                        this,
+                        "🔕 模考",
+                        UiKit.bgSubtle(this),
+                        UiKit.textBody(this),
+                        UiKit.border(this));
+                btnDnd.setOnClickListener(v -> showExamPresetDialog());
+                focusRow.addView(btnDnd, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 32)));
+            }
         }
 
         card.addView(focusRow);

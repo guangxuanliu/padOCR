@@ -11,11 +11,13 @@ import java.util.List;
 
 public class ModelStore {
     public static final String PROVIDER_MODELSCOPE = "modelscope";
+    public static final String PROVIDER_GOOGLE = "google";
     public static final String PROVIDER_SILICONFLOW = "siliconflow";
     public static final String PROVIDER_ZHIPU = "zhipu";
     public static final String PROVIDER_CUSTOM = "custom";
 
     public static final String DEFAULT_MODELSCOPE_BASE = "https://api-inference.modelscope.cn/v1";
+    public static final String DEFAULT_GOOGLE_BASE = "https://generativelanguage.googleapis.com/v1beta/openai";
     public static final String DEFAULT_SILICONFLOW_BASE = "https://api.siliconflow.cn/v1";
     public static final String DEFAULT_ZHIPU_BASE = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
 
@@ -24,6 +26,7 @@ public class ModelStore {
     private static final String KEY_MIGRATED_V19 = "migrated_model_preset_v19";
     private static final String KEY_MIGRATED_V20 = "migrated_model_preset_v20";
     private static final String KEY_MIGRATED_V22 = "migrated_model_preset_v22";
+    private static final String KEY_MIGRATED_V23 = "migrated_model_preset_v23";
 
     public static class ProviderConfig {
         public String id;
@@ -78,9 +81,21 @@ public class ModelStore {
     public static List<ProviderConfig> getDefaultProviders() {
         List<ProviderConfig> list = new ArrayList<>();
         list.add(new ProviderConfig(PROVIDER_MODELSCOPE, "魔搭", DEFAULT_MODELSCOPE_BASE, ""));
+        list.add(new ProviderConfig(PROVIDER_GOOGLE, "Google", DEFAULT_GOOGLE_BASE, ""));
         list.add(new ProviderConfig(PROVIDER_ZHIPU, "智谱", DEFAULT_ZHIPU_BASE, ""));
         list.add(new ProviderConfig(PROVIDER_CUSTOM, "自定义", "", ""));
         list.add(new ProviderConfig(PROVIDER_SILICONFLOW, "硅基", DEFAULT_SILICONFLOW_BASE, ""));
+        return list;
+    }
+
+    public static List<ModelItem> getDefaultGoogleModels() {
+        List<ModelItem> list = new ArrayList<>();
+        list.add(new ModelItem(PROVIDER_GOOGLE, "gemini-2.5-flash",
+                "Gemini 2.5 Flash", "免费高速·视觉/OCR极强", false, true, true, false));
+        list.add(new ModelItem(PROVIDER_GOOGLE, "gemini-2.5-flash-lite",
+                "Gemini 2.5 Lite", "极速轻量·高配额", false, true, true, false));
+        list.add(new ModelItem(PROVIDER_GOOGLE, "gemini-2.5-pro",
+                "Gemini 2.5 Pro", "疑难重识·复杂公式/手写", false, false, false, false));
         return list;
     }
 
@@ -96,7 +111,10 @@ public class ModelStore {
         list.add(new ModelItem(PROVIDER_MODELSCOPE, "Qwen/Qwen3.5-122B-A10B",
                 "Qwen3.5-122B", "疑难重识·超大杯", false, true, false, false));
 
-        // 2. 智谱开放平台 (BigModel) — 4v / 4.1v 稳定性高排在前面，4.6v 容易并发繁忙放后面兜底
+        // 2. Google Gemini (AI Studio OpenAI 兼容接口)
+        list.addAll(getDefaultGoogleModels());
+
+        // 3. 智谱开放平台 (BigModel) — 4v / 4.1v 稳定性高排在前面，4.6v 容易并发繁忙放后面兜底
         list.add(new ModelItem(PROVIDER_ZHIPU, "glm-4v-flash",
                 "glm-4v-flash", "免费极速·高可用", false, false, true, false));
         list.add(new ModelItem(PROVIDER_ZHIPU, "glm-4.1v-thinking-flash",
@@ -104,7 +122,7 @@ public class ModelStore {
         list.add(new ModelItem(PROVIDER_ZHIPU, "glm-4.6v-flash",
                 "glm-4.6v-flash", "免费备选·易繁忙", false, true, true, false));
 
-        // 3. 硅基流动 (SiliconFlow) - 排在最后兜底
+        // 4. 硅基流动 (SiliconFlow) - 排在最后兜底
         list.add(new ModelItem(PROVIDER_SILICONFLOW, "PaddlePaddle/PaddleOCR-VL-1.5",
                 "PaddleOCR-VL", "专用OCR·表格/公式强", true, false, true, false));
         list.add(new ModelItem(PROVIDER_SILICONFLOW, "deepseek-ai/DeepSeek-OCR",
@@ -115,6 +133,7 @@ public class ModelStore {
     public static List<ProviderConfig> loadProviders(Context ctx) {
         ensureMigratedV19(ctx);
         ensureMigratedV20(ctx);
+        ensureMigratedV23(ctx);
         return loadProvidersRaw(ctx);
     }
 
@@ -147,6 +166,7 @@ public class ModelStore {
 
         // 兼容迁移旧版单字段存储的 Key
         migrateProviderKey(result, PROVIDER_MODELSCOPE, sp.getString(OcrRouter.KEY_MODELSCOPE_KEY, ""));
+        migrateProviderKey(result, PROVIDER_GOOGLE, sp.getString(OcrRouter.KEY_GOOGLE_KEY, ""));
         migrateProviderKey(result, PROVIDER_SILICONFLOW, sp.getString(OcrRouter.KEY_SILICONFLOW_KEY, ""));
         String zpKey = sp.getString(OcrRouter.KEY_ZHIPU_KEY, "").trim();
         if (zpKey.isEmpty()) zpKey = sp.getString(OcrRouter.LEGACY_KEY_API_KEY, "").trim();
@@ -203,6 +223,8 @@ public class ModelStore {
             }
             if (PROVIDER_MODELSCOPE.equals(p.id)) {
                 ed.putString(OcrRouter.KEY_MODELSCOPE_KEY, p.apiKey == null ? "" : p.apiKey.trim());
+            } else if (PROVIDER_GOOGLE.equals(p.id)) {
+                ed.putString(OcrRouter.KEY_GOOGLE_KEY, p.apiKey == null ? "" : p.apiKey.trim());
             } else if (PROVIDER_SILICONFLOW.equals(p.id)) {
                 ed.putString(OcrRouter.KEY_SILICONFLOW_KEY, p.apiKey == null ? "" : p.apiKey.trim());
             } else if (PROVIDER_ZHIPU.equals(p.id)) {
@@ -222,6 +244,7 @@ public class ModelStore {
         ensureMigratedV19(ctx);
         ensureMigratedV20(ctx);
         ensureMigratedV22(ctx);
+        ensureMigratedV23(ctx);
         return loadModelsRaw(ctx);
     }
 
@@ -386,6 +409,47 @@ public class ModelStore {
         }
     }
 
+    /** 升级迁移：为老用户自动补充 Google Gemini 渠道与默认模型（保留原有排序与 Key）。 */
+    private static synchronized void ensureMigratedV23(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        if (sp.getBoolean(KEY_MIGRATED_V23, false)) return;
+        sp.edit().putBoolean(KEY_MIGRATED_V23, true).apply();
+
+        List<ProviderConfig> provs = loadProvidersRaw(ctx);
+        ProviderConfig g = findProvider(provs, PROVIDER_GOOGLE);
+        if (g != null) {
+            int msIdx = -1;
+            int gIdx = -1;
+            for (int i = 0; i < provs.size(); i++) {
+                if (PROVIDER_MODELSCOPE.equals(provs.get(i).id)) msIdx = i;
+                if (PROVIDER_GOOGLE.equals(provs.get(i).id)) gIdx = i;
+            }
+            if (msIdx >= 0 && gIdx > msIdx + 1) {
+                provs.remove(gIdx);
+                provs.add(msIdx + 1, g);
+                saveProviders(ctx, provs);
+            }
+        }
+
+        List<ModelItem> curModels = loadModelsRaw(ctx);
+        boolean added = false;
+        int insertPos = 0;
+        for (int i = 0; i < curModels.size(); i++) {
+            if (PROVIDER_MODELSCOPE.equalsIgnoreCase(curModels.get(i).providerId)) {
+                insertPos = i + 1;
+            }
+        }
+        for (ModelItem gm : getDefaultGoogleModels()) {
+            if (findModelByRouteKey(curModels, gm.routeKey()) == null) {
+                curModels.add(insertPos++, gm);
+                added = true;
+            }
+        }
+        if (added) {
+            saveModels(ctx, curModels);
+        }
+    }
+
     public static void sortModelsByProviderOrder(List<ModelItem> models, List<ProviderConfig> providers) {
         List<ModelItem> sorted = new ArrayList<>();
         for (ProviderConfig p : providers) {
@@ -422,6 +486,7 @@ public class ModelStore {
 
     public static String getDefaultProviderName(String id) {
         if (PROVIDER_MODELSCOPE.equals(id)) return "魔搭";
+        if (PROVIDER_GOOGLE.equals(id)) return "Google";
         if (PROVIDER_SILICONFLOW.equals(id)) return "硅基";
         if (PROVIDER_ZHIPU.equals(id)) return "智谱";
         if (PROVIDER_CUSTOM.equals(id)) return "自定义";
@@ -430,6 +495,7 @@ public class ModelStore {
 
     public static String getDefaultBaseUrl(String id) {
         if (PROVIDER_MODELSCOPE.equals(id)) return DEFAULT_MODELSCOPE_BASE;
+        if (PROVIDER_GOOGLE.equals(id)) return DEFAULT_GOOGLE_BASE;
         if (PROVIDER_SILICONFLOW.equals(id)) return DEFAULT_SILICONFLOW_BASE;
         if (PROVIDER_ZHIPU.equals(id)) return DEFAULT_ZHIPU_BASE;
         return "";

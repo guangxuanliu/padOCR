@@ -63,6 +63,14 @@ public class RedactActivity extends Activity {
     private static final int TOOL_HIGHLIGHT = 8;
 
     private static final String PREF_STAMP_COUNT = "redact_stamp_option_count";
+    public static final String EXTRA_RESUME_EDIT = "resume_redact_edit";
+
+    private static volatile boolean sessionAlive = false;
+    private static volatile boolean sessionInBackground = false;
+
+    public static boolean isBackgroundSessionActive() {
+        return sessionAlive && sessionInBackground;
+    }
 
     // 荧光高亮笔颜色（绘制时自动施加 ~37% 半透明，不遮挡原文文字）
     private static final int[] HIGHLIGHT_COLORS = {
@@ -129,32 +137,99 @@ public class RedactActivity extends Activity {
     private TextView tvHint;
     private UiKit.LoadingHud exportHud;
     private volatile boolean isExporting = false;
+    private String ownedTempPath;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         MainActivity.installCrashHandler(this);
-
-        String localPath = getIntent().getStringExtra(MainActivity.EXTRA_LOCAL_IMAGE_PATH);
-        Uri imageUri = getIntent().getData();
-        if (imageUri == null) {
-            imageUri = getIntent().getParcelableExtra(Intent.EXTRA_STREAM);
-        }
-        if ((localPath == null || localPath.isEmpty()) && imageUri == null) {
-            Toast.makeText(this, "未获取到图片", Toast.LENGTH_SHORT).show();
+        if (!loadFromIntent(getIntent(), true)) {
             finish();
             return;
+        }
+        sessionAlive = true;
+        sessionInBackground = false;
+        PhraseDockManager.refreshEditShortcut();
+    }
+
+    private boolean loadFromIntent(Intent intent, boolean isInitial) {
+        if (intent == null) return false;
+        if (!isInitial && intent.getBooleanExtra(EXTRA_RESUME_EDIT, false)) {
+            return true;
+        }
+        String localPath = intent.getStringExtra(MainActivity.EXTRA_LOCAL_IMAGE_PATH);
+        Uri imageUri = intent.getData();
+        if (imageUri == null) {
+            imageUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+        }
+        if ((localPath == null || localPath.isEmpty()) && imageUri == null) {
+            if (isInitial) Toast.makeText(this, "未获取到图片", Toast.LENGTH_SHORT).show();
+            return false;
         }
 
         Bitmap bmp = loadBitmapSafely(imageUri, localPath);
-        MainActivity.deleteTempCropFileIfOwned(this, localPath);
         if (bmp == null) {
-            Toast.makeText(this, "无法读取截屏图片", Toast.LENGTH_SHORT).show();
-            finish();
-            return;
+            if (isInitial) Toast.makeText(this, "无法读取截屏图片", Toast.LENGTH_SHORT).show();
+            return false;
         }
 
+        if (!isInitial) {
+            if (ownedTempPath != null && !ownedTempPath.equals(localPath)) {
+                MainActivity.deleteTempCropFileIfOwned(this, ownedTempPath);
+            }
+            if (canvasView != null) {
+                canvasView.release();
+            }
+        }
+        ownedTempPath = localPath;
         buildUi(bmp);
+        return true;
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent == null) return;
+        if (intent.getBooleanExtra(EXTRA_RESUME_EDIT, false)) {
+            return;
+        }
+        setIntent(intent);
+        loadFromIntent(intent, false);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        sessionInBackground = false;
+        PhraseDockManager.refreshEditShortcut();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (!isFinishing()) {
+            sessionInBackground = true;
+            PhraseDockManager.refreshEditShortcut();
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        confirmExitIfEdited();
+    }
+
+    private void confirmExitIfEdited() {
+        if (canvasView != null && canvasView.hasEdits()) {
+            UiKit.showConfirmDialog(
+                    this,
+                    "退出图片处理？",
+                    "当前图片有未保存的标注，退出后编辑进度将被清空。",
+                    "放弃并退出",
+                    true,
+                    this::finish);
+        } else {
+            finish();
+        }
     }
 
     @Override
@@ -165,6 +240,13 @@ public class RedactActivity extends Activity {
         }
         if (canvasView != null) {
             canvasView.release();
+        }
+        if (isFinishing()) {
+            sessionAlive = false;
+            sessionInBackground = false;
+            MainActivity.deleteTempCropFileIfOwned(this, ownedTempPath);
+            ownedTempPath = null;
+            PhraseDockManager.refreshEditShortcut();
         }
         super.onDestroy();
     }
@@ -259,7 +341,7 @@ public class RedactActivity extends Activity {
         btnBack.setPadding(0, 0, dp(2), dp(2));
         btnBack.setBackground(makeGlassPill(18));
         btnBack.setElevation(dp(6));
-        btnBack.setOnClickListener(v -> finish());
+        btnBack.setOnClickListener(v -> confirmExitIfEdited());
         FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(dp(36), dp(36));
         backLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
         topOverlay.addView(btnBack, backLp);
@@ -472,23 +554,47 @@ public class RedactActivity extends Activity {
         dock.addView(item, lp);
     }
 
-    /** 连续粗细滑条：0..100，可自由选择；fromUser 才回调，避免刷新时循环触发 */
+    /** 连续粗细滑条：0..100，禁止外层 HorizontalScrollView 抢占横向滑动事件，支持平滑拖拽。 */
     private SeekBar makeSizeSeek(int initial, final java.util.function.IntConsumer onChange) {
         SeekBar sb = new SeekBar(this);
         sb.setMax(100);
         sb.setProgress(initial);
+        sb.setOnTouchListener((v, ev) -> {
+            if (v.getParent() != null) {
+                int act = ev.getActionMasked();
+                if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_MOVE) {
+                    v.getParent().requestDisallowInterceptTouchEvent(true);
+                } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                    v.getParent().requestDisallowInterceptTouchEvent(false);
+                }
+            }
+            return false;
+        });
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
-                if (fromUser) onChange.accept(p);
+                if (fromUser) {
+                    onChange.accept(p);
+                    if (tvHint != null) {
+                        tvHint.setText("当前大小：" + p + "%");
+                    }
+                }
             }
-            @Override public void onStartTrackingTouch(SeekBar s) {}
-            @Override public void onStopTrackingTouch(SeekBar s) {}
+            @Override public void onStartTrackingTouch(SeekBar s) {
+                if (s.getParent() != null) {
+                    s.getParent().requestDisallowInterceptTouchEvent(true);
+                }
+            }
+            @Override public void onStopTrackingTouch(SeekBar s) {
+                if (s.getParent() != null) {
+                    s.getParent().requestDisallowInterceptTouchEvent(false);
+                }
+            }
         });
         return sb;
     }
 
     private void addSizeSeek(LinearLayout row, SeekBar sb) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(130), dp(26));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(140), dp(32));
         lp.rightMargin = dp(2);
         row.addView(sb, lp);
     }
@@ -2048,6 +2154,8 @@ public class RedactActivity extends Activity {
         }
 
         int getTool() { return currentTool; }
+
+        boolean hasEdits() { return !masks.isEmpty(); }
 
         void setTool(int tool) {
             boolean cropModeChanged = (this.currentTool == TOOL_CROP) != (tool == TOOL_CROP);

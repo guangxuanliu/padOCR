@@ -30,7 +30,9 @@ import java.util.List;
 
 /** 健康护脊提醒（久坐定时）设置页：7/30天专注热力图、每日目标、考场倒计时（含自定义与15m涂卡提示）、提示音开关、拉伸清单。 */
 public class HealthSettingsActivity extends Activity {
-    private Switch swEnabled, swDock, swAlt, swEyeCare, swRestSound;
+    private Switch swEnabled, swLeisure, swDock, swAlt, swEyeCare, swRestSound;
+    private boolean syncingLeisureUi = false;
+    private Button btnEndDnd;
     private EditText etFocus, etWarn, etRest, etIdle, etSnoozeMin, etSnoozeMax, etDailyGoal, etStretch;
     private Button btnPosture;
 
@@ -72,10 +74,35 @@ public class HealthSettingsActivity extends Activity {
         // 卡片 0：7/30 天专注统计 & 热力图 & 每日目标完成度
         body.addView(buildStatsCard(), UiKit.matchWrap(this, 0));
 
-        // 卡片 1：现代开关列表（含护眼 20-20-20 + 休息结束提示音）
+        // 卡片 1：现代开关列表（含休闲模式 + 护眼 20-20-20 + 休息结束提示音）
         LinearLayout c1 = UiKit.card(this);
         c1.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 6), UiKit.dp(this, 14), UiKit.dp(this, 12));
-        swEnabled = UiKit.addSwitchRow(this, c1, "开启久坐护脊提醒", "需开启无障碍服务与悬浮窗权限", c.enabled, null);
+        swEnabled = UiKit.addSwitchRow(this, c1, "开启久坐护脊提醒", "需开启无障碍服务与悬浮窗权限", c.enabled,
+                checked -> {
+                    save();
+                    syncLeisureSwitch();
+                    refreshDndBanner();
+                });
+        c1.addView(UiKit.hairline(this, 0));
+        swLeisure = UiKit.addSwitchRow(this, c1, "🎮 休闲 / 娱乐模式（暂停计时）",
+                "拿着平板娱乐放松时开启，暂停提醒且不计入今日专注时长",
+                HealthReminder.isLeisureMode(this),
+                checked -> {
+                    if (syncingLeisureUi) return;
+                    if (checked) {
+                        if (!swEnabled.isChecked()) {
+                            syncingLeisureUi = true;
+                            swLeisure.setChecked(false);
+                            syncingLeisureUi = false;
+                            Toast.makeText(this, "久坐提醒尚未开启，当前未在计时", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        HealthReminder.startLeisureMode(this);
+                    } else {
+                        HealthReminder.exitLeisureMode(this);
+                    }
+                    refreshDndBanner();
+                });
         c1.addView(UiKit.hairline(this, 0));
         swDock = UiKit.addSwitchRow(this, c1, "悬浮球显示时长与预警变色", "底部进度条直观呈现本轮节奏", c.dockLink, null);
         c1.addView(UiKit.hairline(this, 0));
@@ -144,9 +171,17 @@ public class HealthSettingsActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        syncLeisureSwitch();
         refreshStatsCard();
         refreshDndBanner();
         refreshModulePresetList();
+    }
+
+    private void syncLeisureSwitch() {
+        if (swLeisure == null) return;
+        syncingLeisureUi = true;
+        swLeisure.setChecked(HealthReminder.isLeisureMode(this));
+        syncingLeisureUi = false;
     }
 
     // ---------------- 7/30 天专注统计卡片 ----------------
@@ -369,9 +404,14 @@ public class HealthSettingsActivity extends Activity {
         dndActiveBanner.setBackground(UiKit.rounded(this, UiKit.amberSoftBg(this), 10, UiKit.amberSoftStroke(this)));
         tvDndActive = UiKit.text(this, "", 12.5f, UiKit.amberText(this), true);
         dndActiveBanner.addView(tvDndActive, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button btnEndDnd = UiKit.pillButton(this, "🔔 结束", UiKit.greenSoftBg(this), UiKit.greenText(this), UiKit.greenSoftStroke(this));
+        btnEndDnd = UiKit.pillButton(this, "🔔 结束", UiKit.greenSoftBg(this), UiKit.greenText(this), UiKit.greenSoftStroke(this));
         btnEndDnd.setOnClickListener(v -> {
-            HealthReminder.cancelDnd();
+            if (HealthReminder.isLeisureMode(this)) {
+                HealthReminder.exitLeisureMode(this);
+                syncLeisureSwitch();
+            } else {
+                HealthReminder.cancelDnd();
+            }
             refreshDndBanner();
         });
         dndActiveBanner.addView(btnEndDnd, new LinearLayout.LayoutParams(
@@ -629,9 +669,18 @@ public class HealthSettingsActivity extends Activity {
 
     private void refreshDndBanner() {
         if (dndActiveBanner == null || tvDndActive == null) return;
-        if (HealthReminder.isDndActive()) {
+        if (HealthReminder.isLeisureMode(this)) {
+            tvDndActive.setText("🎮 休闲模式进行中 · 已暂停久坐计时与提醒");
+            tvDndActive.setTextColor(Color.parseColor(UiKit.blueText(this)));
+            dndActiveBanner.setBackground(UiKit.rounded(this, UiKit.blueSoftBg(this), 10, UiKit.blueSoftStroke(this)));
+            if (btnEndDnd != null) btnEndDnd.setText("📚 恢复学习");
+            dndActiveBanner.setVisibility(View.VISIBLE);
+        } else if (HealthReminder.isDndActive()) {
             long leftMin = Math.max(1L, (HealthReminder.getDndRemainingMs() + 59999L) / 60000L);
             tvDndActive.setText("🔕 " + HealthReminder.getDndLabel() + "进行中 · 剩余 " + leftMin + " 分钟");
+            tvDndActive.setTextColor(Color.parseColor(UiKit.amberText(this)));
+            dndActiveBanner.setBackground(UiKit.rounded(this, UiKit.amberSoftBg(this), 10, UiKit.amberSoftStroke(this)));
+            if (btnEndDnd != null) btnEndDnd.setText("🔔 结束");
             dndActiveBanner.setVisibility(View.VISIBLE);
         } else {
             dndActiveBanner.setVisibility(View.GONE);
@@ -710,6 +759,7 @@ public class HealthSettingsActivity extends Activity {
     }
 
     private void save() {
+        if (etDailyGoal == null || etFocus == null || etStretch == null) return;
         HealthReminder.Config c = new HealthReminder.Config();
         c.enabled = swEnabled.isChecked();
         c.dailyGoalMin = parse(etDailyGoal, 300, 0);

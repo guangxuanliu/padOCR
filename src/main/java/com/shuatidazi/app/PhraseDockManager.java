@@ -51,6 +51,7 @@ public class PhraseDockManager {
     private static View expandedView;
     private static LinearLayout phrasesContainer;
     private static Button pinUnlockBtn;
+    private static Button editResumeBtn;
     private static Button historyShortcutBtn;
     private static Button quickTimerBtn;
     private static LinearLayout moduleTimerBox;
@@ -76,6 +77,8 @@ public class PhraseDockManager {
     private static LinearLayout healthRow;
     private static TextView healthStatusTv;
     private static HealthProgressBar healthProgressBar;
+    private static Button healthLeisureBtn;
+    private static Button healthPostureBtn;
     private static Button quickDndBtn;
     private static HorizontalScrollView dndPresetScroll;
     private static android.animation.ObjectAnimator breathAnim;
@@ -125,6 +128,14 @@ public class PhraseDockManager {
         mainHandler.post(() -> {
             if (pinUnlockBtn != null) {
                 pinUnlockBtn.setVisibility(PinOverlayManager.hasLockedPins() ? View.VISIBLE : View.GONE);
+            }
+        });
+    }
+
+    public static void refreshEditShortcut() {
+        mainHandler.post(() -> {
+            if (editResumeBtn != null) {
+                editResumeBtn.setVisibility(RedactActivity.isBackgroundSessionActive() ? View.VISIBLE : View.GONE);
             }
         });
     }
@@ -307,6 +318,7 @@ public class PhraseDockManager {
             expandedView = null;
             phrasesContainer = null;
             pinUnlockBtn = null;
+            editResumeBtn = null;
             historyShortcutBtn = null;
             quickTimerBtn = null;
             moduleTimerBox = null;
@@ -324,6 +336,8 @@ public class PhraseDockManager {
             healthRow = null;
             healthStatusTv = null;
             healthProgressBar = null;
+            healthLeisureBtn = null;
+            healthPostureBtn = null;
             quickDndBtn = null;
             dndPresetScroll = null;
             isExpanded = false;
@@ -597,6 +611,18 @@ public class PhraseDockManager {
                 } else {
                     healthProgressBar.setVisibility(View.GONE);
                 }
+            }
+            if (healthLeisureBtn != null) {
+                boolean leisure = HealthReminder.isLeisureMode();
+                healthLeisureBtn.setText(leisure ? "📚 恢复学习" : "🎮 休闲");
+                GradientDrawable lbg = new GradientDrawable();
+                lbg.setColor(Color.parseColor(leisure ? UiKit.greenSoftBg(ctx) : UiKit.blueSoftBg(ctx)));
+                lbg.setCornerRadius(MainActivity.dp(ctx, 8));
+                healthLeisureBtn.setBackground(lbg);
+                healthLeisureBtn.setTextColor(Color.parseColor(leisure ? UiKit.greenText(ctx) : UiKit.blueText(ctx)));
+            }
+            if (healthPostureBtn != null) {
+                healthPostureBtn.setVisibility(HealthReminder.isPostureAltEnabled() ? View.VISIBLE : View.GONE);
             }
         }
         refreshQuickDndBtn(ctx);
@@ -1077,6 +1103,30 @@ public class PhraseDockManager {
         mtbLp.topMargin = MainActivity.dp(ctx, 4);
         card.addView(moduleTimerBox, mtbLp);
 
+        // 若有后台编辑中的图片，提供一键返回入口（切去其他 App 后随时继续标注）
+        editResumeBtn = MainActivity.createActionButton(ctx, "✎ 返回正在编辑的图片",
+                UiKit.blueSoftBg(ctx), UiKit.blueText(ctx));
+        editResumeBtn.setTextSize(11.5f);
+        editResumeBtn.setOnClickListener(v -> {
+            collapse(ctx);
+            try {
+                Intent i = new Intent(ctx.getApplicationContext(), RedactActivity.class);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                i.putExtra(RedactActivity.EXTRA_RESUME_EDIT, true);
+                ctx.getApplicationContext().startActivity(i);
+            } catch (Throwable ignored) {
+            }
+        });
+        LinearLayout.LayoutParams erLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, MainActivity.dp(ctx, 28));
+        erLp.leftMargin = MainActivity.dp(ctx, 8);
+        erLp.rightMargin = MainActivity.dp(ctx, 8);
+        erLp.topMargin = MainActivity.dp(ctx, 4);
+        editResumeBtn.setVisibility(RedactActivity.isBackgroundSessionActive() ? View.VISIBLE : View.GONE);
+        card.addView(editResumeBtn, erLp);
+
         // 若内存中有最近识别历史，提供一键重新打开核对浮窗入口（误关浮窗秒找回）
         historyShortcutBtn = MainActivity.createActionButton(ctx,
                 "🕘 回看最近识别（" + OcrHistoryStore.count() + " 条）",
@@ -1172,7 +1222,20 @@ public class PhraseDockManager {
         healthRow.addView(healthProgressBar, hpLp);
         LinearLayout btns = new LinearLayout(ctx);
         btns.setOrientation(LinearLayout.HORIZONTAL);
-        String[] names = {"立即休息", "重置计时", "切换坐/站"};
+
+        healthLeisureBtn = MainActivity.createActionButton(ctx, "🎮 休闲",
+                UiKit.blueSoftBg(ctx), UiKit.blueText(ctx));
+        healthLeisureBtn.setTextSize(11.5f);
+        healthLeisureBtn.setMinWidth(0);
+        healthLeisureBtn.setMinimumWidth(0);
+        healthLeisureBtn.setOnClickListener(v -> {
+            collapse(ctx);
+            HealthReminder.toggleLeisureMode(ctx);
+        });
+        LinearLayout.LayoutParams lBtnLp = new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 30), 1.15f);
+        btns.addView(healthLeisureBtn, lBtnLp);
+
+        String[] names = {"立即休息", "重置", "坐/站"};
         for (int i = 0; i < names.length; i++) {
             final int idx = i;
             Button b = MainActivity.createActionButton(ctx, names[i],
@@ -1180,7 +1243,11 @@ public class PhraseDockManager {
             b.setTextSize(11.5f);
             b.setMinWidth(0);
             b.setMinimumWidth(0);
-            if (i == 2) b.setTag("posture");
+            if (i == 2) {
+                b.setTag("posture");
+                healthPostureBtn = b;
+                b.setVisibility(HealthReminder.isPostureAltEnabled() ? View.VISIBLE : View.GONE);
+            }
             b.setOnClickListener(v -> {
                 collapse(ctx);
                 if (idx == 0) HealthReminder.manualRest();
@@ -1188,7 +1255,7 @@ public class PhraseDockManager {
                 else HealthReminder.togglePosture(ctx);
             });
             LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 30), 1f);
-            if (i > 0) bl.leftMargin = MainActivity.dp(ctx, 5);
+            bl.leftMargin = MainActivity.dp(ctx, 5);
             btns.addView(b, bl);
         }
         LinearLayout.LayoutParams btnsLp = new LinearLayout.LayoutParams(
@@ -1211,6 +1278,9 @@ public class PhraseDockManager {
         }
         if (pinUnlockBtn != null) {
             pinUnlockBtn.setVisibility(PinOverlayManager.hasLockedPins() ? View.VISIBLE : View.GONE);
+        }
+        if (editResumeBtn != null) {
+            editResumeBtn.setVisibility(RedactActivity.isBackgroundSessionActive() ? View.VISIBLE : View.GONE);
         }
         if (historyShortcutBtn != null) {
             int cnt = OcrHistoryStore.count();

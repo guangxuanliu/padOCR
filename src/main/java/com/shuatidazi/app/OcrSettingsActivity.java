@@ -88,7 +88,7 @@ public class OcrSettingsActivity extends Activity {
 
         behaviorCard.addView(UiKit.hairline(this, 0));
 
-        swVerify = UiKit.addSwitchRow(this, behaviorCard, "识别后弹出核对浮窗", "支持原图对照、流式译释、英语点词与快捷复制",
+        swVerify = UiKit.addSwitchRow(this, behaviorCard, "识别后弹出核对浮窗", "支持最小化贴边、自由移出屏幕、流式译释与英语点词",
                 sp.getBoolean(MainActivity.KEY_SHOW_VERIFY, true), checked -> {
                     if (syncingUi) return;
                     sp.edit().putBoolean(MainActivity.KEY_SHOW_VERIFY, checked).apply();
@@ -378,6 +378,16 @@ public class OcrSettingsActivity extends Activity {
         LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 320));
         card.addView(sv, svLp);
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.END);
+        Button btnCancel = UiKit.pillButton(this, "取消", UiKit.bgSubtle(this), UiKit.textBody(this), UiKit.border(this));
+        btnCancel.setOnClickListener(v -> {
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+        });
+        footer.addView(btnCancel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 32)));
+        card.addView(footer, UiKit.matchWrap(this, 10));
 
         Dialog dlg = UiKit.createCleanDialog(this, card, true, 0.30f);
         dlgRef[0] = dlg;
@@ -841,6 +851,7 @@ public class OcrSettingsActivity extends Activity {
 
     private static String getProviderColorHex(String id) {
         if (ModelStore.PROVIDER_MODELSCOPE.equals(id)) return "#2563EB";
+        if (ModelStore.PROVIDER_GOOGLE.equals(id)) return "#EA4335";
         if (ModelStore.PROVIDER_SILICONFLOW.equals(id)) return "#0D9488";
         if (ModelStore.PROVIDER_ZHIPU.equals(id)) return "#4F46E5";
         return "#64748B";
@@ -848,6 +859,7 @@ public class OcrSettingsActivity extends Activity {
 
     private static String getProviderHint(String id) {
         if (ModelStore.PROVIDER_MODELSCOPE.equals(id)) return "modelscope.cn 免费（实名后可用）";
+        if (ModelStore.PROVIDER_GOOGLE.equals(id)) return "aistudio.google.com 免费获取 Gemini API Key";
         if (ModelStore.PROVIDER_SILICONFLOW.equals(id)) return "cloud.siliconflow.cn 免费 OCR 模型";
         if (ModelStore.PROVIDER_ZHIPU.equals(id)) return "open.bigmodel.cn 免费视觉模型";
         return "自定义 OpenAI 兼容接口（支持一键拉取模型列表）";
