@@ -212,7 +212,7 @@ public final class StitchEngine {
         if (maxDy <= minDy) return null;
 
         // 1. 全覆盖 8-Band 粗搜索（对固定顶/底栏不敏感：统计内点行比例）
-        public final int topK = 10;
+        final int topK = 10;
         int[] bestDys = new int[topK];
         float[] bestScores = new float[topK];
         for (int i = 0; i < topK; i++) {
