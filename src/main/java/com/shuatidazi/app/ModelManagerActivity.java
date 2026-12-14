@@ -6,15 +6,18 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
@@ -22,11 +25,26 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.shuatidazi.app.core.AppExecutors;
+import com.shuatidazi.app.core.CrashReporter;
+import com.shuatidazi.app.core.UiUtils;
+import com.shuatidazi.app.model.ModelCatalog;
+import com.shuatidazi.app.model.ModelHealthTracker;
+import com.shuatidazi.app.model.OcrTextUtils;
+import com.shuatidazi.app.ui.DragReorderHelper;
+
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 /**
- * 模型列表与优先级管理页（专注模型排序与增删改；渠道 API Key 统一在「文字识别设置」配置，不再重复）。
+ * 模型列表与优先级管理页：
+ * - 支持拖拽排序、增删改、按渠道整理、恢复预设；
+ * - 支持从已配置渠道批量拉取 /v1/models 多选导入；
+ * - 支持同步远端 model_catalog.json（免发版更新预设清单）；
+ * - 显示运行时健康熔断状态（冷却/疑下线）。
  */
 public class ModelManagerActivity extends Activity {
     private List<ModelStore.ProviderConfig> providers;
@@ -38,7 +56,7 @@ public class ModelManagerActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        MainActivity.installCrashHandler(this);
+        CrashReporter.install(this);
         reloadData();
 
         LinearLayout root = new LinearLayout(this);
@@ -52,38 +70,42 @@ public class ModelManagerActivity extends Activity {
         LinearLayout contentWrap = new LinearLayout(this);
         contentWrap.setOrientation(LinearLayout.VERTICAL);
 
-        // 轻量操作条
-        LinearLayout subBar = new LinearLayout(this);
-        subBar.setOrientation(LinearLayout.HORIZONTAL);
-        subBar.setGravity(Gravity.CENTER_VERTICAL);
-        subBar.setPadding(dp(14), dp(10), dp(14), dp(4));
+        TextView tvTip = UiKit.text(this, "按住 ⠿ 排序 · 点击行编辑 · 自动调度将跳过冷却中的繁忙模型", 11.5f, UiKit.textSub(this), false);
+        tvTip.setPadding(dp(14), dp(10), dp(14), dp(4));
+        contentWrap.addView(tvTip);
 
-        TextView tvTip = UiKit.text(this, "按住 ⠿ 排序 · 点击行编辑", 12f, UiKit.textSub(this), false);
-        subBar.addView(tvTip, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        HorizontalScrollView toolScroll = new HorizontalScrollView(this);
+        toolScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout toolRow = new LinearLayout(this);
+        toolRow.setOrientation(LinearLayout.HORIZONTAL);
+        toolRow.setGravity(Gravity.CENTER_VERTICAL);
+        toolRow.setPadding(dp(14), dp(4), dp(14), dp(6));
 
-        Button btnSort = UiKit.pillButton(this, "按渠道整理", UiKit.bgCard(this), UiKit.textBody(this), UiKit.border(this));
-        btnSort.setTextSize(11.5f);
-        btnSort.setOnClickListener(v -> {
+        addToolPill(toolRow, "📋 批量拉取导入", UiKit.blueSoftBg(this), UiKit.blueText(this), UiKit.blueSoftStroke(this),
+                v -> showBatchImportProviderPicker());
+        addToolPill(toolRow, "🔄 云端清单同步", UiKit.greenSoftBg(this), UiKit.greenText(this), UiKit.greenSoftStroke(this),
+                v -> showRemoteCatalogSyncDialog());
+        addToolPill(toolRow, "按渠道整理", UiKit.bgCard(this), UiKit.textBody(this), UiKit.border(this), v -> {
             ModelStore.sortModelsByProviderOrder(models, providers);
             persistModels();
             renderModelList();
             Toast.makeText(this, "已按渠道顺序整理模型", Toast.LENGTH_SHORT).show();
         });
-        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28));
-        sLp.rightMargin = dp(6);
-        subBar.addView(btnSort, sLp);
+        addToolPill(toolRow, "清熔断冷却", UiKit.amberSoftBg(this), UiKit.amberText(this), UiKit.amberSoftStroke(this), v -> {
+            ModelHealthTracker.clearAll();
+            renderModelList();
+            Toast.makeText(this, "已清除全部模型熔断冷却状态", Toast.LENGTH_SHORT).show();
+        });
+        addToolPill(toolRow, "恢复预设", UiKit.redSoftBg(this), UiKit.redText(this), UiKit.redSoftStroke(this),
+                v -> showResetConfirmDialog());
 
-        Button btnReset = UiKit.pillButton(this, "恢复预设", UiKit.redSoftBg(this), UiKit.redText(this), UiKit.redSoftStroke(this));
-        btnReset.setTextSize(11.5f);
-        btnReset.setOnClickListener(v -> showResetConfirmDialog());
-        subBar.addView(btnReset, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)));
-
-        contentWrap.addView(subBar, new LinearLayout.LayoutParams(
+        toolScroll.addView(toolRow);
+        contentWrap.addView(toolScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         listContainer = new LinearLayout(this);
         listContainer.setOrientation(LinearLayout.VERTICAL);
-        listContainer.setPadding(dp(14), dp(8), dp(14), dp(20));
+        listContainer.setPadding(dp(14), dp(6), dp(14), dp(20));
         contentWrap.addView(listContainer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -94,7 +116,16 @@ public class ModelManagerActivity extends Activity {
 
         setContentView(root);
         renderModelList();
-        MainActivity.showLastCrashIfAny(this);
+        CrashReporter.showLastCrashIfAny(this);
+    }
+
+    private void addToolPill(LinearLayout parent, String label, String bg, String fg, String stroke, View.OnClickListener l) {
+        Button btn = UiKit.pillButton(this, label, bg, fg, stroke);
+        btn.setTextSize(11.5f);
+        btn.setOnClickListener(l);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(29));
+        lp.rightMargin = dp(6);
+        parent.addView(btn, lp);
     }
 
     private void reloadData() {
@@ -106,22 +137,266 @@ public class ModelManagerActivity extends Activity {
         UiKit.showConfirmDialog(
                 this,
                 "恢复预设模型列表？",
-                "将恢复默认模型清单与顺序，已填写的 API Key 不会丢失。",
+                "将恢复内置清单的默认模型与顺序，已填写的 API Key 不会丢失。",
                 "恢复",
                 true,
                 () -> {
-                    models = new ArrayList<>(ModelStore.getDefaultModels());
+                    models = new ArrayList<>(ModelStore.getDefaultModels(this));
                     ModelStore.sortModelsByProviderOrder(models, providers);
+                    ModelHealthTracker.clearAll();
                     persistModels();
                     renderModelList();
                     Toast.makeText(this, "已恢复预设模型列表", Toast.LENGTH_SHORT).show();
                 });
     }
 
+    private void showBatchImportProviderPicker() {
+        final List<ModelStore.ProviderConfig> ready = new ArrayList<>();
+        for (ModelStore.ProviderConfig p : providers) {
+            boolean ok = p.apiKey != null && !p.apiKey.trim().isEmpty()
+                    && (!ModelStore.PROVIDER_CUSTOM.equals(p.id) || (p.baseUrl != null && !p.baseUrl.trim().isEmpty()));
+            if (ok) ready.add(p);
+        }
+        if (ready.isEmpty()) {
+            Toast.makeText(this, "请先在「文字识别设置」中至少配置一个渠道的 API Key", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String[] labels = new String[ready.size()];
+        for (int i = 0; i < ready.size(); i++) {
+            labels[i] = ready.get(i).name + "（拉取 /v1/models）";
+        }
+        UiKit.showOptionListDialog(this, "选择要批量拉取模型的渠道", labels, -1, idx -> {
+            ModelStore.ProviderConfig prov = ready.get(idx);
+            fetchAndBatchImportModels(prov);
+        });
+    }
+
+    private void fetchAndBatchImportModels(final ModelStore.ProviderConfig prov) {
+        final UiKit.LoadingHud hud = UiKit.showLoadingHud(this, "正在拉取 " + prov.name + " 模型列表...", null);
+        AppExecutors.runNetwork(() -> {
+            List<String> fetched = null;
+            Exception err = null;
+            try {
+                fetched = OcrRouter.fetchModelsList(prov.baseUrl, prov.apiKey);
+            } catch (Exception e) {
+                err = e;
+            }
+            final List<String> finalList = fetched;
+            final Exception finalErr = err;
+            runOnUiThread(() -> {
+                hud.dismiss();
+                if (isFinishing() || isDestroyed()) return;
+                if (finalErr != null) {
+                    Toast.makeText(this, "❌ " + finalErr.getMessage(), Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (finalList == null || finalList.isEmpty()) {
+                    Toast.makeText(this, "接口未返回可用模型列表", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                showBatchPickDialog(prov, finalList);
+            });
+        });
+    }
+
+    private void showBatchPickDialog(final ModelStore.ProviderConfig prov, final List<String> allModels) {
+        LinearLayout card = UiKit.createDialogCard(this, 330);
+        card.addView(UiKit.text(this, "批量导入 · " + prov.name + "（共 " + allModels.size() + " 个）", 15f, UiKit.textMain(this), true));
+        card.addView(UiKit.text(this, "视觉/多模态推荐模型已自动置顶，勾选后一键加入", 11.5f, UiKit.textSub(this), false), UiKit.matchWrap(this, 2));
+
+        final EditText etFilter = UiKit.input(this, "关键词过滤，如 gemini / gemma / qwen / vl");
+        card.addView(etFilter, UiKit.matchWrap(this, 8));
+
+        final Set<String> selectedIds = new LinkedHashSet<>();
+        ScrollView sv = new ScrollView(this);
+        final LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(list);
+
+        final Runnable renderFilter = () -> {
+            list.removeAllViews();
+            String q = etFilter.getText().toString().trim().toLowerCase(Locale.ROOT);
+            int shown = 0;
+            for (final String id : allModels) {
+                if (!q.isEmpty() && !id.toLowerCase(Locale.ROOT).contains(q)) continue;
+                shown++;
+                boolean exists = ModelStore.findModelByRouteKey(models, prov.id + ":" + id) != null;
+                boolean vision = OcrTextUtils.isLikelyVisionModelId(id);
+
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(8), dp(6), dp(8), dp(6));
+                row.setBackground(UiKit.rounded(this, UiKit.bgSurface(this), 8, UiKit.border(this)));
+
+                CheckBox cb = new CheckBox(this);
+                cb.setChecked(exists || selectedIds.contains(id));
+                cb.setEnabled(!exists);
+                cb.setOnCheckedChangeListener((buttonView, isChecked) -> {
+                    if (isChecked) selectedIds.add(id);
+                    else selectedIds.remove(id);
+                });
+                row.addView(cb);
+
+                LinearLayout col = new LinearLayout(this);
+                col.setOrientation(LinearLayout.VERTICAL);
+                TextView tvId = UiKit.text(this, id, 12.5f, exists ? UiKit.textMuted(this) : UiKit.textMain(this), vision && !exists);
+                tvId.setSingleLine(true);
+                tvId.setEllipsize(TextUtils.TruncateAt.END);
+                col.addView(tvId);
+                if (exists) {
+                    col.addView(UiKit.text(this, "已在列表中", 10.5f, UiKit.textMuted(this), false));
+                } else if (vision) {
+                    col.addView(UiKit.text(this, "推荐 · 视觉/多模态", 10.5f, UiKit.greenText(this), false));
+                }
+                row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                if (!exists) {
+                    row.setOnClickListener(v -> cb.setChecked(!cb.isChecked()));
+                }
+                list.addView(row, UiKit.matchWrap(this, 5));
+                if (shown >= 120) break;
+            }
+            if (shown == 0) {
+                TextView empty = UiKit.text(this, "未匹配到相关模型", 13f, UiKit.textSub(this), false);
+                empty.setGravity(Gravity.CENTER);
+                empty.setPadding(0, dp(24), 0, dp(24));
+                list.addView(empty);
+            }
+        };
+        etFilter.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { renderFilter.run(); }
+        });
+        renderFilter.run();
+
+        LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300));
+        svLp.topMargin = dp(6);
+        card.addView(sv, svLp);
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.END);
+        final Dialog[] dlgRef = new Dialog[1];
+
+        Button btnCancel = UiKit.pillButton(this, "取消", UiKit.bgSubtle(this), UiKit.textBody(this), UiKit.border(this));
+        btnCancel.setOnClickListener(v -> { if (dlgRef[0] != null) dlgRef[0].dismiss(); });
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+        cLp.rightMargin = dp(8);
+        footer.addView(btnCancel, cLp);
+
+        Button btnImport = UiKit.pillButton(this, "导入选中", UiKit.BLUE, "#FFFFFF", null);
+        btnImport.setOnClickListener(v -> {
+            if (selectedIds.isEmpty()) {
+                Toast.makeText(this, "请先勾选至少一个模型", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            int added = 0;
+            for (String mid : selectedIds) {
+                if (ModelStore.findModelByRouteKey(models, prov.id + ":" + mid) != null) continue;
+                boolean isOcr = mid.toLowerCase(Locale.ROOT).contains("ocr");
+                boolean disThink = !isOcr && !ModelCatalog.THINKING_NONE.equals(prov.defaultThinkingStyle);
+                models.add(new ModelStore.ModelItem(
+                        prov.id,
+                        mid,
+                        OcrTextUtils.deriveShortLabel(mid),
+                        "批量导入",
+                        isOcr,
+                        disThink,
+                        true,
+                        false));
+                added++;
+            }
+            if (added > 0) {
+                persistModels();
+                renderModelList();
+                Toast.makeText(this, "已导入 " + added + " 个模型", Toast.LENGTH_SHORT).show();
+            }
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+        });
+        footer.addView(btnImport, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
+        card.addView(footer, UiKit.matchWrap(this, 10));
+
+        Dialog dlg = UiKit.createCleanDialog(this, card, true, 0.30f);
+        dlgRef[0] = dlg;
+        dlg.show();
+    }
+
+    private void showRemoteCatalogSyncDialog() {
+        LinearLayout card = UiKit.createDialogCard(this, 320);
+        card.addView(UiKit.text(this, "🔄 同步云端模型清单", 15.5f, UiKit.textMain(this), true));
+        card.addView(UiKit.text(this,
+                "填入 model_catalog.json 的直链地址（如 GitHub Raw），无需重装 APK 即可更新推荐模型、清理下线预设（保留您的 API Key 与自建模型）。",
+                12f, UiKit.textSub(this), false), UiKit.matchWrap(this, 4));
+
+        final EditText etUrl = UiKit.input(this, "https://.../model_catalog.json");
+        etUrl.setText(ModelStore.getRemoteCatalogUrl(this));
+        card.addView(etUrl, UiKit.matchWrap(this, 10));
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.END);
+        final Dialog[] dlgRef = new Dialog[1];
+
+        Button btnCancel = UiKit.pillButton(this, "取消", UiKit.bgSubtle(this), UiKit.textBody(this), UiKit.border(this));
+        btnCancel.setOnClickListener(v -> { if (dlgRef[0] != null) dlgRef[0].dismiss(); });
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+        cLp.rightMargin = dp(8);
+        actions.addView(btnCancel, cLp);
+
+        Button btnSync = UiKit.pillButton(this, "立即同步", UiKit.BLUE, "#FFFFFF", null);
+        btnSync.setOnClickListener(v -> {
+            final String url = etUrl.getText().toString().trim();
+            if (url.isEmpty()) {
+                Toast.makeText(this, "请填写清单 JSON 地址", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            ModelStore.saveRemoteCatalogUrl(this, url);
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+            final UiKit.LoadingHud hud = UiKit.showLoadingHud(this, "正在同步云端模型清单...", null);
+            AppExecutors.runNetwork(() -> {
+                Exception err = null;
+                int ver = 0;
+                int count = 0;
+                try {
+                    ModelCatalog cat = ModelCatalog.fetchRemote(url);
+                    ver = cat.catalogVersion;
+                    count = cat.models.size();
+                    ModelStore.syncWithCatalog(this, cat, false);
+                } catch (Exception e) {
+                    err = e;
+                }
+                final Exception finalErr = err;
+                final int finalVer = ver;
+                final int finalCount = count;
+                runOnUiThread(() -> {
+                    hud.dismiss();
+                    if (isFinishing() || isDestroyed()) return;
+                    if (finalErr != null) {
+                        Toast.makeText(this, "❌ " + finalErr.getMessage(), Toast.LENGTH_LONG).show();
+                    } else {
+                        reloadData();
+                        renderModelList();
+                        Toast.makeText(this, "✅ 已同步清单 v" + finalVer + "（" + finalCount + " 个预设）", Toast.LENGTH_LONG).show();
+                    }
+                });
+            });
+        });
+        actions.addView(btnSync, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
+        card.addView(actions, UiKit.matchWrap(this, 14));
+
+        Dialog dlg = UiKit.createCleanDialog(this, card, true, 0.30f);
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        }
+        dlgRef[0] = dlg;
+        dlg.show();
+    }
+
     private void renderModelList() {
         listContainer.removeAllViews();
         if (models.isEmpty()) {
-            TextView empty = UiKit.text(this, "暂无模型，点击右上角「+ 添加」或「恢复预设」", 13.5f, UiKit.TEXT_SUB, false);
+            TextView empty = UiKit.text(this, "暂无模型，点击右上角「+ 添加」或「恢复预设」", 13.5f, UiKit.textSub(this), false);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(dp(16), dp(48), dp(16), dp(48));
             listContainer.addView(empty);
@@ -133,14 +408,15 @@ public class ModelManagerActivity extends Activity {
             final ModelStore.ModelItem item = models.get(i);
             final ModelStore.ProviderConfig prov = ModelStore.findProvider(providers, item.providerId);
             final String provName = prov != null ? prov.name : ModelStore.getDefaultProviderName(item.providerId);
+            final String provColor = prov != null ? prov.colorHex : ModelStore.getProviderColorHex(item.providerId);
 
             final LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(4), dp(10), dp(10), dp(10));
-            applyRowStyle(row, false);
+            DragReorderHelper.applyDefaultCardRowStyle(this, row, false);
 
-            TextView dragHandle = createDragHandle();
+            TextView dragHandle = DragReorderHelper.createDragHandle(this);
             row.addView(dragHandle, new LinearLayout.LayoutParams(
                     dp(38), ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -162,7 +438,7 @@ public class ModelManagerActivity extends Activity {
             badge.setTypeface(null, Typeface.BOLD);
             badge.setPadding(dp(6), dp(2), dp(6), dp(2));
             GradientDrawable badgeBg = new GradientDrawable();
-            badgeBg.setColor(Color.parseColor(getProviderColorHex(item.providerId)));
+            badgeBg.setColor(Color.parseColor(provColor));
             badgeBg.setCornerRadius(dp(6));
             badge.setBackground(badgeBg);
             LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
@@ -175,11 +451,25 @@ public class ModelManagerActivity extends Activity {
             tvName.setEllipsize(TextUtils.TruncateAt.END);
             headLine.addView(tvName, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            String healthBadge = ModelHealthTracker.getStatusBadge(item.routeKey(), item.providerId);
+            if (!healthBadge.isEmpty()) {
+                boolean dep = ModelHealthTracker.isSuspectedDeprecated(item.routeKey());
+                TextView hb = UiKit.text(this, healthBadge, 9.5f,
+                        dep ? UiKit.redText(this) : UiKit.amberText(this), true);
+                hb.setPadding(dp(5), dp(1), dp(5), dp(1));
+                hb.setBackground(UiKit.rounded(this,
+                        dep ? UiKit.redSoftBg(this) : UiKit.amberSoftBg(this), 6, null));
+                LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                hLp.leftMargin = dp(4);
+                headLine.addView(hb, hLp);
+            }
             infoCol.addView(headLine);
 
             StringBuilder sub = new StringBuilder(item.modelId);
             if (item.dedicatedOcr) sub.append(" · OCR");
-            if (item.disableThinking) sub.append(" · 关思考");
+            if (item.disableThinking) sub.append(" · 低思考");
             if (item.paid) sub.append(" · 付费");
             TextView tvSub = UiKit.text(this, sub.toString(), 11.5f, UiKit.textSub(this), false);
             tvSub.setSingleLine(true);
@@ -205,137 +495,20 @@ public class ModelManagerActivity extends Activity {
             row.addView(btnAuto, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)));
 
-            attachDragReorder(dragHandle, row, rowGapPx, models.size(), (fromIdx, toIdx) -> {
-                ModelStore.ModelItem moved = models.remove(fromIdx);
-                models.add(toIdx, moved);
-                persistModels();
-                listContainer.post(this::renderModelList);
-            });
+            DragReorderHelper.attach(this, scrollView, listContainer, dragHandle, row, rowGapPx, models.size(),
+                    null,
+                    (fromIdx, toIdx) -> {
+                        ModelStore.ModelItem moved = models.remove(fromIdx);
+                        models.add(toIdx, moved);
+                        persistModels();
+                        listContainer.post(this::renderModelList);
+                    });
 
             LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             rowLp.bottomMargin = rowGapPx;
             listContainer.addView(row, rowLp);
         }
-    }
-
-    private interface ReorderCallback {
-        void onReordered(int fromIdx, int toIdx);
-    }
-
-    private void attachDragReorder(
-            View dragHandle,
-            final View row,
-            final int rowGapPx,
-            final int itemCount,
-            final ReorderCallback callback) {
-
-        dragHandle.setOnTouchListener(new View.OnTouchListener() {
-            private float startRawY;
-            private int startIdx = -1;
-            private int targetIdx = -1;
-            private float[] centers;
-            private float minDy, maxDy;
-            private float dragUnitH;
-
-            @Override
-            public boolean onTouch(View v, MotionEvent event) {
-                try {
-                    switch (event.getActionMasked()) {
-                        case MotionEvent.ACTION_DOWN: {
-                            startIdx = listContainer.indexOfChild(row);
-                            int count = listContainer.getChildCount();
-                            if (startIdx < 0 || startIdx >= itemCount || count <= 1) {
-                                startIdx = -1;
-                                return false;
-                            }
-                            targetIdx = startIdx;
-                            startRawY = event.getRawY();
-                            centers = new float[count];
-                            for (int k = 0; k < count; k++) {
-                                View ch = listContainer.getChildAt(k);
-                                centers[k] = (ch.getTop() + ch.getBottom()) * 0.5f;
-                            }
-                            View first = listContainer.getChildAt(0);
-                            View last = listContainer.getChildAt(count - 1);
-                            dragUnitH = row.getHeight() + rowGapPx;
-                            minDy = first.getTop() - row.getTop() - dp(4);
-                            maxDy = last.getBottom() - row.getBottom() + dp(4);
-
-                            if (scrollView != null) scrollView.requestDisallowInterceptTouchEvent(true);
-                            applyRowStyle(row, true);
-                            row.setTranslationZ(dp(8));
-                            row.setElevation(dp(8));
-                            return true;
-                        }
-                        case MotionEvent.ACTION_MOVE: {
-                            if (startIdx < 0 || centers == null) return false;
-                            if (scrollView != null) scrollView.requestDisallowInterceptTouchEvent(true);
-                            float dy = event.getRawY() - startRawY;
-                            if (dy < minDy) dy = minDy;
-                            if (dy > maxDy) dy = maxDy;
-                            row.setTranslationY(dy);
-
-                            float draggedCenter = centers[startIdx] + dy;
-                            int newTarget = startIdx;
-                            if (dy > 0) {
-                                for (int k = startIdx + 1; k < centers.length; k++) {
-                                    if (draggedCenter > centers[k]) newTarget = k;
-                                }
-                            } else if (dy < 0) {
-                                for (int k = startIdx - 1; k >= 0; k--) {
-                                    if (draggedCenter < centers[k]) newTarget = k;
-                                }
-                            }
-
-                            if (newTarget != targetIdx) {
-                                targetIdx = newTarget;
-                                for (int k = 0; k < listContainer.getChildCount(); k++) {
-                                    if (k == startIdx) continue;
-                                    View ch = listContainer.getChildAt(k);
-                                    float shift = 0f;
-                                    if (targetIdx > startIdx && k > startIdx && k <= targetIdx) {
-                                        shift = -dragUnitH;
-                                    } else if (targetIdx < startIdx && k >= targetIdx && k < startIdx) {
-                                        shift = dragUnitH;
-                                    }
-                                    ch.animate().translationY(shift).setDuration(110).start();
-                                }
-                            }
-                            return true;
-                        }
-                        case MotionEvent.ACTION_UP:
-                        case MotionEvent.ACTION_CANCEL: {
-                            if (scrollView != null) scrollView.requestDisallowInterceptTouchEvent(false);
-                            if (startIdx >= 0) {
-                                for (int k = 0; k < listContainer.getChildCount(); k++) {
-                                    View ch = listContainer.getChildAt(k);
-                                    ch.animate().cancel();
-                                    ch.setTranslationY(0f);
-                                }
-                                row.setTranslationZ(0f);
-                                row.setElevation(0f);
-                                applyRowStyle(row, false);
-                                if (targetIdx >= 0 && targetIdx != startIdx && targetIdx < itemCount) {
-                                    callback.onReordered(startIdx, targetIdx);
-                                }
-                            }
-                            startIdx = -1;
-                            targetIdx = -1;
-                            centers = null;
-                            return true;
-                        }
-                        default:
-                            return false;
-                    }
-                } catch (Throwable t) {
-                    startIdx = -1;
-                    targetIdx = -1;
-                    centers = null;
-                    return false;
-                }
-            }
-        });
     }
 
     private void showEditModelDialog(final int editIdx) {
@@ -397,15 +570,14 @@ public class ModelManagerActivity extends Activity {
             OcrSettingsActivity.fetchAndPickModel(this, prov.baseUrl, prov.apiKey, picked -> {
                 etModelId.setText(picked);
                 if (etShort.getText().toString().trim().isEmpty()) {
-                    int slash = picked.lastIndexOf('/');
-                    etShort.setText(slash >= 0 && slash < picked.length() - 1 ? picked.substring(slash + 1) : picked);
+                    etShort.setText(OcrTextUtils.deriveShortLabel(picked));
                 }
             });
         });
 
         final Switch swAuto = addDialogSwitch(box, "参与自动调度与兜底", existing == null || existing.autoFallback);
         final Switch swDedicated = addDialogSwitch(box, "专用 OCR 模型提示词", existing != null && existing.dedicatedOcr);
-        final Switch swNoThink = addDialogSwitch(box, "关闭思考模式", existing != null && existing.disableThinking);
+        final Switch swNoThink = addDialogSwitch(box, "关闭/降低思考耗时", existing != null && existing.disableThinking);
         final Switch swPaid = addDialogSwitch(box, "标记为付费模型", existing != null && existing.paid);
 
         LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
@@ -448,21 +620,28 @@ public class ModelManagerActivity extends Activity {
                 Toast.makeText(this, "模型 ID 不能为空", Toast.LENGTH_SHORT).show();
                 return;
             }
-            if (sLabel.isEmpty()) sLabel = mid;
+            if (sLabel.isEmpty()) sLabel = OcrTextUtils.deriveShortLabel(mid);
+            boolean disThink = swNoThink.isChecked();
+            String style = ModelCatalog.inferThinkingStyle(pid, mid, disThink);
+            int maxTok = ModelCatalog.inferMaxTokens(pid, mid);
             if (existing == null) {
                 models.add(new ModelStore.ModelItem(
                         pid, mid, sLabel, "",
-                        swDedicated.isChecked(), swNoThink.isChecked(),
-                        swAuto.isChecked(), swPaid.isChecked()));
+                        swDedicated.isChecked(), disThink,
+                        swAuto.isChecked(), swPaid.isChecked(),
+                        style, maxTok, false));
             } else {
                 existing.providerId = pid;
                 existing.modelId = mid;
                 existing.shortLabel = sLabel;
                 existing.dedicatedOcr = swDedicated.isChecked();
-                existing.disableThinking = swNoThink.isChecked();
+                existing.disableThinking = disThink;
+                existing.thinkingStyle = style;
+                existing.maxTokens = maxTok;
                 existing.autoFallback = swAuto.isChecked();
                 existing.paid = swPaid.isChecked();
             }
+            ModelHealthTracker.clearProviderHealth(pid);
             persistModels();
             renderModelList();
             if (dlgRef[0] != null) dlgRef[0].dismiss();
@@ -496,34 +675,7 @@ public class ModelManagerActivity extends Activity {
         ModelStore.saveModels(this, models);
     }
 
-    private TextView createDragHandle() {
-        TextView dragHandle = new TextView(this);
-        dragHandle.setText("⠿");
-        dragHandle.setTextColor(Color.parseColor(UiKit.textMuted(this)));
-        dragHandle.setTextSize(18);
-        dragHandle.setGravity(Gravity.CENTER);
-        dragHandle.setMinHeight(dp(40));
-        dragHandle.setPadding(dp(6), dp(6), dp(6), dp(6));
-        return dragHandle;
-    }
-
-    private void applyRowStyle(View row, boolean active) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor(active ? UiKit.blueSoftBg(this) : UiKit.bgCard(this)));
-        bg.setCornerRadius(dp(12));
-        bg.setStroke(dp(1), Color.parseColor(active ? "#3B82F6" : UiKit.border(this)));
-        row.setBackground(bg);
-    }
-
-    private static String getProviderColorHex(String providerId) {
-        if (ModelStore.PROVIDER_MODELSCOPE.equals(providerId)) return "#2563EB";
-        if (ModelStore.PROVIDER_GOOGLE.equals(providerId)) return "#16A34A";
-        if (ModelStore.PROVIDER_SILICONFLOW.equals(providerId)) return "#0D9488";
-        if (ModelStore.PROVIDER_ZHIPU.equals(providerId)) return "#4F46E5";
-        return "#64748B";
-    }
-
     private int dp(int v) {
-        return MainActivity.dp(this, v);
+        return UiUtils.dp(this, v);
     }
 }

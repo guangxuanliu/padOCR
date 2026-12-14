@@ -1,0 +1,52 @@
+package com.shuatidazi.app.model;
+
+import org.junit.Test;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+public class OcrTextUtilsTest {
+
+    @Test
+    public void testThinkingParamRejectedMatchesGoogleInvalidArgument() {
+        String googleErr = "[{\"error\":{\"code\":400,\"message\":\"Request contains an invalid argument.\",\"status\":\"INVALID_ARGUMENT\"}}]";
+        assertTrue(OcrTextUtils.isThinkingParamRejectedError(400, googleErr));
+        assertTrue(OcrTextUtils.isThinkingParamRejectedError(400, "Unknown field: enable_thinking"));
+        assertFalse(OcrTextUtils.isThinkingParamRejectedError(500, googleErr));
+    }
+
+    @Test
+    public void testTransient503HighDemandDetection() {
+        String gemma503 = "{\"error\":{\"code\":503,\"message\":\"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",\"status\":\"UNAVAILABLE\"}}";
+        assertTrue(OcrTextUtils.isRetryableError(503, gemma503));
+        assertTrue(OcrTextUtils.isTransientHighDemandError(503, gemma503));
+        String friendly = OcrTextUtils.formatFriendlyApiError("Google", "Gemma 4 31B", 503, gemma503);
+        assertTrue(friendly.contains("高峰繁忙"));
+        assertTrue(friendly.contains("短时冷却"));
+    }
+
+    @Test
+    public void testMergeLineBreaksPreservesOptionsAndJoinsHyphens() {
+        String raw = "This is an exam-\nple sentence\nwith wraps.\nA. Option one\nB. Option two\n\n中文第一行\n中文第二行";
+        String merged = OcrTextUtils.mergeLineBreaks(raw);
+        assertEquals("This is an example sentence with wraps.\nA. Option one\nB. Option two\n\n中文第一行中文第二行", merged);
+    }
+
+    @Test
+    public void testNoTextRefusalAndThinkCleaning() {
+        assertTrue(OcrTextUtils.isExplicitNoTextResponse("[[NO_TEXT]]"));
+        assertTrue(OcrTextUtils.isExplicitNoTextResponse("抱歉，这张图片中没有任何文字内容"));
+        assertTrue(OcrTextUtils.isExplicitNoTextResponse("Sorry, this image contains no visible text."));
+        assertFalse(OcrTextUtils.isExplicitNoTextResponse("本题考察马哲基本原理"));
+        assertEquals("最终答案", OcrTextUtils.cleanOcrResult("<think>内部思考</think>\n```\n最终答案\n```"));
+    }
+
+    @Test
+    public void testUrlNormalization() {
+        assertEquals("https://api.example.com/v1/models",
+                OcrTextUtils.normalizeModelsUrl("https://api.example.com/v1/chat/completions"));
+        assertEquals("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                OcrTextUtils.normalizeChatCompletionsUrl("https://generativelanguage.googleapis.com/v1beta/openai/"));
+    }
+}

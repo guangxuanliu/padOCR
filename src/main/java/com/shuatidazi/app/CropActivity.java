@@ -25,6 +25,9 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.shuatidazi.app.core.AppExecutors;
+import com.shuatidazi.app.core.UiUtils;
+
 import java.io.File;
 import java.io.FileOutputStream;
 
@@ -274,7 +277,7 @@ public class CropActivity extends Activity {
         }
         isSaving = true;
         final Context appCtx = getApplicationContext();
-        new Thread(() -> {
+        AppExecutors.runIo(() -> {
             Uri savedUri = null;
             Exception error = null;
             try {
@@ -302,7 +305,7 @@ public class CropActivity extends Activity {
                     overridePendingTransition(0, 0);
                 }
             });
-        }).start();
+        });
     }
 
     @Override

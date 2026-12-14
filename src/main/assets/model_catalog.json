@@ -1,0 +1,247 @@
+{
+  "catalogVersion": 26,
+  "remoteCatalogUrl": "",
+  "providers": [
+    {
+      "id": "modelscope",
+      "name": "魔搭",
+      "baseUrl": "https://api-inference.modelscope.cn/v1",
+      "colorHex": "#2563EB",
+      "hint": "modelscope.cn 免费（实名后可用）",
+      "defaultThinkingStyle": "enable_thinking_false"
+    },
+    {
+      "id": "google",
+      "name": "Google",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "colorHex": "#16A34A",
+      "hint": "aistudio.google.com 免费获取 Gemini API Key",
+      "defaultThinkingStyle": "reasoning_effort_low"
+    },
+    {
+      "id": "zhipu",
+      "name": "智谱",
+      "baseUrl": "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+      "colorHex": "#4F46E5",
+      "hint": "open.bigmodel.cn 免费视觉模型",
+      "defaultThinkingStyle": "zhipu_thinking_disabled"
+    },
+    {
+      "id": "custom",
+      "name": "自定义",
+      "baseUrl": "",
+      "colorHex": "#64748B",
+      "hint": "自定义 OpenAI 兼容接口（支持一键拉取模型列表）",
+      "defaultThinkingStyle": "none"
+    },
+    {
+      "id": "siliconflow",
+      "name": "硅基",
+      "baseUrl": "https://api.siliconflow.cn/v1",
+      "colorHex": "#0D9488",
+      "hint": "cloud.siliconflow.cn 免费 OCR 模型",
+      "defaultThinkingStyle": "none"
+    }
+  ],
+  "models": [
+    {
+      "providerId": "modelscope",
+      "modelId": "Qwen/Qwen4-35B-A3B",
+      "shortLabel": "Qwen4-35B",
+      "note": "主力首选·极速多模态",
+      "dedicatedOcr": false,
+      "disableThinking": true,
+      "thinkingStyle": "enable_thinking_false",
+      "maxTokens": 4096,
+      "autoFallback": true,
+      "paid": false,
+      "probeCandidate": true
+    },
+    {
+      "providerId": "modelscope",
+      "modelId": "Qwen/Qwen3.5-35B-A3B",
+      "shortLabel": "Qwen3.5-35B",
+      "note": "稳定主力·官方默认",
+      "dedicatedOcr": false,
+      "disableThinking": true,
+      "thinkingStyle": "enable_thinking_false",
+      "maxTokens": 4096,
+      "autoFallback": true,
+      "paid": false,
+      "probeCandidate": true
+    },
+    {
+      "providerId": "modelscope",
+      "modelId": "Qwen/Qwen3.8-Flash-Next",
+      "shortLabel": "Qwen3.8-Flash",
+      "note": "进阶·长题干/复杂排版",
+      "dedicatedOcr": false,
+      "disableThinking": true,
+      "thinkingStyle": "enable_thinking_false",
+      "maxTokens": 4096,
+      "autoFallback": true,
+      "paid": false,
+      "probeCandidate": false
+    },
+    {
+      "providerId": "modelscope",
+      "modelId": "Qwen/Qwen3.5-122B-A10B",
+      "shortLabel": "Qwen3.5-122B",
+      "note": "疑难重识·超大杯",
+      "dedicatedOcr": false,
+      "disableThinking": true,
+      "thinkingStyle": "enable_thinking_false",
+      "maxTokens": 4096,
+      "autoFallback": false,
+      "paid": false,
+      "probeCandidate": false
+    },
+    {
+      "providerId": "google",
+      "modelId": "gemini-3.5-flash-lite",
+      "shortLabel": "Gemini 3.5 Lite",
+      "note": "首选·免费高速视觉",
+      "dedicatedOcr": false,
+      "disableThinking": true,
+      "thinkingStyle": "reasoning_effort_low",
+      "maxTokens": 4096,
+      "autoFallback": true,
+      "paid": false,
+      "probeCandidate": true
+    },
+    {
+      "providerId": "google",
+      "modelId": "gemini-3.1-flash-lite",
+      "shortLabel": "Gemini 3.1 Lite",
+      "note": "备选·免费高速视觉",
+      "dedicatedOcr": false,
+      "disableThinking": true,
+      "thinkingStyle": "reasoning_effort_low",
+      "maxTokens": 4096,
+      "autoFallback": true,
+      "paid": false,
+      "probeCandidate": true
+    },
+    {
+      "providerId": "google",
+      "modelId": "gemma-4-26b-a4b-it",
+      "shortLabel": "Gemma 4 26B",
+      "note": "极速海量·MoE开源多模态",
+      "dedicatedOcr": false,
+      "disableThinking": true,
+      "thinkingStyle": "reasoning_effort_low",
+      "maxTokens": 4096,
+      "autoFallback": true,
+      "paid": false,
+      "probeCandidate": true
+    },
+    {
+      "providerId": "google",
+      "modelId": "gemma-4-31b-it",
+      "shortLabel": "Gemma 4 31B",
+      "note": "高精度开源多模态·高峰易繁忙",
+      "dedicatedOcr": false,
+      "disableThinking": true,
+      "thinkingStyle": "reasoning_effort_low",
+      "maxTokens": 4096,
+      "autoFallback": true,
+      "paid": false,
+      "probeCandidate": false
+    },
+    {
+      "providerId": "google",
+      "modelId": "gemini-4-hydrogen",
+      "shortLabel": "Gemini 4 Hydrogen",
+      "note": "疑难重识/精讲·配额少仅手动",
+      "dedicatedOcr": false,
+      "disableThinking": false,
+      "thinkingStyle": "none",
+      "maxTokens": 4096,
+      "autoFallback": false,
+      "paid": false,
+      "probeCandidate": false
+    },
+    {
+      "providerId": "zhipu",
+      "modelId": "glm-4v-flash",
+      "shortLabel": "glm-4v-flash",
+      "note": "免费极速·高可用",
+      "dedicatedOcr": false,
+      "disableThinking": false,
+      "thinkingStyle": "none",
+      "maxTokens": 1024,
+      "autoFallback": true,
+      "paid": false,
+      "probeCandidate": true
+    },
+    {
+      "providerId": "zhipu",
+      "modelId": "glm-4.1v-thinking-flash",
+      "shortLabel": "glm-4.1v-flash",
+      "note": "免费主力·识别稳",
+      "dedicatedOcr": false,
+      "disableThinking": false,
+      "thinkingStyle": "none",
+      "maxTokens": 4096,
+      "autoFallback": true,
+      "paid": false,
+      "probeCandidate": true
+    },
+    {
+      "providerId": "zhipu",
+      "modelId": "glm-4.6v-flash",
+      "shortLabel": "glm-4.6v-flash",
+      "note": "免费备选·易繁忙",
+      "dedicatedOcr": false,
+      "disableThinking": true,
+      "thinkingStyle": "zhipu_thinking_disabled",
+      "maxTokens": 4096,
+      "autoFallback": true,
+      "paid": false,
+      "probeCandidate": false
+    },
+    {
+      "providerId": "siliconflow",
+      "modelId": "PaddlePaddle/PaddleOCR-VL-1.5",
+      "shortLabel": "PaddleOCR-VL",
+      "note": "专用OCR·表格/公式强",
+      "dedicatedOcr": true,
+      "disableThinking": false,
+      "thinkingStyle": "none",
+      "maxTokens": 4096,
+      "autoFallback": true,
+      "paid": false,
+      "probeCandidate": false
+    },
+    {
+      "providerId": "siliconflow",
+      "modelId": "deepseek-ai/DeepSeek-OCR",
+      "shortLabel": "DeepSeek-OCR",
+      "note": "专用OCR备选",
+      "dedicatedOcr": true,
+      "disableThinking": false,
+      "thinkingStyle": "none",
+      "maxTokens": 4096,
+      "autoFallback": true,
+      "paid": false,
+      "probeCandidate": false
+    }
+  ],
+  "deprecatedRouteKeys": [
+    "zhipu:glm-ocr",
+    "modelscope:OpenGVLab/InternVL3_5-241B-A28B",
+    "modelscope:PaddlePaddle/ERNIE-4.5-VL-28B-A3B-PT",
+    "modelscope:deepseek-ai/DeepSeek-V4.1-Flash",
+    "modelscope:moonshotai/Kimi-K3.1-Pro",
+    "siliconflow:THUDM/GLM-4.1V-9B-Thinking",
+    "google:gemini-2.5-flash",
+    "google:gemini-2.5-flash-lite",
+    "google:gemini-2.5-pro",
+    "google:gemma-3-27b-it"
+  ],
+  "routeReplacements": {
+    "modelscope:Qwen/Qwen3-VL-235B-A22B-Instruct": "modelscope:Qwen/Qwen4-35B-A3B",
+    "modelscope:Qwen/Qwen3-VL-8B-Instruct": "modelscope:Qwen/Qwen3.5-35B-A3B",
+    "modelscope:Qwen/Qwen2.5-VL-72B-Instruct": "modelscope:Qwen/Qwen3.8-Flash-Next"
+  }
+}

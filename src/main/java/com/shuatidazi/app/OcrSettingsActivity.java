@@ -6,8 +6,10 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.Gravity;
@@ -22,6 +24,16 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.shuatidazi.app.core.AppExecutors;
+import com.shuatidazi.app.core.AppPrefs;
+import com.shuatidazi.app.core.CrashReporter;
+import com.shuatidazi.app.model.ModelHealthTracker;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -33,6 +45,9 @@ import java.util.Locale;
  * 3. 模型管理入口
  */
 public class OcrSettingsActivity extends Activity {
+    private static final int REQ_EXPORT_BACKUP = 5101;
+    private static final int REQ_IMPORT_BACKUP = 5102;
+
     private SharedPreferences sp;
     private TextView tvSelectedRouteValue;
     private TextView tvAiTargetValue;
@@ -42,13 +57,14 @@ public class OcrSettingsActivity extends Activity {
     private LinearLayout providerListContainer;
     private TextView tvModelSummary;
     private boolean syncingUi = false;
+    private String pendingExportPayload;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        MainActivity.installCrashHandler(this);
+        CrashReporter.install(this);
         setResult(RESULT_OK);
-        sp = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
+        sp = AppPrefs.get(this);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -187,11 +203,34 @@ public class OcrSettingsActivity extends Activity {
         modelCard.addView(modelRow);
         body.addView(modelCard, UiKit.matchWrap(this, 14));
 
+        // 卡片 4：配置导入 / 导出（基于系统 SAF，免所有文件访问权限，支持口令加密）
+        LinearLayout backupCard = UiKit.card(this);
+        backupCard.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 12));
+        backupCard.addView(UiKit.text(this, "配置备份与迁移（免存储权限）", 14f, UiKit.textMain(this), true));
+        backupCard.addView(UiKit.text(this, "通过系统文件选择器导出或导入全部配置（支持隐藏 Key 或口令加密）", 11.5f, UiKit.textSub(this), false),
+                UiKit.matchWrap(this, 2));
+        LinearLayout bkRow = new LinearLayout(this);
+        bkRow.setOrientation(LinearLayout.HORIZONTAL);
+        bkRow.setGravity(Gravity.CENTER_VERTICAL);
+        Button btnExport = UiKit.pillButton(this, "📤 导出备份", UiKit.blueSoftBg(this), UiKit.blueText(this), UiKit.blueSoftStroke(this));
+        btnExport.setTextSize(12f);
+        btnExport.setOnClickListener(v -> showExportBackupDialog());
+        LinearLayout.LayoutParams exLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 32));
+        exLp.rightMargin = UiKit.dp(this, 8);
+        bkRow.addView(btnExport, exLp);
+
+        Button btnImport = UiKit.pillButton(this, "📥 导入备份", UiKit.bgSubtle(this), UiKit.textBody(this), UiKit.border(this));
+        btnImport.setTextSize(12f);
+        btnImport.setOnClickListener(v -> launchSafImportPicker());
+        bkRow.addView(btnImport, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 32)));
+        backupCard.addView(bkRow, UiKit.matchWrap(this, 10));
+        body.addView(backupCard, UiKit.matchWrap(this, 14));
+
         ScrollView sv = UiKit.wrapResponsiveScroll(this, body);
         root.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         setContentView(root);
-        MainActivity.showLastCrashIfAny(this);
+        CrashReporter.showLastCrashIfAny(this);
     }
 
     @Override
@@ -649,7 +688,7 @@ public class OcrSettingsActivity extends Activity {
             tvTestStatus.setText("⏳ 正在验证 API Key 与连通性...");
 
             final OcrRouter.Config cfgSnap = OcrRouter.loadConfig(this);
-            new Thread(() -> {
+            AppExecutors.runNetwork(() -> {
                 String msg;
                 boolean ok;
                 try {
@@ -673,7 +712,7 @@ public class OcrSettingsActivity extends Activity {
                     tvTestStatus.setTextColor(Color.parseColor(finalOk ? UiKit.greenText(this) : UiKit.redText(this)));
                     tvTestStatus.setText(finalMsg);
                 });
-            }).start();
+            });
         });
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 32));
         tLp.rightMargin = UiKit.dp(this, 8);
@@ -754,7 +793,7 @@ public class OcrSettingsActivity extends Activity {
             return;
         }
         final UiKit.LoadingHud hud = UiKit.showLoadingHud(act, "正在拉取模型列表...", null);
-        new Thread(() -> {
+        AppExecutors.runNetwork(() -> {
             List<String> models = null;
             Exception err = null;
             try {
@@ -777,7 +816,7 @@ public class OcrSettingsActivity extends Activity {
                 }
                 showModelPickerDialog(act, finalModels, callback);
             });
-        }).start();
+        });
     }
 
     private void fetchAndPickModel(String baseUrl, String apiKey, ModelPickCallback cb) {
@@ -849,20 +888,191 @@ public class OcrSettingsActivity extends Activity {
         dlg.show();
     }
 
+    private void showExportBackupDialog() {
+        LinearLayout card = UiKit.createDialogCard(this, 310);
+        card.addView(UiKit.text(this, "📤 导出配置备份", 15.5f, UiKit.textMain(this), true));
+        card.addView(UiKit.text(this, "包含模型清单、常用语、久坐设置、倒数日与生词本", 12f, UiKit.textSub(this), false), UiKit.matchWrap(this, 2));
+
+        final Switch swIncludeKeys = UiKit.addSwitchRow(this, card, "包含 API Key", "跨设备自用请开启；分享给他人请关闭", true, null);
+
+        card.addView(UiKit.text(this, "加密口令（可选，留空为明文 JSON）", 12f, UiKit.textBody(this), true), UiKit.matchWrap(this, 10));
+        final EditText etPass = UiKit.input(this, "留空不加密；输入口令则使用 AES-256-GCM 加密");
+        etPass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        card.addView(etPass, UiKit.matchWrap(this, 4));
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.END);
+        final Dialog[] dlgRef = new Dialog[1];
+
+        Button btnCancel = UiKit.pillButton(this, "取消", UiKit.bgSubtle(this), UiKit.textBody(this), UiKit.border(this));
+        btnCancel.setOnClickListener(v -> { if (dlgRef[0] != null) dlgRef[0].dismiss(); });
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34));
+        cLp.rightMargin = UiKit.dp(this, 8);
+        actions.addView(btnCancel, cLp);
+
+        Button btnGo = UiKit.pillButton(this, "选择保存位置", UiKit.BLUE, "#FFFFFF", null);
+        btnGo.setOnClickListener(v -> {
+            try {
+                boolean incKeys = swIncludeKeys.isChecked();
+                String pass = etPass.getText().toString().trim();
+                pendingExportPayload = LocalDataStore.buildExportPayload(this, incKeys, pass);
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("application/json");
+                intent.putExtra(Intent.EXTRA_TITLE, pass.isEmpty() ? "shuatibuddy_backup.json" : "shuatibuddy_backup.enc.json");
+                startActivityForResult(intent, REQ_EXPORT_BACKUP);
+            } catch (Exception e) {
+                Toast.makeText(this, "❌ 生成备份失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        });
+        actions.addView(btnGo, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34)));
+        card.addView(actions, UiKit.matchWrap(this, 14));
+
+        Dialog dlg = UiKit.createCleanDialog(this, card, true, 0.30f);
+        dlgRef[0] = dlg;
+        dlg.show();
+    }
+
+    private void launchSafImportPicker() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            startActivityForResult(intent, REQ_IMPORT_BACKUP);
+        } catch (Exception e) {
+            Toast.makeText(this, "无法打开文件选择器: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        final Uri uri = data.getData();
+        if (requestCode == REQ_EXPORT_BACKUP && pendingExportPayload != null) {
+            final String payload = pendingExportPayload;
+            pendingExportPayload = null;
+            AppExecutors.runIo(() -> {
+                Exception err = null;
+                try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                    if (os == null) throw new Exception("无法写入目标文件");
+                    os.write(payload.getBytes(StandardCharsets.UTF_8));
+                    os.flush();
+                } catch (Exception e) {
+                    err = e;
+                }
+                final Exception finalErr = err;
+                runOnUiThread(() -> {
+                    if (finalErr != null) {
+                        Toast.makeText(this, "❌ 导出失败: " + finalErr.getMessage(), Toast.LENGTH_LONG).show();
+                    } else {
+                        Toast.makeText(this, "✅ 配置备份已导出", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            });
+        } else if (requestCode == REQ_IMPORT_BACKUP) {
+            AppExecutors.runIo(() -> {
+                String raw = null;
+                Exception err = null;
+                try (InputStream is = getContentResolver().openInputStream(uri)) {
+                    if (is == null) throw new Exception("无法读取所选文件");
+                    StringBuilder sb = new StringBuilder();
+                    try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = br.readLine()) != null) sb.append(line).append('\n');
+                    }
+                    raw = sb.toString();
+                } catch (Exception e) {
+                    err = e;
+                }
+                final String finalRaw = raw;
+                final Exception finalErr = err;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (finalErr != null) {
+                        Toast.makeText(this, "❌ 读取失败: " + finalErr.getMessage(), Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    if (LocalDataStore.isEncryptedPayload(finalRaw)) {
+                        showDecryptImportDialog(finalRaw);
+                    } else {
+                        performImportPayload(finalRaw, null);
+                    }
+                });
+            });
+        }
+    }
+
+    private void showDecryptImportDialog(final String encryptedRaw) {
+        LinearLayout card = UiKit.createDialogCard(this, 300);
+        card.addView(UiKit.text(this, "🔒 输入备份解密口令", 15.5f, UiKit.textMain(this), true));
+        final EditText etPass = UiKit.input(this, "请输入导出时设置的口令");
+        etPass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        card.addView(etPass, UiKit.matchWrap(this, 10));
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.END);
+        final Dialog[] dlgRef = new Dialog[1];
+
+        Button btnCancel = UiKit.pillButton(this, "取消", UiKit.bgSubtle(this), UiKit.textBody(this), UiKit.border(this));
+        btnCancel.setOnClickListener(v -> { if (dlgRef[0] != null) dlgRef[0].dismiss(); });
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34));
+        cLp.rightMargin = UiKit.dp(this, 8);
+        actions.addView(btnCancel, cLp);
+
+        Button btnOk = UiKit.pillButton(this, "解密导入", UiKit.BLUE, "#FFFFFF", null);
+        btnOk.setOnClickListener(v -> {
+            String pass = etPass.getText().toString().trim();
+            if (pass.isEmpty()) {
+                Toast.makeText(this, "请输入口令", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+            performImportPayload(encryptedRaw, pass);
+        });
+        actions.addView(btnOk, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34)));
+        card.addView(actions, UiKit.matchWrap(this, 14));
+
+        Dialog dlg = UiKit.createCleanDialog(this, card, true, 0.30f);
+        dlgRef[0] = dlg;
+        dlg.show();
+    }
+
+    private void performImportPayload(final String raw, final String passphrase) {
+        AppExecutors.runIo(() -> {
+            boolean ok = false;
+            Exception err = null;
+            try {
+                ok = LocalDataStore.importPayload(this, raw, passphrase);
+            } catch (Exception e) {
+                err = e;
+            }
+            final boolean finalOk = ok;
+            final Exception finalErr = err;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (finalErr != null) {
+                    Toast.makeText(this, "❌ " + finalErr.getMessage(), Toast.LENGTH_LONG).show();
+                } else if (finalOk) {
+                    ModelHealthTracker.clearAll();
+                    refreshUi();
+                    Toast.makeText(this, "✅ 已成功导入全部配置", Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(this, "❌ 备份文件格式无效", Toast.LENGTH_LONG).show();
+                }
+            });
+        });
+    }
+
     private static String getProviderColorHex(String id) {
-        if (ModelStore.PROVIDER_MODELSCOPE.equals(id)) return "#2563EB";
-        if (ModelStore.PROVIDER_GOOGLE.equals(id)) return "#16A34A";
-        if (ModelStore.PROVIDER_SILICONFLOW.equals(id)) return "#0D9488";
-        if (ModelStore.PROVIDER_ZHIPU.equals(id)) return "#4F46E5";
-        return "#64748B";
+        return ModelStore.getProviderColorHex(id);
     }
 
     private static String getProviderHint(String id) {
-        if (ModelStore.PROVIDER_MODELSCOPE.equals(id)) return "modelscope.cn 免费（实名后可用）";
-        if (ModelStore.PROVIDER_GOOGLE.equals(id)) return "aistudio.google.com 免费获取 Gemini API Key";
-        if (ModelStore.PROVIDER_SILICONFLOW.equals(id)) return "cloud.siliconflow.cn 免费 OCR 模型";
-        if (ModelStore.PROVIDER_ZHIPU.equals(id)) return "open.bigmodel.cn 免费视觉模型";
-        return "自定义 OpenAI 兼容接口（支持一键拉取模型列表）";
+        return ModelStore.getProviderHint(id);
     }
 
     private static String maskKey(String key) {

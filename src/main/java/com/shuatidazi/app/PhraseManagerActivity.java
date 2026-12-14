@@ -19,6 +19,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.shuatidazi.app.ui.DragReorderHelper;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -85,13 +87,7 @@ public class PhraseManagerActivity extends Activity {
             row.setPadding(dp(6), dp(10), dp(10), dp(10));
             applyRowStyle(row, false);
 
-            TextView dragHandle = new TextView(this);
-            dragHandle.setText("⠿");
-            dragHandle.setTextColor(Color.parseColor(UiKit.textMuted(this)));
-            dragHandle.setTextSize(20);
-            dragHandle.setGravity(Gravity.CENTER);
-            dragHandle.setMinHeight(dp(44));
-            dragHandle.setPadding(dp(8), dp(8), dp(8), dp(8));
+            TextView dragHandle = DragReorderHelper.createDragHandle(this);
             row.addView(dragHandle, new LinearLayout.LayoutParams(
                     dp(42), ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -140,116 +136,14 @@ public class PhraseManagerActivity extends Activity {
             row.addView(btnDel, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
 
-            dragHandle.setOnTouchListener(new View.OnTouchListener() {
-                private float startRawY;
-                private int startIdx = -1;
-                private int targetIdx = -1;
-                private float[] centers;
-                private float minDy, maxDy;
-                private float dragUnitH;
-
-                @Override
-                public boolean onTouch(View v, MotionEvent event) {
-                    try {
-                        switch (event.getActionMasked()) {
-                            case MotionEvent.ACTION_DOWN: {
-                                startIdx = listContainer.indexOfChild(row);
-                                int count = listContainer.getChildCount();
-                                if (startIdx < 0 || startIdx >= phrases.size() || count <= 1) {
-                                    startIdx = -1;
-                                    return false;
-                                }
-                                targetIdx = startIdx;
-                                startRawY = event.getRawY();
-                                centers = new float[count];
-                                for (int k = 0; k < count; k++) {
-                                    View ch = listContainer.getChildAt(k);
-                                    centers[k] = (ch.getTop() + ch.getBottom()) * 0.5f;
-                                }
-                                View first = listContainer.getChildAt(0);
-                                View last = listContainer.getChildAt(count - 1);
-                                dragUnitH = row.getHeight() + rowGapPx;
-                                minDy = first.getTop() - row.getTop() - dp(4);
-                                maxDy = last.getBottom() - row.getBottom() + dp(4);
-
-                                if (scrollView != null) scrollView.requestDisallowInterceptTouchEvent(true);
-                                applyRowStyle(row, true);
-                                row.setTranslationZ(dp(8));
-                                row.setElevation(dp(8));
-                                return true;
-                            }
-                            case MotionEvent.ACTION_MOVE: {
-                                if (startIdx < 0 || centers == null) return false;
-                                if (scrollView != null) scrollView.requestDisallowInterceptTouchEvent(true);
-                                float dy = event.getRawY() - startRawY;
-                                if (dy < minDy) dy = minDy;
-                                if (dy > maxDy) dy = maxDy;
-                                row.setTranslationY(dy);
-
-                                float draggedCenter = centers[startIdx] + dy;
-                                int newTarget = startIdx;
-                                if (dy > 0) {
-                                    for (int k = startIdx + 1; k < centers.length; k++) {
-                                        if (draggedCenter > centers[k]) newTarget = k;
-                                    }
-                                } else if (dy < 0) {
-                                    for (int k = startIdx - 1; k >= 0; k--) {
-                                        if (draggedCenter < centers[k]) newTarget = k;
-                                    }
-                                }
-
-                                if (newTarget != targetIdx) {
-                                    targetIdx = newTarget;
-                                    for (int k = 0; k < listContainer.getChildCount(); k++) {
-                                        if (k == startIdx) continue;
-                                        View ch = listContainer.getChildAt(k);
-                                        float shift = 0f;
-                                        if (targetIdx > startIdx && k > startIdx && k <= targetIdx) {
-                                            shift = -dragUnitH;
-                                        } else if (targetIdx < startIdx && k >= targetIdx && k < startIdx) {
-                                            shift = dragUnitH;
-                                        }
-                                        ch.animate().translationY(shift).setDuration(110).start();
-                                    }
-                                }
-                                return true;
-                            }
-                            case MotionEvent.ACTION_UP:
-                            case MotionEvent.ACTION_CANCEL: {
-                                if (scrollView != null) scrollView.requestDisallowInterceptTouchEvent(false);
-                                if (startIdx >= 0) {
-                                    for (int k = 0; k < listContainer.getChildCount(); k++) {
-                                        View ch = listContainer.getChildAt(k);
-                                        ch.animate().cancel();
-                                        ch.setTranslationY(0f);
-                                    }
-                                    row.setTranslationZ(0f);
-                                    row.setElevation(0f);
-                                    applyRowStyle(row, false);
-                                    if (targetIdx >= 0 && targetIdx != startIdx && targetIdx < phrases.size()) {
-                                        PhraseStore.Phrase moved = phrases.remove(startIdx);
-                                        phrases.add(targetIdx, moved);
-                                        persistAndSync();
-                                        listContainer.post(PhraseManagerActivity.this::renderList);
-                                    }
-                                }
-                                startIdx = -1;
-                                targetIdx = -1;
-                                centers = null;
-                                return true;
-                            }
-                            default:
-                                return false;
-                        }
-                    } catch (Throwable t) {
-                        startIdx = -1;
-                        targetIdx = -1;
-                        centers = null;
-                        Toast.makeText(PhraseManagerActivity.this, "❌ 拖动异常: " + t.getMessage(), Toast.LENGTH_LONG).show();
-                        return false;
-                    }
-                }
-            });
+            DragReorderHelper.attach(this, scrollView, listContainer, dragHandle, row, rowGapPx, phrases.size(),
+                    (targetRow, active) -> applyRowStyle(targetRow, active),
+                    (fromIdx, toIdx) -> {
+                        PhraseStore.Phrase moved = phrases.remove(fromIdx);
+                        phrases.add(toIdx, moved);
+                        persistAndSync();
+                        listContainer.post(PhraseManagerActivity.this::renderList);
+                    });
 
             LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);

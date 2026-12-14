@@ -31,11 +31,11 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import org.json.JSONObject;
+import com.shuatidazi.app.core.AppPrefs;
+import com.shuatidazi.app.health.FocusStatsStore;
+import com.shuatidazi.app.health.HealthRestOverlay;
 
-import java.util.ArrayList;
 import java.util.Calendar;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -86,14 +86,11 @@ public final class HealthReminder {
     private static final String S_NEXT_EYE = "hr_s_next_eye";
     private static final String S_WIDGET_DAY = "hr_widget_refresh_day";
 
-    // ---- 专注统计 key ----
-    private static final String STAT_DAY = "hr_stat_day";
-    private static final String STAT_MS = "hr_stat_ms";
-    private static final String STAT_ROUNDS = "hr_stat_rounds";
-    private static final String STAT_HISTORY = "hr_stat_history_v1";
-
+    // ---- 专注统计 key（统一托管于 FocusStatsStore）----
+    private static final String STAT_DAY = FocusStatsStore.STAT_DAY;
+    private static final String STAT_MS = FocusStatsStore.STAT_MS;
+    private static final String STAT_ROUNDS = FocusStatsStore.STAT_ROUNDS;
     private static final long EYE_CARE_INTERVAL_MS = 20L * 60000L;
-    private static final int MAX_HISTORY_DAYS = 180;
 
     /** 每日专注统计项。 */
     public static final class DayStat {
@@ -269,9 +266,7 @@ public final class HealthReminder {
     private static long nextEyeAtMs = EYE_CARE_INTERVAL_MS;
     private static long lastHistoryBackupAt = 0;
 
-    private static WindowManager overlayWm;
-    private static View overlayView;
-    private static TextView restCountdownTv;
+    private static final HealthRestOverlay restOverlay = new HealthRestOverlay();
 
     private static final Runnable tickRunnable = HealthReminder::tick;
     private static final Runnable wakeRetryRunnable = HealthReminder::onWake;
@@ -367,8 +362,8 @@ public final class HealthReminder {
             nextEyeAtMs = ((curEl / EYE_CARE_INTERVAL_MS) + 1L) * EYE_CARE_INTERVAL_MS;
         }
         if (isScreenOn()) {
-            if (state == ST_PROMPT && overlayView == null) showOverlay(false);
-            if (state == ST_RESTING && overlayView == null) showOverlay(true);
+            if (state == ST_PROMPT && !restOverlay.isShowing()) showOverlay(false);
+            if (state == ST_RESTING && !restOverlay.isShowing()) showOverlay(true);
             tick();
         } else {
             refreshDock();
@@ -423,137 +418,35 @@ public final class HealthReminder {
     }
 
     private static String dateKey(Calendar c) {
-        return String.format(Locale.US, "%04d-%02d-%02d",
-                c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH));
+        return FocusStatsStore.dateKey(c);
     }
 
     private static String todayKey() {
-        return dateKey(Calendar.getInstance());
+        return FocusStatsStore.todayKey();
     }
 
     /** 读取按天持久化的专注历史（key 为 yyyy-MM-dd）。 */
     public static TreeMap<String, DayStat> loadFocusHistoryMap(Context ctx) {
-        TreeMap<String, DayStat> map = new TreeMap<>();
-        if (ctx == null) return map;
-        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
-        String raw = sp.getString(STAT_HISTORY, "");
-        if (raw != null && !raw.trim().isEmpty()) {
-            try {
-                JSONObject obj = new JSONObject(raw);
-                Iterator<String> it = obj.keys();
-                while (it.hasNext()) {
-                    String day = it.next();
-                    if (day == null || day.length() != 10) continue;
-                    JSONObject item = obj.optJSONObject(day);
-                    if (item == null) continue;
-                    long ms = Math.max(0L, Math.min(24L * 3600000L, item.optLong("ms", 0L)));
-                    int r = Math.max(0, item.optInt("r", 0));
-                    if (ms > 0L || r > 0) {
-                        map.put(day, new DayStat(day, ms, r));
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        // 兼容旧版单日统计：若 STAT_DAY 有更新数据，自动合并进历史表
-        String savedDay = sp.getString(STAT_DAY, "");
-        if (savedDay != null && savedDay.length() == 10) {
-            long ms = Math.max(0L, Math.min(24L * 3600000L, sp.getLong(STAT_MS, 0L)));
-            int r = Math.max(0, sp.getInt(STAT_ROUNDS, 0));
-            if (ms > 0L || r > 0) {
-                DayStat existing = map.get(savedDay);
-                if (existing == null || ms > existing.focusMs || r > existing.rounds) {
-                    map.put(savedDay, new DayStat(
-                            savedDay,
-                            existing == null ? ms : Math.max(existing.focusMs, ms),
-                            existing == null ? r : Math.max(existing.rounds, r)));
-                }
-            }
-        }
-        return map;
+        return FocusStatsStore.loadFocusHistoryMap(ctx);
     }
 
     private static void saveFocusHistoryMap(SharedPreferences sp, TreeMap<String, DayStat> map) {
-        while (map.size() > MAX_HISTORY_DAYS) {
-            map.pollFirstEntry();
-        }
-        JSONObject obj = new JSONObject();
-        for (Map.Entry<String, DayStat> e : map.entrySet()) {
-            DayStat st = e.getValue();
-            if (st == null || (st.focusMs <= 0L && st.rounds <= 0)) continue;
-            try {
-                JSONObject item = new JSONObject();
-                item.put("ms", st.focusMs);
-                item.put("r", st.rounds);
-                obj.put(e.getKey(), item);
-            } catch (Throwable ignored) {
-            }
-        }
-        sp.edit().putString(STAT_HISTORY, obj.toString()).apply();
+        FocusStatsStore.saveFocusHistoryMap(sp, map);
     }
 
     /** 从本地备份恢复时合并专注历史（按日期取较大值，避免覆盖已有记录）。 */
     public static void mergeFocusHistory(Context ctx, Map<String, DayStat> incoming) {
-        if (ctx == null || incoming == null || incoming.isEmpty()) return;
-        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
-        TreeMap<String, DayStat> map = loadFocusHistoryMap(ctx);
-        boolean changed = false;
-        for (Map.Entry<String, DayStat> e : incoming.entrySet()) {
-            String day = e.getKey();
-            DayStat in = e.getValue();
-            if (day == null || day.length() != 10 || in == null) continue;
-            DayStat cur = map.get(day);
-            long mergedMs = cur == null ? in.focusMs : Math.max(cur.focusMs, in.focusMs);
-            int mergedR = cur == null ? in.rounds : Math.max(cur.rounds, in.rounds);
-            if (cur == null || mergedMs != cur.focusMs || mergedR != cur.rounds) {
-                map.put(day, new DayStat(day, mergedMs, mergedR));
-                changed = true;
-            }
-        }
-        if (changed) {
-            saveFocusHistoryMap(sp, map);
-            String today = todayKey();
-            DayStat todayStat = map.get(today);
-            if (todayStat != null) {
-                sp.edit()
-                        .putString(STAT_DAY, today)
-                        .putLong(STAT_MS, todayStat.focusMs)
-                        .putInt(STAT_ROUNDS, todayStat.rounds)
-                        .apply();
-            }
-        }
+        FocusStatsStore.mergeFocusHistory(ctx, incoming);
     }
 
     /** 获取最近 N 天（含今日，按时间升序）的每日专注统计，今日包含当前进行中时长。 */
     public static List<DayStat> getRecentDayStats(Context ctx, int days) {
-        int n = Math.max(1, Math.min(MAX_HISTORY_DAYS, days));
-        TreeMap<String, DayStat> map = loadFocusHistoryMap(ctx);
-        String today = todayKey();
-        long liveTodayMs = getTodayFocusMs(ctx);
-        int liveTodayRounds = getTodayRounds(ctx);
-        DayStat curToday = map.get(today);
-        if (liveTodayMs > 0L || liveTodayRounds > 0) {
-            map.put(today, new DayStat(
-                    today,
-                    curToday == null ? liveTodayMs : Math.max(curToday.focusMs, liveTodayMs),
-                    curToday == null ? liveTodayRounds : Math.max(curToday.rounds, liveTodayRounds)));
-        }
-
-        List<DayStat> result = new ArrayList<>(n);
-        Calendar cal = Calendar.getInstance();
-        cal.add(Calendar.DAY_OF_YEAR, -(n - 1));
-        for (int i = 0; i < n; i++) {
-            String k = dateKey(cal);
-            DayStat st = map.get(k);
-            result.add(st != null ? st : new DayStat(k, 0L, 0));
-            cal.add(Calendar.DAY_OF_YEAR, 1);
-        }
-        return result;
+        return FocusStatsStore.getRecentDayStats(ctx, days, getTodayFocusMs(ctx), getTodayRounds(ctx));
     }
 
     /** 连续专注打卡天数（从今日或昨日往前连续有专注记录的天数）。 */
     public static int getStreakDays(Context ctx) {
-        TreeMap<String, DayStat> map = loadFocusHistoryMap(ctx);
+        TreeMap<String, DayStat> map = FocusStatsStore.loadFocusHistoryMap(ctx);
         String today = todayKey();
         long liveTodayMs = getTodayFocusMs(ctx);
         if (liveTodayMs > 0L) {
@@ -561,23 +454,7 @@ public final class HealthReminder {
             map.put(today, new DayStat(today, cur == null ? liveTodayMs : Math.max(cur.focusMs, liveTodayMs),
                     cur == null ? getTodayRounds(ctx) : cur.rounds));
         }
-        Calendar cal = Calendar.getInstance();
-        DayStat todayStat = map.get(dateKey(cal));
-        if (todayStat == null || todayStat.focusMs < 60000L) {
-            // 今日尚未专注满1分钟，从昨日开始算连续天数
-            cal.add(Calendar.DAY_OF_YEAR, -1);
-        }
-        int streak = 0;
-        for (int i = 0; i < MAX_HISTORY_DAYS; i++) {
-            DayStat st = map.get(dateKey(cal));
-            if (st != null && st.focusMs >= 60000L) {
-                streak++;
-                cal.add(Calendar.DAY_OF_YEAR, -1);
-            } else {
-                break;
-            }
-        }
-        return streak;
+        return FocusStatsStore.computeStreakDays(map, Calendar.getInstance());
     }
 
     private static void flushAccToTodayStats(boolean addRound) {
@@ -634,13 +511,7 @@ public final class HealthReminder {
     }
 
     public static String formatDurationShort(long ms) {
-        long totalMin = Math.max(0L, ms / 60000L);
-        long hours = totalMin / 60L;
-        long mins = totalMin % 60L;
-        if (hours > 0) {
-            return hours + "小时" + mins + "分钟";
-        }
-        return mins + "分钟";
+        return FocusStatsStore.formatDurationShort(ms);
     }
 
     /** 服务/进程被杀后恢复：把"失联期间"当作离开。 */
@@ -684,7 +555,7 @@ public final class HealthReminder {
             if (isScreenOn()) {
                 if (t >= restEnd) completeRest(t);
                 else {
-                    if (overlayView == null) showOverlay(true);
+                    if (!restOverlay.isShowing()) showOverlay(true);
                     if (!tickScheduled) tick();
                 }
             }
@@ -692,7 +563,7 @@ public final class HealthReminder {
         }
         if (state == ST_PROMPT) {
             if (isScreenOn() && !isLocked()) {
-                if (overlayView == null) showOverlay(false);
+                if (!restOverlay.isShowing()) showOverlay(false);
                 if (!tickScheduled) tick();
             }
             return;
@@ -756,7 +627,7 @@ public final class HealthReminder {
             if (t >= restEnd) {
                 completeRest(t);
             } else {
-                if (overlayView == null) showOverlay(true);
+                if (!restOverlay.isShowing()) showOverlay(true);
                 updateRestCountdown(t);
             }
             cancelTick();
@@ -779,7 +650,7 @@ public final class HealthReminder {
                     completeRest(t);
                 } else {
                     awayStart = 0;
-                    if (overlayView == null) showOverlay(false);
+                    if (!restOverlay.isShowing()) showOverlay(false);
                     persist();
                 }
                 break;
@@ -848,39 +719,12 @@ public final class HealthReminder {
     /** 供设置页开启提示音开关时即时试听。 */
     public static void playGentleChimePreview(Context ctx) {
         if (ctx == null) return;
-        playGentleChimeWithContext(ctx.getApplicationContext());
+        HealthRestOverlay.playGentleChime(ctx.getApplicationContext(), handler);
     }
 
     /** 轻柔提示音 + 短震动（遵守静音模式，使用原生 ToneGenerator，零依赖）。 */
     private static void playGentleChime() {
-        playGentleChimeWithContext(app);
-    }
-
-    private static void playGentleChimeWithContext(Context ctx) {
-        if (ctx == null) return;
-        try {
-            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
-            int ringer = am != null ? am.getRingerMode() : AudioManager.RINGER_MODE_NORMAL;
-            if (ringer == AudioManager.RINGER_MODE_NORMAL) {
-                final ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55);
-                tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 260);
-                handler.postDelayed(() -> {
-                    try { tg.release(); } catch (Throwable ignored) {}
-                }, 600L);
-            }
-            if (ringer != AudioManager.RINGER_MODE_SILENT) {
-                Vibrator vib = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
-                if (vib != null && vib.hasVibrator()) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        vib.vibrate(VibrationEffect.createOneShot(180L, VibrationEffect.DEFAULT_AMPLITUDE));
-                    } else {
-                        //noinspection deprecation
-                        vib.vibrate(180L);
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
+        HealthRestOverlay.playGentleChime(app, handler);
     }
 
     private static void startNewRound(long t) {
@@ -970,7 +814,7 @@ public final class HealthReminder {
             if (t >= restEnd) {
                 completeRest(t);
             } else {
-                if (overlayView == null) showOverlay(true);
+                if (!restOverlay.isShowing()) showOverlay(true);
                 updateRestCountdown(t);
                 next = 1000 - (t % 1000);
             }
@@ -1360,170 +1204,43 @@ public final class HealthReminder {
         }
     }
 
-    // ================= 遮罩界面 =================
+    // ================= 遮罩界面（委托给 HealthRestOverlay）=================
 
     private static void removeOverlay() {
-        if (overlayView != null && overlayWm != null) {
-            try { overlayWm.removeView(overlayView); } catch (Throwable ignored) { }
-        }
-        overlayView = null;
-        overlayWm = null;
-        restCountdownTv = null;
+        restOverlay.remove();
     }
 
-    private static int dp(int v) { return MainActivity.dp(app, v); }
-
     private static void showOverlay(boolean resting) {
-        removeOverlay();
-        if (app == null || !Settings.canDrawOverlays(app)) return;
-        WindowManager wm = (WindowManager) app.getSystemService(Context.WINDOW_SERVICE);
-        if (wm == null) return;
-
-        FrameLayout root = new FrameLayout(app) {
-            @Override
-            protected void onWindowVisibilityChanged(int visibility) {
-                super.onWindowVisibilityChanged(visibility);
-                if (visibility == View.VISIBLE && started && cfg != null && cfg.enabled) {
-                    handler.post(HealthReminder::onWake);
-                }
-            }
-        };
-        root.setBackgroundColor(Color.parseColor("#E60F172A"));
-        root.setClickable(true);
-
-        LinearLayout card = new LinearLayout(app);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setGravity(Gravity.CENTER_HORIZONTAL);
-        card.setPadding(dp(24), dp(22), dp(24), dp(14));
-        GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(Color.parseColor(UiKit.bgCard(app)));
-        cardBg.setCornerRadius(dp(18));
-        cardBg.setStroke(dp(1), Color.parseColor(UiKit.border(app)));
-        card.setBackground(cardBg);
-        card.setElevation(dp(12));
-
+        if (app == null || cfg == null) return;
         long t = now();
         int shownMin = (int) (accMs / 60000L);
+        String nextPosture = cfg.postureAlt ? postureName(1 - posture) : "";
+        String countdown = resting ? fmt(Math.max(0, restEnd - t)) : "";
+        int snoozeRemaining = Math.max(0, cfg.snoozeMax - snoozeUsed);
+        restOverlay.show(app, handler, cfg, resting, shownMin, nextPosture, countdown, snoozeRemaining,
+                new HealthRestOverlay.Callbacks() {
+                    @Override
+                    public void onOverlayVisible() {
+                        if (started && cfg != null && cfg.enabled) {
+                            onWake();
+                        }
+                    }
 
-        TextView title = new TextView(app);
-        title.setTextColor(Color.parseColor(UiKit.textMain(app)));
-        title.setTextSize(resting ? 18 : 20);
-        title.setTypeface(null, Typeface.BOLD);
-        title.setGravity(Gravity.CENTER);
-        if (resting) {
-            title.setText("正在休息，请起身活动");
-        } else {
-            String s = "本轮已连续学习 " + shownMin + " 分钟";
-            if (cfg.postureAlt) s += "\n本轮已完成，休息后建议：" + postureName(1 - posture);
-            title.setText(s);
-        }
-        card.addView(title, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    @Override
+                    public void onStartRest() {
+                        startRest(now());
+                    }
 
-        if (resting) {
-            restCountdownTv = new TextView(app);
-            restCountdownTv.setTextColor(Color.parseColor("#EA580C"));
-            restCountdownTv.setTextSize(64);
-            restCountdownTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            restCountdownTv.setGravity(Gravity.CENTER);
-            restCountdownTv.setText(fmt(Math.max(0, restEnd - t)));
-            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            cp.topMargin = dp(8);
-            card.addView(restCountdownTv, cp);
-        }
+                    @Override
+                    public void onSnooze() {
+                        snooze();
+                    }
 
-        String stretch = cfg.stretch == null ? "" : cfg.stretch.trim();
-        if (!stretch.isEmpty()) {
-            ScrollView sv = new ScrollView(app);
-            TextView tv = new TextView(app);
-            tv.setText(stretch);
-            tv.setTextColor(Color.parseColor(UiKit.textBody(app)));
-            tv.setTextSize(resting ? 22 : 19);
-            tv.setLineSpacing(dp(6), 1f);
-            tv.setPadding(dp(8), dp(4), dp(8), dp(4));
-            sv.addView(tv);
-            int maxH = (int) (app.getResources().getDisplayMetrics().heightPixels * (resting ? 0.5f : 0.38f));
-            LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            sp.topMargin = dp(12);
-            card.addView(new CappedScroll(app, sv, maxH), sp);
-        }
-
-        if (!resting) {
-            Button primary = MainActivity.createActionButton(app,
-                    "立即起身休息（" + cfg.restMin + " 分钟）", "#EA580C", "#FFFFFF");
-            primary.setTextSize(18);
-            primary.setOnClickListener(v -> startRest(now()));
-            LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
-            pp.topMargin = dp(16);
-            card.addView(primary, pp);
-
-            int remaining = Math.max(0, cfg.snoozeMax - snoozeUsed);
-            Button snooze = MainActivity.createActionButton(app,
-                    "写完这题（推迟 " + cfg.snoozeMin + " 分钟，剩余 " + remaining + " 次）",
-                    UiKit.bgSubtle(app), UiKit.textBody(app));
-            snooze.setTextSize(14);
-            boolean can = remaining > 0;
-            snooze.setEnabled(can);
-            snooze.setAlpha(can ? 1f : 0.4f);
-            snooze.setOnClickListener(v -> snooze());
-            LinearLayout.LayoutParams sp2 = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
-            sp2.topMargin = dp(10);
-            card.addView(snooze, sp2);
-        }
-
-        card.addView(buildSkipHatch(), new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        int cardW = Math.min(dp(560), (int) (app.getResources().getDisplayMetrics().widthPixels * 0.92f));
-        FrameLayout.LayoutParams fl = new FrameLayout.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT);
-        fl.gravity = Gravity.CENTER;
-        root.addView(card, fl);
-
-        int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                : WindowManager.LayoutParams.TYPE_PHONE;
-        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            flags |= WindowManager.LayoutParams.FLAG_LAYOUT_IN_OVERSCAN;
-        }
-        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, type,
-                flags,
-                PixelFormat.TRANSLUCENT);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // Android 11+ 默认 fitInsetsTypes 会避让底部导航条/手势小白条导致底部漏缝，清零后铺满物理全屏
-            lp.setFitInsetsTypes(0);
-            lp.setFitInsetsSides(0);
-            lp.setFitInsetsIgnoringVisibility(true);
-            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        }
-        if (Build.VERSION.SDK_INT >= 31) {
-            lp.flags |= WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
-            lp.setBlurBehindRadius(40);
-        }
-        lp.gravity = Gravity.TOP | Gravity.START;
-        // 兼容低版本 ROM 底部导航栏留缝
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            root.setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
-        }
-        try {
-            wm.addView(root, lp);
-            overlayWm = wm;
-            overlayView = root;
-        } catch (Throwable th) {
-            Toast.makeText(app, "休息遮罩显示失败: " + th.getMessage(), Toast.LENGTH_LONG).show();
-        }
+                    @Override
+                    public void onForceSkip() {
+                        forceSkip();
+                    }
+                });
     }
 
     private static void startRest(long t) {
@@ -1558,68 +1275,6 @@ public final class HealthReminder {
     }
 
     private static void updateRestCountdown(long t) {
-        if (restCountdownTv != null) restCountdownTv.setText(fmt(Math.max(0, restEnd - t)));
-    }
-
-    /** 逃生口：长按 3 秒带进度反馈。 */
-    private static View buildSkipHatch() {
-        final TextView tv = new TextView(app);
-        final String idle = "长按 3 秒强制跳过本次";
-        tv.setText(idle);
-        tv.setTextSize(11);
-        tv.setTextColor(Color.parseColor("#94A3B8"));
-        tv.setPadding(dp(12), dp(12), dp(12), dp(6));
-        final long[] downAt = {0};
-        final Runnable[] progress = new Runnable[1];
-        progress[0] = new Runnable() {
-            @Override
-            public void run() {
-                long held = System.currentTimeMillis() - downAt[0];
-                if (held >= 3000) {
-                    downAt[0] = 0;
-                    forceSkip();
-                    return;
-                }
-                int pct = (int) (held / 30);
-                tv.setText("跳过中… " + pct + "%  " + String.format("%.1f", held / 1000f) + "/3.0s");
-                tv.setTextColor(Color.parseColor("#DC2626"));
-                handler.postDelayed(this, 50);
-            }
-        };
-        tv.setOnTouchListener((v, e) -> {
-            switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    downAt[0] = System.currentTimeMillis();
-                    handler.post(progress[0]);
-                    return true;
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    handler.removeCallbacks(progress[0]);
-                    downAt[0] = 0;
-                    tv.setText(idle);
-                    tv.setTextColor(Color.parseColor("#94A3B8"));
-                    return true;
-                default:
-                    return true;
-            }
-        });
-        return tv;
-    }
-
-    /** 限制最大高度的 ScrollView 包装。 */
-    private static class CappedScroll extends FrameLayout {
-        private final int maxH;
-
-        CappedScroll(Context c, ScrollView inner, int maxH) {
-            super(c);
-            this.maxH = maxH;
-            addView(inner, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        }
-
-        @Override
-        protected void onMeasure(int w, int h) {
-            super.onMeasure(w, MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST));
-        }
+        restOverlay.updateCountdownText(fmt(Math.max(0, restEnd - t)));
     }
 }

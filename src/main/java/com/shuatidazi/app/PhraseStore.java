@@ -3,6 +3,8 @@ package com.shuatidazi.app;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import com.shuatidazi.app.core.AppPrefs;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -10,7 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class PhraseStore {
-    private static final String PREFS = "zhipu_ocr_prefs";
+    private static final String PREFS = AppPrefs.NAME;
     private static final String KEY_PHRASES = "quick_phrases_v1";
 
     public static class Phrase {

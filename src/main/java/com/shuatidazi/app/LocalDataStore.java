@@ -4,13 +4,18 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Environment;
 
+import com.shuatidazi.app.core.AppPrefs;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
+
+import android.util.Base64;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -18,6 +23,12 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+
+import javax.crypto.Cipher;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.PBEKeySpec;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * 本地持久化存储（卸载重装后仍可自动恢复）。
@@ -32,7 +43,11 @@ public final class LocalDataStore {
     private static final String FILE_NAME = "shuatidazi_data.json";
     private static final String KEY_SYNCED = "local_store_synced_v1";
 
-    private static final ExecutorService IO_EXEC = Executors.newSingleThreadExecutor();
+    private static final ExecutorService IO_EXEC = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "sb-local-store");
+        t.setDaemon(true);
+        return t;
+    });
     private static volatile boolean restoring = false;
 
     /** 返回公共文档目录下的持久化文件路径。 */
@@ -134,10 +149,103 @@ public final class LocalDataStore {
         }
     }
 
+    /** 生成供 SAF 导出使用的备份文本（支持剔除 API Key 与可选 AES-256-GCM 口令加密）。 */
+    public static String buildExportPayload(Context ctx, boolean includeApiKeys, String passphrase) throws Exception {
+        String plainJson = buildSnapshotJson(ctx.getApplicationContext(), includeApiKeys);
+        if (passphrase == null || passphrase.trim().isEmpty()) {
+            return plainJson;
+        }
+        return encryptJsonPayload(plainJson, passphrase.trim());
+    }
+
+    /** 导入 SAF 备份文本（自动识别明文 JSON 或 AES-256-GCM 加密包）。 */
+    public static boolean isEncryptedPayload(String rawText) {
+        if (rawText == null || rawText.trim().isEmpty()) return false;
+        try {
+            JSONObject obj = new JSONObject(rawText.trim());
+            return obj.optBoolean("encrypted", false) && obj.has("ciphertext");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean importPayload(Context ctx, String rawText, String passphrase) throws Exception {
+        if (ctx == null || rawText == null || rawText.trim().isEmpty()) return false;
+        String jsonToRestore = rawText.trim();
+        if (isEncryptedPayload(jsonToRestore)) {
+            if (passphrase == null || passphrase.trim().isEmpty()) {
+                throw new IllegalArgumentException("该备份已加密，请输入解密口令");
+            }
+            jsonToRestore = decryptJsonPayload(jsonToRestore, passphrase.trim());
+        }
+        boolean ok = restoreFromJsonString(ctx.getApplicationContext(), jsonToRestore);
+        if (ok) {
+            saveAsync(ctx.getApplicationContext());
+        }
+        return ok;
+    }
+
+    private static String encryptJsonPayload(String plainJson, String passphrase) throws Exception {
+        SecureRandom rng = new SecureRandom();
+        byte[] salt = new byte[16];
+        byte[] iv = new byte[12];
+        rng.nextBytes(salt);
+        rng.nextBytes(iv);
+
+        SecretKeySpec key = deriveAesKey(passphrase, salt);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
+        byte[] cipherBytes = cipher.doFinal(plainJson.getBytes(StandardCharsets.UTF_8));
+
+        JSONObject wrap = new JSONObject();
+        wrap.put("format", "shuatibuddy_backup");
+        wrap.put("encrypted", true);
+        wrap.put("kdf", "PBKDF2WithHmacSHA256");
+        wrap.put("iterations", 65536);
+        wrap.put("salt", Base64.encodeToString(salt, Base64.NO_WRAP));
+        wrap.put("iv", Base64.encodeToString(iv, Base64.NO_WRAP));
+        wrap.put("ciphertext", Base64.encodeToString(cipherBytes, Base64.NO_WRAP));
+        return wrap.toString(2);
+    }
+
+    private static String decryptJsonPayload(String wrappedJson, String passphrase) throws Exception {
+        JSONObject wrap = new JSONObject(wrappedJson);
+        byte[] salt = Base64.decode(wrap.getString("salt"), Base64.NO_WRAP);
+        byte[] iv = Base64.decode(wrap.getString("iv"), Base64.NO_WRAP);
+        byte[] cipherBytes = Base64.decode(wrap.getString("ciphertext"), Base64.NO_WRAP);
+        int iter = Math.max(10000, wrap.optInt("iterations", 65536));
+
+        SecretKeySpec key = deriveAesKey(passphrase, salt, iter);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+        try {
+            byte[] plain = cipher.doFinal(cipherBytes);
+            return new String(plain, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("解密失败，请检查口令是否正确");
+        }
+    }
+
+    private static SecretKeySpec deriveAesKey(String passphrase, byte[] salt) throws Exception {
+        return deriveAesKey(passphrase, salt, 65536);
+    }
+
+    private static SecretKeySpec deriveAesKey(String passphrase, byte[] salt, int iterations) throws Exception {
+        PBEKeySpec spec = new PBEKeySpec(passphrase.toCharArray(), salt, iterations, 256);
+        SecretKeyFactory skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+        byte[] encoded = skf.generateSecret(spec).getEncoded();
+        return new SecretKeySpec(encoded, "AES");
+    }
+
     private static String buildSnapshotJson(Context ctx) throws Exception {
-        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        return buildSnapshotJson(ctx, true);
+    }
+
+    private static String buildSnapshotJson(Context ctx, boolean includeApiKeys) throws Exception {
+        SharedPreferences sp = AppPrefs.get(ctx);
         JSONObject root = new JSONObject();
-        root.put("version", 1);
+        root.put("version", 2);
+        root.put("catalogVersion", ModelStore.getCatalogVersion(ctx));
         root.put("updatedAt", System.currentTimeMillis());
 
         // 1. 常用语
@@ -158,6 +266,7 @@ public final class LocalDataStore {
         ocr.put("showVerify", sp.getBoolean(MainActivity.KEY_SHOW_VERIFY, true));
         ocr.put("customModel", sp.getString(OcrRouter.KEY_CUSTOM_MODEL, ""));
         ocr.put("explainRole", OcrRouter.loadExplainRole(ctx));
+        ocr.put("remoteCatalogUrl", ModelStore.getRemoteCatalogUrl(ctx));
 
         AiTargetStore.Target aiTarget = AiTargetStore.load(ctx);
         JSONObject aiObj = new JSONObject();
@@ -173,7 +282,10 @@ public final class LocalDataStore {
             o.put("id", p.id);
             o.put("name", p.name);
             o.put("baseUrl", p.baseUrl);
-            o.put("apiKey", p.apiKey);
+            o.put("apiKey", includeApiKeys ? p.apiKey : "");
+            o.put("colorHex", p.colorHex);
+            o.put("hint", p.hint);
+            o.put("defaultThinkingStyle", p.defaultThinkingStyle);
             pArr.put(o);
         }
         ocr.put("providers", pArr);
@@ -189,6 +301,9 @@ public final class LocalDataStore {
             o.put("disableThinking", m.disableThinking);
             o.put("autoFallback", m.autoFallback);
             o.put("paid", m.paid);
+            o.put("thinkingStyle", m.thinkingStyle);
+            o.put("maxTokens", m.maxTokens);
+            o.put("probeCandidate", m.probeCandidate);
             mArr.put(o);
         }
         ocr.put("models", mArr);
@@ -278,7 +393,6 @@ public final class LocalDataStore {
     }
 
     private static boolean restoreFromDisk(Context ctx, File file) {
-        restoring = true;
         try {
             String raw;
             try (FileInputStream fis = new FileInputStream(file)) {
@@ -291,9 +405,18 @@ public final class LocalDataStore {
                 }
                 raw = new String(buf, 0, off, StandardCharsets.UTF_8);
             }
-            if (raw.trim().isEmpty()) return false;
+            return restoreFromJsonString(ctx, raw);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean restoreFromJsonString(Context ctx, String raw) {
+        restoring = true;
+        try {
+            if (raw == null || raw.trim().isEmpty()) return false;
             JSONObject root = new JSONObject(raw);
-            SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+            SharedPreferences sp = AppPrefs.get(ctx);
 
             // 1. 常用语
             JSONArray phraseArr = root.optJSONArray("phrases");
@@ -316,19 +439,28 @@ public final class LocalDataStore {
             if (ocr != null) {
                 JSONArray pArr = ocr.optJSONArray("providers");
                 if (pArr != null && pArr.length() > 0) {
+                    List<ModelStore.ProviderConfig> existingProvs = ModelStore.loadProviders(ctx);
                     List<ModelStore.ProviderConfig> providers = new ArrayList<>();
                     for (int i = 0; i < pArr.length(); i++) {
                         JSONObject o = pArr.optJSONObject(i);
                         if (o == null) continue;
                         String id = o.optString("id", "").trim();
                         if (id.isEmpty()) continue;
+                        String apiKey = o.optString("apiKey", "").trim();
+                        if (apiKey.isEmpty()) {
+                            ModelStore.ProviderConfig old = ModelStore.findProvider(existingProvs, id);
+                            if (old != null && !old.apiKey.isEmpty()) apiKey = old.apiKey;
+                        }
                         providers.add(new ModelStore.ProviderConfig(
                                 id,
                                 o.optString("name", ModelStore.getDefaultProviderName(id)),
                                 o.optString("baseUrl", ModelStore.getDefaultBaseUrl(id)).trim(),
-                                o.optString("apiKey", "").trim()));
+                                apiKey,
+                                o.optString("colorHex", ModelStore.getProviderColorHex(id)),
+                                o.optString("hint", ModelStore.getProviderHint(id)),
+                                o.optString("defaultThinkingStyle", "")));
                     }
-                    for (ModelStore.ProviderConfig def : ModelStore.getDefaultProviders()) {
+                    for (ModelStore.ProviderConfig def : ModelStore.getDefaultProviders(ctx)) {
                         if (ModelStore.findProvider(providers, def.id) == null) {
                             providers.add(def);
                         }
@@ -352,12 +484,17 @@ public final class LocalDataStore {
                                 o.optBoolean("dedicatedOcr", false),
                                 o.optBoolean("disableThinking", false),
                                 o.optBoolean("autoFallback", true),
-                                o.optBoolean("paid", false)));
+                                o.optBoolean("paid", false),
+                                o.optString("thinkingStyle", ""),
+                                o.optInt("maxTokens", 0),
+                                o.optBoolean("probeCandidate", false)));
                     }
                     ModelStore.saveModels(ctx, models);
                 }
 
+                int restoredCatalogVer = root.optInt("catalogVersion", 0);
                 sp.edit()
+                        .putInt(ModelStore.KEY_CATALOG_VERSION, restoredCatalogVer)
                         .putString(OcrRouter.KEY_SELECTED_ROUTE,
                                 ocr.optString("selectedRoute", OcrRouter.ROUTE_AUTO))
                         .putBoolean(MainActivity.KEY_AUTO_FALLBACK,
@@ -369,6 +506,12 @@ public final class LocalDataStore {
                         .putInt(OcrRouter.KEY_EXPLAIN_ROLE,
                                 ocr.optInt("explainRole", OcrRouter.EXPLAIN_ROLE_LANGUAGE))
                         .apply();
+                String rUrl = ocr.optString("remoteCatalogUrl", "").trim();
+                if (!rUrl.isEmpty()) {
+                    ModelStore.saveRemoteCatalogUrl(ctx, rUrl);
+                }
+                // 恢复旧版备份后立即触发一次幂等目录升级，防止失效预设复活
+                ModelStore.ensureCatalogSynced(ctx);
 
                 JSONObject aiObj = ocr.optJSONObject("aiTarget");
                 if (aiObj != null) {

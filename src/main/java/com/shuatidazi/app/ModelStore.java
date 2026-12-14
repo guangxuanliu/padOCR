@@ -3,12 +3,19 @@ package com.shuatidazi.app;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import com.shuatidazi.app.core.AppPrefs;
+import com.shuatidazi.app.model.ModelCatalog;
+import com.shuatidazi.app.model.ModelHealthTracker;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * 渠道与模型持久化存储（由 assets/model_catalog.json 声明式目录驱动，支持远端清单热更新）。
+ */
 public class ModelStore {
     public static final String PROVIDER_MODELSCOPE = "modelscope";
     public static final String PROVIDER_GOOGLE = "google";
@@ -23,28 +30,37 @@ public class ModelStore {
 
     private static final String KEY_PROVIDERS_JSON = "ocr_providers_v1";
     private static final String KEY_MODELS_JSON = "ocr_models_v1";
-    private static final String KEY_MIGRATED_V19 = "migrated_model_preset_v19";
-    private static final String KEY_MIGRATED_V20 = "migrated_model_preset_v20";
-    private static final String KEY_MIGRATED_V22 = "migrated_model_preset_v22";
-    private static final String KEY_MIGRATED_V23 = "migrated_model_preset_v23";
-    private static final String KEY_MIGRATED_V24 = "migrated_model_preset_v24";
-    private static final String KEY_MIGRATED_V25 = "migrated_model_preset_v25";
+    public static final String KEY_CATALOG_VERSION = "ocr_catalog_version_v1";
+    private static final String KEY_REMOTE_CATALOG_URL = "ocr_remote_catalog_url_v1";
 
     public static class ProviderConfig {
         public String id;
         public String name;
         public String baseUrl;
         public String apiKey;
+        public String colorHex;
+        public String hint;
+        public String defaultThinkingStyle;
 
         public ProviderConfig(String id, String name, String baseUrl, String apiKey) {
+            this(id, name, baseUrl, apiKey, getProviderColorHex(id), getProviderHint(id),
+                    ModelCatalog.inferThinkingStyle(id, "", true));
+        }
+
+        public ProviderConfig(String id, String name, String baseUrl, String apiKey,
+                              String colorHex, String hint, String defaultThinkingStyle) {
             this.id = id == null ? "" : id;
             this.name = name == null ? "" : name;
             this.baseUrl = baseUrl == null ? "" : baseUrl;
             this.apiKey = apiKey == null ? "" : apiKey;
+            this.colorHex = (colorHex == null || colorHex.trim().isEmpty()) ? getProviderColorHex(this.id) : colorHex.trim();
+            this.hint = (hint == null || hint.trim().isEmpty()) ? getProviderHint(this.id) : hint.trim();
+            this.defaultThinkingStyle = (defaultThinkingStyle == null || defaultThinkingStyle.trim().isEmpty())
+                    ? ModelCatalog.THINKING_NONE : defaultThinkingStyle.trim();
         }
 
         public ProviderConfig copy() {
-            return new ProviderConfig(id, name, baseUrl, apiKey);
+            return new ProviderConfig(id, name, baseUrl, apiKey, colorHex, hint, defaultThinkingStyle);
         }
     }
 
@@ -57,17 +73,33 @@ public class ModelStore {
         public boolean disableThinking;
         public boolean autoFallback;
         public boolean paid;
+        public String thinkingStyle;
+        public int maxTokens;
+        public boolean probeCandidate;
 
         public ModelItem(String providerId, String modelId, String shortLabel, String note,
                          boolean dedicatedOcr, boolean disableThinking, boolean autoFallback, boolean paid) {
+            this(providerId, modelId, shortLabel, note, dedicatedOcr, disableThinking, autoFallback, paid,
+                    ModelCatalog.inferThinkingStyle(providerId, modelId, disableThinking),
+                    ModelCatalog.inferMaxTokens(providerId, modelId),
+                    false);
+        }
+
+        public ModelItem(String providerId, String modelId, String shortLabel, String note,
+                         boolean dedicatedOcr, boolean disableThinking, boolean autoFallback, boolean paid,
+                         String thinkingStyle, int maxTokens, boolean probeCandidate) {
             this.providerId = providerId == null ? "" : providerId;
             this.modelId = modelId == null ? "" : modelId;
-            this.shortLabel = (shortLabel == null || shortLabel.trim().isEmpty()) ? modelId : shortLabel.trim();
+            this.shortLabel = (shortLabel == null || shortLabel.trim().isEmpty()) ? this.modelId : shortLabel.trim();
             this.note = note == null ? "" : note;
             this.dedicatedOcr = dedicatedOcr;
             this.disableThinking = disableThinking;
             this.autoFallback = autoFallback;
             this.paid = paid;
+            this.thinkingStyle = ModelCatalog.normalizeThinkingStyle(
+                    this.providerId, this.modelId, disableThinking, thinkingStyle);
+            this.maxTokens = maxTokens > 0 ? maxTokens : ModelCatalog.inferMaxTokens(this.providerId, this.modelId);
+            this.probeCandidate = probeCandidate;
         }
 
         public String routeKey() {
@@ -76,75 +108,107 @@ public class ModelStore {
 
         public ModelItem copy() {
             return new ModelItem(providerId, modelId, shortLabel, note,
-                    dedicatedOcr, disableThinking, autoFallback, paid);
+                    dedicatedOcr, disableThinking, autoFallback, paid,
+                    thinkingStyle, maxTokens, probeCandidate);
         }
     }
 
     public static List<ProviderConfig> getDefaultProviders() {
-        List<ProviderConfig> list = new ArrayList<>();
-        list.add(new ProviderConfig(PROVIDER_MODELSCOPE, "魔搭", DEFAULT_MODELSCOPE_BASE, ""));
-        list.add(new ProviderConfig(PROVIDER_GOOGLE, "Google", DEFAULT_GOOGLE_BASE, ""));
-        list.add(new ProviderConfig(PROVIDER_ZHIPU, "智谱", DEFAULT_ZHIPU_BASE, ""));
-        list.add(new ProviderConfig(PROVIDER_CUSTOM, "自定义", "", ""));
-        list.add(new ProviderConfig(PROVIDER_SILICONFLOW, "硅基", DEFAULT_SILICONFLOW_BASE, ""));
-        return list;
+        return getDefaultProviders(null);
     }
 
-    public static List<ModelItem> getDefaultGoogleModels() {
-        List<ModelItem> list = new ArrayList<>();
-        list.add(new ModelItem(PROVIDER_GOOGLE, "gemini-3.5-flash-lite",
-                "Gemini 3.5 Lite", "首选·免费高速视觉", false, true, true, false));
-        list.add(new ModelItem(PROVIDER_GOOGLE, "gemini-3.1-flash-lite",
-                "Gemini 3.1 Lite", "备选·免费高速视觉", false, true, true, false));
-        list.add(new ModelItem(PROVIDER_GOOGLE, "gemma-4-31b-it",
-                "Gemma 4 31B", "海量主力·高精度开源多模态", false, true, true, false));
-        list.add(new ModelItem(PROVIDER_GOOGLE, "gemma-4-26b-a4b-it",
-                "Gemma 4 26B", "极速海量·MoE开源多模态", false, true, true, false));
-        list.add(new ModelItem(PROVIDER_GOOGLE, "gemini-4-hydrogen",
-                "Gemini 4 Hydrogen", "疑难重识/精讲·配额少仅手动", false, false, false, false));
-        return list;
+    public static List<ProviderConfig> getDefaultProviders(Context ctx) {
+        List<ProviderConfig> copy = new ArrayList<>();
+        for (ProviderConfig p : ModelCatalog.loadBundled(ctx).providers) {
+            copy.add(p.copy());
+        }
+        return copy;
     }
 
     public static List<ModelItem> getDefaultModels() {
-        List<ModelItem> list = new ArrayList<>();
-        // 1. 魔搭社区 (ModelScope)
-        list.add(new ModelItem(PROVIDER_MODELSCOPE, "Qwen/Qwen4-35B-A3B",
-                "Qwen4-35B", "主力首选·极速多模态", false, true, true, false));
-        list.add(new ModelItem(PROVIDER_MODELSCOPE, "Qwen/Qwen3.5-35B-A3B",
-                "Qwen3.5-35B", "稳定主力·官方默认", false, true, true, false));
-        list.add(new ModelItem(PROVIDER_MODELSCOPE, "Qwen/Qwen3.8-Flash-Next",
-                "Qwen3.8-Flash", "进阶·长题干/复杂排版", false, true, true, false));
-        list.add(new ModelItem(PROVIDER_MODELSCOPE, "Qwen/Qwen3.5-122B-A10B",
-                "Qwen3.5-122B", "疑难重识·超大杯", false, true, false, false));
+        return getDefaultModels(null);
+    }
 
-        // 2. Google Gemini (AI Studio OpenAI 兼容接口)
-        list.addAll(getDefaultGoogleModels());
+    public static List<ModelItem> getDefaultModels(Context ctx) {
+        List<ModelItem> copy = new ArrayList<>();
+        for (ModelItem m : ModelCatalog.loadBundled(ctx).models) {
+            copy.add(m.copy());
+        }
+        return copy;
+    }
 
-        // 3. 智谱开放平台 (BigModel) — 4v / 4.1v 稳定性高排在前面，4.6v 容易并发繁忙放后面兜底
-        list.add(new ModelItem(PROVIDER_ZHIPU, "glm-4v-flash",
-                "glm-4v-flash", "免费极速·高可用", false, false, true, false));
-        list.add(new ModelItem(PROVIDER_ZHIPU, "glm-4.1v-thinking-flash",
-                "glm-4.1v-flash", "免费主力·识别稳", false, false, true, false));
-        list.add(new ModelItem(PROVIDER_ZHIPU, "glm-4.6v-flash",
-                "glm-4.6v-flash", "免费备选·易繁忙", false, true, true, false));
+    public static int getCatalogVersion(Context ctx) {
+        return AppPrefs.get(ctx).getInt(KEY_CATALOG_VERSION, 0);
+    }
 
-        // 4. 硅基流动 (SiliconFlow) - 排在最后兜底
-        list.add(new ModelItem(PROVIDER_SILICONFLOW, "PaddlePaddle/PaddleOCR-VL-1.5",
-                "PaddleOCR-VL", "专用OCR·表格/公式强", true, false, true, false));
-        list.add(new ModelItem(PROVIDER_SILICONFLOW, "deepseek-ai/DeepSeek-OCR",
-                "DeepSeek-OCR", "专用OCR备选", true, false, true, false));
-        return list;
+    public static void setCatalogVersion(Context ctx, int version) {
+        AppPrefs.get(ctx).edit().putInt(KEY_CATALOG_VERSION, version).apply();
+    }
+
+    public static String getRemoteCatalogUrl(Context ctx) {
+        String saved = AppPrefs.get(ctx).getString(KEY_REMOTE_CATALOG_URL, "").trim();
+        if (!saved.isEmpty()) return saved;
+        return ModelCatalog.loadBundled(ctx).remoteCatalogUrl;
+    }
+
+    public static void saveRemoteCatalogUrl(Context ctx, String url) {
+        AppPrefs.get(ctx).edit()
+                .putString(KEY_REMOTE_CATALOG_URL, url == null ? "" : url.trim())
+                .apply();
+        LocalDataStore.saveAsync(ctx);
     }
 
     public static List<ProviderConfig> loadProviders(Context ctx) {
-        ensureMigratedV19(ctx);
-        ensureMigratedV20(ctx);
-        ensureMigratedV23(ctx);
+        ensureCatalogSynced(ctx);
         return loadProvidersRaw(ctx);
     }
 
+    public static List<ModelItem> loadModels(Context ctx) {
+        ensureCatalogSynced(ctx);
+        return loadModelsRaw(ctx);
+    }
+
+    /** 声明式目录自动同步（按 catalogVersion 幂等执行，替代 V19~V25 六个硬编码迁移函数）。 */
+    public static synchronized void ensureCatalogSynced(Context ctx) {
+        if (ctx == null) return;
+        ModelCatalog bundled = ModelCatalog.loadBundled(ctx);
+        SharedPreferences sp = AppPrefs.get(ctx);
+        int appliedVersion = sp.getInt(KEY_CATALOG_VERSION, 0);
+        if (appliedVersion >= bundled.catalogVersion && sp.contains(KEY_MODELS_JSON) && sp.contains(KEY_PROVIDERS_JSON)) {
+            return;
+        }
+        applyCatalogInternal(ctx, bundled, false);
+    }
+
+    /** 手动或远端拉取新目录后触发同步（保留用户 Key、自定义模型与顺序）。 */
+    public static synchronized boolean syncWithCatalog(Context ctx, ModelCatalog catalog, boolean resetToDefaultOrder) {
+        if (ctx == null || catalog == null) return false;
+        return applyCatalogInternal(ctx, catalog, resetToDefaultOrder);
+    }
+
+    private static boolean applyCatalogInternal(Context ctx, ModelCatalog catalog, boolean resetToDefaultOrder) {
+        SharedPreferences sp = AppPrefs.get(ctx);
+        List<ProviderConfig> curProviders = loadProvidersRaw(ctx);
+        List<ModelItem> curModels = loadModelsRaw(ctx);
+        String curSelected = sp.getString(OcrRouter.KEY_SELECTED_ROUTE, OcrRouter.ROUTE_AUTO);
+
+        ModelCatalog.SyncResult res = ModelCatalog.applyMigration(catalog, curProviders, curModels, curSelected);
+        if (resetToDefaultOrder) {
+            sortModelsByProviderOrder(res.models, res.providers);
+        }
+
+        saveProvidersNoBackup(ctx, res.providers);
+        saveModelsNoBackup(ctx, res.models);
+        sp.edit()
+                .putString(OcrRouter.KEY_SELECTED_ROUTE, res.selectedRoute)
+                .putInt(KEY_CATALOG_VERSION, catalog.catalogVersion)
+                .apply();
+        LocalDataStore.saveAsync(ctx);
+        return res.changed;
+    }
+
     private static List<ProviderConfig> loadProvidersRaw(Context ctx) {
-        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        SharedPreferences sp = AppPrefs.get(ctx);
         List<ProviderConfig> result = new ArrayList<>();
         String json = sp.getString(KEY_PROVIDERS_JSON, "");
         if (json != null && !json.trim().isEmpty()) {
@@ -158,13 +222,16 @@ public class ModelStore {
                     String name = obj.optString("name", getDefaultProviderName(id));
                     String baseUrl = obj.optString("baseUrl", getDefaultBaseUrl(id)).trim();
                     String apiKey = obj.optString("apiKey", "").trim();
-                    result.add(new ProviderConfig(id, name, baseUrl, apiKey));
+                    String colorHex = obj.optString("colorHex", getProviderColorHex(id));
+                    String hint = obj.optString("hint", getProviderHint(id));
+                    String defThink = obj.optString("defaultThinkingStyle", ModelCatalog.inferThinkingStyle(id, "", true));
+                    result.add(new ProviderConfig(id, name, baseUrl, apiKey, colorHex, hint, defThink));
                 }
             } catch (Exception ignored) {
             }
         }
 
-        for (ProviderConfig def : getDefaultProviders()) {
+        for (ProviderConfig def : getDefaultProviders(ctx)) {
             if (findProvider(result, def.id) == null) {
                 result.add(def);
             }
@@ -201,7 +268,7 @@ public class ModelStore {
         }
 
         if (!sp.contains(KEY_PROVIDERS_JSON)) {
-            saveProviders(ctx, result);
+            saveProvidersNoBackup(ctx, result);
         }
         return result;
     }
@@ -215,8 +282,18 @@ public class ModelStore {
     }
 
     public static void saveProviders(Context ctx, List<ProviderConfig> list) {
+        saveProvidersNoBackup(ctx, list);
+        if (list != null) {
+            for (ProviderConfig p : list) {
+                ModelHealthTracker.clearProviderHealth(p.id);
+            }
+        }
+        LocalDataStore.saveAsync(ctx);
+    }
+
+    private static void saveProvidersNoBackup(Context ctx, List<ProviderConfig> list) {
         JSONArray arr = new JSONArray();
-        SharedPreferences.Editor ed = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE).edit();
+        SharedPreferences.Editor ed = AppPrefs.get(ctx).edit();
         for (ProviderConfig p : list) {
             try {
                 JSONObject obj = new JSONObject();
@@ -224,6 +301,9 @@ public class ModelStore {
                 obj.put("name", p.name);
                 obj.put("baseUrl", p.baseUrl == null ? "" : p.baseUrl.trim());
                 obj.put("apiKey", p.apiKey == null ? "" : p.apiKey.trim());
+                obj.put("colorHex", p.colorHex == null ? "" : p.colorHex.trim());
+                obj.put("hint", p.hint == null ? "" : p.hint.trim());
+                obj.put("defaultThinkingStyle", p.defaultThinkingStyle == null ? "" : p.defaultThinkingStyle.trim());
                 arr.put(obj);
             } catch (Exception ignored) {
             }
@@ -243,29 +323,18 @@ public class ModelStore {
             }
         }
         ed.putString(KEY_PROVIDERS_JSON, arr.toString()).apply();
-        LocalDataStore.saveAsync(ctx);
-    }
-
-    public static List<ModelItem> loadModels(Context ctx) {
-        ensureMigratedV19(ctx);
-        ensureMigratedV20(ctx);
-        ensureMigratedV22(ctx);
-        ensureMigratedV23(ctx);
-        ensureMigratedV24(ctx);
-        ensureMigratedV25(ctx);
-        return loadModelsRaw(ctx);
     }
 
     private static List<ModelItem> loadModelsRaw(Context ctx) {
-        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        SharedPreferences sp = AppPrefs.get(ctx);
         if (!sp.contains(KEY_MODELS_JSON)) {
-            List<ModelItem> defaults = getDefaultModels();
+            List<ModelItem> defaults = getDefaultModels(ctx);
             String customModel = sp.getString(OcrRouter.KEY_CUSTOM_MODEL, "").trim();
             if (!customModel.isEmpty()) {
                 defaults.add(new ModelItem(PROVIDER_CUSTOM, customModel, customModel,
                         "自定义模型", false, false, true, false));
             }
-            saveModels(ctx, defaults);
+            saveModelsNoBackup(ctx, defaults);
             return defaults;
         }
 
@@ -286,8 +355,12 @@ public class ModelStore {
                     boolean disableThinking = obj.optBoolean("disableThinking", false);
                     boolean autoFallback = obj.optBoolean("autoFallback", true);
                     boolean paid = obj.optBoolean("paid", false);
+                    String thinkingStyle = obj.optString("thinkingStyle", "");
+                    int maxTokens = obj.optInt("maxTokens", 0);
+                    boolean probeCandidate = obj.optBoolean("probeCandidate", false);
                     result.add(new ModelItem(pid, mid, shortLabel, note,
-                            dedicatedOcr, disableThinking, autoFallback, paid));
+                            dedicatedOcr, disableThinking, autoFallback, paid,
+                            thinkingStyle, maxTokens, probeCandidate));
                 }
             } catch (Exception ignored) {
             }
@@ -296,6 +369,11 @@ public class ModelStore {
     }
 
     public static void saveModels(Context ctx, List<ModelItem> list) {
+        saveModelsNoBackup(ctx, list);
+        LocalDataStore.saveAsync(ctx);
+    }
+
+    private static void saveModelsNoBackup(Context ctx, List<ModelItem> list) {
         JSONArray arr = new JSONArray();
         for (ModelItem m : list) {
             try {
@@ -308,262 +386,17 @@ public class ModelStore {
                 obj.put("disableThinking", m.disableThinking);
                 obj.put("autoFallback", m.autoFallback);
                 obj.put("paid", m.paid);
+                obj.put("thinkingStyle", m.thinkingStyle == null ? ModelCatalog.THINKING_NONE : m.thinkingStyle);
+                obj.put("maxTokens", m.maxTokens);
+                obj.put("probeCandidate", m.probeCandidate);
                 arr.put(obj);
             } catch (Exception ignored) {
             }
         }
-        ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+        AppPrefs.get(ctx)
                 .edit()
                 .putString(KEY_MODELS_JSON, arr.toString())
                 .apply();
-        LocalDataStore.saveAsync(ctx);
-    }
-
-    private static boolean isDeprecatedOrPaidPreset(ModelItem m) {
-        if (m == null) return true;
-        if (PROVIDER_ZHIPU.equalsIgnoreCase(m.providerId) && "glm-ocr".equalsIgnoreCase(m.modelId)) {
-            return true;
-        }
-        if (PROVIDER_MODELSCOPE.equalsIgnoreCase(m.providerId)) {
-            return "OpenGVLab/InternVL3_5-241B-A28B".equalsIgnoreCase(m.modelId)
-                    || "PaddlePaddle/ERNIE-4.5-VL-28B-A3B-PT".equalsIgnoreCase(m.modelId)
-                    || "deepseek-ai/DeepSeek-V4.1-Flash".equalsIgnoreCase(m.modelId)
-                    || "moonshotai/Kimi-K3.1-Pro".equalsIgnoreCase(m.modelId);
-        }
-        return false;
-    }
-
-    private static synchronized void ensureMigratedV19(Context ctx) {
-        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
-        if (sp.getBoolean(KEY_MIGRATED_V19, false)) return;
-        sp.edit().putBoolean(KEY_MIGRATED_V19, true).apply();
-
-        List<ProviderConfig> provs = loadProvidersRaw(ctx);
-        ProviderConfig sf = findProvider(provs, PROVIDER_SILICONFLOW);
-        if (sf != null) {
-            provs.remove(sf);
-            provs.add(sf);
-            saveProviders(ctx, provs);
-        }
-
-        List<ModelItem> curModels = loadModelsRaw(ctx);
-        List<ModelItem> cleaned = new ArrayList<>();
-        for (ModelItem m : curModels) {
-            if (!isDeprecatedOrPaidPreset(m)) {
-                cleaned.add(m);
-            }
-        }
-        sortModelsByProviderOrder(cleaned, provs);
-        saveModels(ctx, cleaned);
-
-        String sel = sp.getString(OcrRouter.KEY_SELECTED_ROUTE, "").trim();
-        if ((PROVIDER_ZHIPU + ":glm-ocr").equalsIgnoreCase(sel)
-                || (PROVIDER_MODELSCOPE + ":OpenGVLab/InternVL3_5-241B-A28B").equalsIgnoreCase(sel)
-                || (PROVIDER_MODELSCOPE + ":PaddlePaddle/ERNIE-4.5-VL-28B-A3B-PT").equalsIgnoreCase(sel)
-                || (PROVIDER_MODELSCOPE + ":deepseek-ai/DeepSeek-V4.1-Flash").equalsIgnoreCase(sel)
-                || (PROVIDER_MODELSCOPE + ":moonshotai/Kimi-K3.1-Pro").equalsIgnoreCase(sel)) {
-            sp.edit().putString(OcrRouter.KEY_SELECTED_ROUTE, OcrRouter.ROUTE_AUTO).apply();
-        }
-    }
-
-    private static synchronized void ensureMigratedV20(Context ctx) {
-        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
-        if (sp.getBoolean(KEY_MIGRATED_V20, false)) return;
-        sp.edit().putBoolean(KEY_MIGRATED_V20, true).apply();
-
-        List<ModelItem> curModels = loadModelsRaw(ctx);
-        List<ModelItem> cleaned = new ArrayList<>();
-        boolean changed = false;
-        for (ModelItem m : curModels) {
-            if (PROVIDER_SILICONFLOW.equalsIgnoreCase(m.providerId)
-                    && "THUDM/GLM-4.1V-9B-Thinking".equalsIgnoreCase(m.modelId)) {
-                changed = true;
-            } else {
-                cleaned.add(m);
-            }
-        }
-        if (changed) {
-            saveModels(ctx, cleaned);
-        }
-
-        String sel = sp.getString(OcrRouter.KEY_SELECTED_ROUTE, "").trim();
-        if ((PROVIDER_SILICONFLOW + ":THUDM/GLM-4.1V-9B-Thinking").equalsIgnoreCase(sel)) {
-            sp.edit().putString(OcrRouter.KEY_SELECTED_ROUTE, OcrRouter.ROUTE_AUTO).apply();
-        }
-    }
-
-    /** 将易繁忙的 glm-4.6v-flash 顺延至智谱其余免费模型之后，提升默认识别与测速成功率。 */
-    private static synchronized void ensureMigratedV22(Context ctx) {
-        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
-        if (sp.getBoolean(KEY_MIGRATED_V22, false)) return;
-        sp.edit().putBoolean(KEY_MIGRATED_V22, true).apply();
-
-        List<ModelItem> curModels = loadModelsRaw(ctx);
-        int idx46 = -1;
-        int lastZhipuIdx = -1;
-        for (int i = 0; i < curModels.size(); i++) {
-            ModelItem m = curModels.get(i);
-            if (PROVIDER_ZHIPU.equalsIgnoreCase(m.providerId)) {
-                lastZhipuIdx = i;
-                if ("glm-4.6v-flash".equalsIgnoreCase(m.modelId)) {
-                    idx46 = i;
-                }
-            }
-        }
-        if (idx46 >= 0 && lastZhipuIdx > idx46) {
-            ModelItem m46 = curModels.remove(idx46);
-            curModels.add(lastZhipuIdx, m46);
-            saveModels(ctx, curModels);
-        }
-    }
-
-    /** 升级迁移：为老用户自动补充 Google Gemini 渠道与默认模型（保留原有排序与 Key）。 */
-    private static synchronized void ensureMigratedV23(Context ctx) {
-        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
-        if (sp.getBoolean(KEY_MIGRATED_V23, false)) return;
-        sp.edit().putBoolean(KEY_MIGRATED_V23, true).apply();
-
-        List<ProviderConfig> provs = loadProvidersRaw(ctx);
-        ProviderConfig g = findProvider(provs, PROVIDER_GOOGLE);
-        if (g != null) {
-            int msIdx = -1;
-            int gIdx = -1;
-            for (int i = 0; i < provs.size(); i++) {
-                if (PROVIDER_MODELSCOPE.equals(provs.get(i).id)) msIdx = i;
-                if (PROVIDER_GOOGLE.equals(provs.get(i).id)) gIdx = i;
-            }
-            if (msIdx >= 0 && gIdx > msIdx + 1) {
-                provs.remove(gIdx);
-                provs.add(msIdx + 1, g);
-                saveProviders(ctx, provs);
-            }
-        }
-
-        List<ModelItem> curModels = loadModelsRaw(ctx);
-        boolean added = false;
-        int insertPos = 0;
-        for (int i = 0; i < curModels.size(); i++) {
-            if (PROVIDER_MODELSCOPE.equalsIgnoreCase(curModels.get(i).providerId)) {
-                insertPos = i + 1;
-            }
-        }
-        for (ModelItem gm : getDefaultGoogleModels()) {
-            if (findModelByRouteKey(curModels, gm.routeKey()) == null) {
-                curModels.add(insertPos++, gm);
-                added = true;
-            }
-        }
-        if (added) {
-            saveModels(ctx, curModels);
-        }
-    }
-
-    /** 升级迁移：优化 Google 免费大配额模型组合（Flash-Lite 优先 + 补充 Gemma 4/3 多模态兜底，移除额度紧的 Pro 预设）。 */
-    private static synchronized void ensureMigratedV24(Context ctx) {
-        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
-        if (sp.getBoolean(KEY_MIGRATED_V24, false)) return;
-        sp.edit().putBoolean(KEY_MIGRATED_V24, true).apply();
-
-        List<ModelItem> curModels = loadModelsRaw(ctx);
-        List<ModelItem> rebuilt = new ArrayList<>();
-        boolean insertedGoogle = false;
-        boolean hadPro = false;
-        boolean changed = false;
-
-        for (ModelItem m : curModels) {
-            if (PROVIDER_GOOGLE.equalsIgnoreCase(m.providerId)) {
-                if ("gemini-2.5-pro".equalsIgnoreCase(m.modelId)) {
-                    hadPro = true;
-                    changed = true;
-                    continue;
-                }
-                if (!insertedGoogle) {
-                    rebuilt.addAll(getDefaultGoogleModels());
-                    insertedGoogle = true;
-                    changed = true;
-                }
-                // 保留用户自己额外手动添加的非默认 Google 模型
-                if (findModelByRouteKey(rebuilt, m.routeKey()) == null) {
-                    rebuilt.add(m);
-                }
-            } else {
-                rebuilt.add(m);
-            }
-        }
-        if (!insertedGoogle) {
-            int insertPos = 0;
-            for (int i = 0; i < rebuilt.size(); i++) {
-                if (PROVIDER_MODELSCOPE.equalsIgnoreCase(rebuilt.get(i).providerId)) {
-                    insertPos = i + 1;
-                }
-            }
-            rebuilt.addAll(insertPos, getDefaultGoogleModels());
-            changed = true;
-        }
-        if (changed) {
-            saveModels(ctx, rebuilt);
-        }
-        if (hadPro) {
-            String sel = sp.getString(OcrRouter.KEY_SELECTED_ROUTE, "").trim();
-            if ((PROVIDER_GOOGLE + ":gemini-2.5-pro").equalsIgnoreCase(sel)) {
-                sp.edit().putString(OcrRouter.KEY_SELECTED_ROUTE, OcrRouter.ROUTE_AUTO).apply();
-            }
-        }
-    }
-
-    /** 升级迁移：替换已下线/旧版 Gemini 2.5 与 Gemma 3 预设为最新高配额组合（3.5/3.1 Flash-Lite + Gemma 4 + Gemini 4 Hydrogen）。 */
-    private static synchronized void ensureMigratedV25(Context ctx) {
-        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
-        if (sp.getBoolean(KEY_MIGRATED_V25, false)) return;
-        sp.edit().putBoolean(KEY_MIGRATED_V25, true).apply();
-
-        List<ModelItem> curModels = loadModelsRaw(ctx);
-        List<ModelItem> rebuilt = new ArrayList<>();
-        boolean insertedGoogle = false;
-        boolean changed = false;
-
-        for (ModelItem m : curModels) {
-            if (PROVIDER_GOOGLE.equalsIgnoreCase(m.providerId)) {
-                String mid = m.modelId;
-                boolean isOldPreset = "gemini-2.5-flash".equalsIgnoreCase(mid)
-                        || "gemini-2.5-flash-lite".equalsIgnoreCase(mid)
-                        || "gemini-2.5-pro".equalsIgnoreCase(mid)
-                        || "gemma-3-27b-it".equalsIgnoreCase(mid);
-                if (!insertedGoogle) {
-                    rebuilt.addAll(getDefaultGoogleModels());
-                    insertedGoogle = true;
-                    changed = true;
-                }
-                if (!isOldPreset && findModelByRouteKey(rebuilt, m.routeKey()) == null) {
-                    rebuilt.add(m);
-                } else if (isOldPreset) {
-                    changed = true;
-                }
-            } else {
-                rebuilt.add(m);
-            }
-        }
-        if (!insertedGoogle) {
-            int insertPos = 0;
-            for (int i = 0; i < rebuilt.size(); i++) {
-                if (PROVIDER_MODELSCOPE.equalsIgnoreCase(rebuilt.get(i).providerId)) {
-                    insertPos = i + 1;
-                }
-            }
-            rebuilt.addAll(insertPos, getDefaultGoogleModels());
-            changed = true;
-        }
-        if (changed) {
-            saveModels(ctx, rebuilt);
-        }
-
-        String sel = sp.getString(OcrRouter.KEY_SELECTED_ROUTE, "").trim();
-        if ((PROVIDER_GOOGLE + ":gemini-2.5-flash").equalsIgnoreCase(sel)
-                || (PROVIDER_GOOGLE + ":gemini-2.5-flash-lite").equalsIgnoreCase(sel)
-                || (PROVIDER_GOOGLE + ":gemini-2.5-pro").equalsIgnoreCase(sel)
-                || (PROVIDER_GOOGLE + ":gemma-3-27b-it").equalsIgnoreCase(sel)) {
-            sp.edit().putString(OcrRouter.KEY_SELECTED_ROUTE, OcrRouter.ROUTE_AUTO).apply();
-        }
     }
 
     public static void sortModelsByProviderOrder(List<ModelItem> models, List<ProviderConfig> providers) {
@@ -615,5 +448,21 @@ public class ModelStore {
         if (PROVIDER_SILICONFLOW.equals(id)) return DEFAULT_SILICONFLOW_BASE;
         if (PROVIDER_ZHIPU.equals(id)) return DEFAULT_ZHIPU_BASE;
         return "";
+    }
+
+    public static String getProviderColorHex(String id) {
+        if (PROVIDER_MODELSCOPE.equals(id)) return "#2563EB";
+        if (PROVIDER_GOOGLE.equals(id)) return "#16A34A";
+        if (PROVIDER_SILICONFLOW.equals(id)) return "#0D9488";
+        if (PROVIDER_ZHIPU.equals(id)) return "#4F46E5";
+        return "#64748B";
+    }
+
+    public static String getProviderHint(String id) {
+        if (PROVIDER_MODELSCOPE.equals(id)) return "modelscope.cn 免费（实名后可用）";
+        if (PROVIDER_GOOGLE.equals(id)) return "aistudio.google.com 免费获取 Gemini API Key";
+        if (PROVIDER_SILICONFLOW.equals(id)) return "cloud.siliconflow.cn 免费 OCR 模型";
+        if (PROVIDER_ZHIPU.equals(id)) return "open.bigmodel.cn 免费视觉模型";
+        return "自定义 OpenAI 兼容接口（支持一键拉取模型列表）";
     }
 }

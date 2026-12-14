@@ -24,6 +24,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.shuatidazi.app.core.AppExecutors;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.net.HttpURLConnection;
@@ -198,12 +200,7 @@ public class VocabActivity extends Activity {
     protected void onDestroy() {
         destroyed = true;
         TtsHelper.stop();
-        HttpURLConnection conn = activeConnRef.getAndSet(null);
-        if (conn != null) {
-            new Thread(() -> {
-                try { conn.disconnect(); } catch (Throwable ignored) {}
-            }).start();
-        }
+        AppExecutors.disconnectQuietly(activeConnRef.getAndSet(null));
         super.onDestroy();
     }
 
@@ -474,7 +471,7 @@ public class VocabActivity extends Activity {
         enrichingIds.add(item.id);
         render();
 
-        new Thread(() -> {
+        AppExecutors.runNetwork(() -> {
             String err = null;
             String[] meta = null;
             try {
@@ -512,7 +509,7 @@ public class VocabActivity extends Activity {
                 render();
                 showFeedback(true, "✨ 已补全「" + item.word + "」的音标与释义", null, null);
             });
-        }).start();
+        });
     }
 
     private void showEditDialog(final VocabStore.Entry existing) {
@@ -559,7 +556,7 @@ public class VocabActivity extends Activity {
             }
             btnAutoFill.setEnabled(false);
             btnAutoFill.setText("生成中...");
-            new Thread(() -> {
+            AppExecutors.runNetwork(() -> {
                 String err = null;
                 String[] meta = null;
                 try {
@@ -589,7 +586,7 @@ public class VocabActivity extends Activity {
                     if (!finalMeta[0].isEmpty()) etPh.setText(finalMeta[0]);
                     if (!finalMeta[1].isEmpty()) etMeaning.setText(finalMeta[1]);
                 });
-            }).start();
+            });
         });
 
         LinearLayout actions = new LinearLayout(this);

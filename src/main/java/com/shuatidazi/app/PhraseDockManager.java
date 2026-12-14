@@ -35,6 +35,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.shuatidazi.app.dock.DockViews;
+
 import java.util.List;
 
 public class PhraseDockManager {
@@ -42,7 +44,7 @@ public class PhraseDockManager {
     private static final long LONG_PRESS_SHOT_MS = 350L;
 
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private static DockRootLayout activeDockView;
+    private static DockViews.DockRootLayout activeDockView;
     private static WindowManager activeDockWm;
     private static WindowManager.LayoutParams activeDockLp;
     private static Context dockAppCtx;
@@ -72,12 +74,12 @@ public class PhraseDockManager {
     // ---- 健康提醒联动 ----
     private static LinearLayout pillView;
     private static TextView pillLabelTv;
-    private static PillProgressDrawable pillBg;
+    private static DockViews.PillProgressDrawable pillBg;
     private static TextView badgeView;
     private static boolean lastDockDark = false;
     private static LinearLayout healthRow;
     private static TextView healthStatusTv;
-    private static HealthProgressBar healthProgressBar;
+    private static DockViews.HealthProgressBar healthProgressBar;
     private static Button healthLeisureBtn;
     private static Button healthPostureBtn;
     private static Button quickDndBtn;
@@ -263,7 +265,33 @@ public class PhraseDockManager {
         lp.x = collapsedX;
         lp.y = collapsedY;
 
-        DockRootLayout root = new DockRootLayout(app);
+        DockViews.DockRootLayout root = new DockViews.DockRootLayout(app, new DockViews.HoverListener() {
+            @Override
+            public void onHoverEnter() {
+                mainHandler.removeCallbacks(collapseRunnable);
+                wakeFromIdleTuck();
+                if (!isExpanded) {
+                    mainHandler.removeCallbacks(hoverExpandRunnable);
+                    mainHandler.postDelayed(hoverExpandRunnable, 350);
+                }
+            }
+
+            @Override
+            public void onHoverMove() {
+                mainHandler.removeCallbacks(collapseRunnable);
+            }
+
+            @Override
+            public void onHoverExit() {
+                mainHandler.removeCallbacks(hoverExpandRunnable);
+                if (isExpanded && !isDraggingExpanded && !keyboardPickMode) {
+                    mainHandler.removeCallbacks(collapseRunnable);
+                    mainHandler.postDelayed(collapseRunnable, 360);
+                } else if (!isExpanded) {
+                    scheduleIdleTuck();
+                }
+            }
+        });
         root.setOrientation(LinearLayout.VERTICAL);
 
         collapsedView = buildCollapsedPill(app);
@@ -788,7 +816,7 @@ public class PhraseDockManager {
         pill.setElevation(MainActivity.dp(ctx, 8));
         pill.setPadding(MainActivity.dp(ctx, 11), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 12), MainActivity.dp(ctx, 9));
 
-        PillProgressDrawable bg = new PillProgressDrawable(ctx);
+        DockViews.PillProgressDrawable bg = new DockViews.PillProgressDrawable(ctx);
         pill.setBackground(bg);
 
         TextView tv = new TextView(ctx);
@@ -1245,7 +1273,7 @@ public class PhraseDockManager {
         card.addView(dndPresetScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        MaxHeightScrollView scroll = new MaxHeightScrollView(ctx, MainActivity.dp(ctx, 280));
+        DockViews.MaxHeightScrollView scroll = new DockViews.MaxHeightScrollView(ctx, MainActivity.dp(ctx, 280));
         scroll.setVerticalScrollBarEnabled(true);
         phrasesContainer = new LinearLayout(ctx);
         phrasesContainer.setOrientation(LinearLayout.VERTICAL);
@@ -1264,7 +1292,7 @@ public class PhraseDockManager {
         healthStatusTv.setTextSize(12);
         healthRow.addView(healthStatusTv);
 
-        healthProgressBar = new HealthProgressBar(ctx);
+        healthProgressBar = new DockViews.HealthProgressBar(ctx);
         LinearLayout.LayoutParams hpLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, MainActivity.dp(ctx, 5));
         hpLp.topMargin = MainActivity.dp(ctx, 5);
@@ -1529,178 +1557,5 @@ public class PhraseDockManager {
                 .putInt(prefix + "x", x)
                 .putInt(prefix + "y", y)
                 .apply();
-    }
-
-    private static class DockRootLayout extends LinearLayout {
-        DockRootLayout(Context context) {
-            super(context);
-        }
-
-        @Override
-        public boolean dispatchHoverEvent(MotionEvent event) {
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_HOVER_ENTER:
-                    mainHandler.removeCallbacks(collapseRunnable);
-                    wakeFromIdleTuck();
-                    if (!isExpanded) {
-                        mainHandler.removeCallbacks(hoverExpandRunnable);
-                        mainHandler.postDelayed(hoverExpandRunnable, 350);
-                    }
-                    break;
-                case MotionEvent.ACTION_HOVER_MOVE:
-                    mainHandler.removeCallbacks(collapseRunnable);
-                    break;
-                case MotionEvent.ACTION_HOVER_EXIT:
-                    mainHandler.removeCallbacks(hoverExpandRunnable);
-                    if (isExpanded && !isDraggingExpanded && !keyboardPickMode) {
-                        mainHandler.removeCallbacks(collapseRunnable);
-                        mainHandler.postDelayed(collapseRunnable, 360);
-                    } else if (!isExpanded) {
-                        scheduleIdleTuck();
-                    }
-                    break;
-            }
-            return super.dispatchHoverEvent(event);
-        }
-    }
-
-    private static class MaxHeightScrollView extends ScrollView {
-        private final int maxHeightPx;
-
-        MaxHeightScrollView(Context context, int maxHeightPx) {
-            super(context);
-            this.maxHeightPx = maxHeightPx;
-        }
-
-        @Override
-        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            int clampedSpec = MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST);
-            super.onMeasure(widthMeasureSpec, clampedSpec);
-        }
-    }
-
-    /** 悬浮球背景：圆角胶囊 + 裁剪贴合的底部进度条与微亮填充。 */
-    private static class PillProgressDrawable extends Drawable {
-        private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint fillOverlayPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint barPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF rect = new RectF();
-        private final Path clipPath = new Path();
-        private final float radiusPx;
-        private final float strokePx;
-        private final float barHeightPx;
-        private float progress = -1f;
-        private boolean highlightFill = false;
-
-        PillProgressDrawable(Context ctx) {
-            radiusPx = MainActivity.dp(ctx, 20);
-            strokePx = MainActivity.dp(ctx, 1);
-            barHeightPx = Math.max(MainActivity.dp(ctx, 3), Math.round(3.5f * ctx.getResources().getDisplayMetrics().density));
-            bgPaint.setStyle(Paint.Style.FILL);
-            bgPaint.setColor(Color.parseColor("#E61E293B"));
-            fillOverlayPaint.setStyle(Paint.Style.FILL);
-            fillOverlayPaint.setColor(Color.argb(46, 255, 255, 255));
-            trackPaint.setStyle(Paint.Style.FILL);
-            trackPaint.setColor(Color.argb(60, 255, 255, 255));
-            barPaint.setStyle(Paint.Style.FILL);
-            barPaint.setColor(Color.parseColor("#60A5FA"));
-            strokePaint.setStyle(Paint.Style.STROKE);
-            strokePaint.setStrokeWidth(strokePx);
-            strokePaint.setColor(Color.parseColor("#60A5FA"));
-        }
-
-        void setStyle(int bgColor, int strokeColor, int barColor, float progress, boolean highlightFill) {
-            bgPaint.setColor(bgColor);
-            strokePaint.setColor(strokeColor);
-            barPaint.setColor(barColor);
-            this.progress = progress;
-            this.highlightFill = highlightFill;
-            invalidateSelf();
-        }
-
-        @Override
-        public void draw(Canvas canvas) {
-            Rect b = getBounds();
-            if (b.isEmpty()) return;
-            float inset = strokePx * 0.5f;
-            rect.set(b.left + inset, b.top + inset, b.right - inset, b.bottom - inset);
-
-            canvas.drawRoundRect(rect, radiusPx, radiusPx, bgPaint);
-
-            if (progress >= 0f) {
-                float p = Math.max(0f, Math.min(1f, progress));
-                clipPath.reset();
-                clipPath.addRoundRect(rect, radiusPx, radiusPx, Path.Direction.CW);
-                int save = canvas.save();
-                canvas.clipPath(clipPath);
-
-                float fillRight = rect.left + rect.width() * p;
-                if (highlightFill && p > 0f) {
-                    canvas.drawRect(rect.left, rect.top, fillRight, rect.bottom, fillOverlayPaint);
-                }
-                float barTop = rect.bottom - barHeightPx;
-                canvas.drawRect(rect.left, barTop, rect.right, rect.bottom, trackPaint);
-                if (p > 0f) {
-                    canvas.drawRect(rect.left, barTop, fillRight, rect.bottom, barPaint);
-                }
-                canvas.restoreToCount(save);
-            }
-
-            canvas.drawRoundRect(rect, radiusPx, radiusPx, strokePaint);
-        }
-
-        @Override
-        public void setAlpha(int alpha) {
-            bgPaint.setAlpha(alpha);
-            invalidateSelf();
-        }
-
-        @Override
-        public void setColorFilter(ColorFilter colorFilter) {
-            bgPaint.setColorFilter(colorFilter);
-            invalidateSelf();
-        }
-
-        @Override
-        public int getOpacity() {
-            return PixelFormat.TRANSLUCENT;
-        }
-    }
-
-    /** 展开面板内的圆角水平进度条。 */
-    private static class HealthProgressBar extends View {
-        private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF rect = new RectF();
-        private float progress = 0f;
-
-        HealthProgressBar(Context ctx) {
-            super(ctx);
-            trackPaint.setColor(Color.parseColor(UiKit.isDark(ctx) ? "#431407" : "#FED7AA"));
-            fillPaint.setColor(Color.parseColor("#EA580C"));
-        }
-
-        void setProgress(float progress, int fillColor) {
-            this.progress = Math.max(0f, Math.min(1f, progress));
-            fillPaint.setColor(fillColor);
-            invalidate();
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            int w = getWidth();
-            int h = getHeight();
-            if (w <= 0 || h <= 0) return;
-            float r = h * 0.5f;
-            rect.set(0, 0, w, h);
-            canvas.drawRoundRect(rect, r, r, trackPaint);
-            if (progress > 0f) {
-                float fw = Math.max(h, w * progress);
-                rect.set(0, 0, Math.min(w, fw), h);
-                canvas.drawRoundRect(rect, r, r, fillPaint);
-            }
-        }
     }
 }

@@ -27,6 +27,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.shuatidazi.app.core.AppExecutors;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.util.ArrayList;
@@ -558,7 +560,7 @@ public final class PinOverlayManager {
             if (closed || busy || bitmap == null || bitmap.isRecycled()) return;
             busy = true;
             final Bitmap copy = bitmap.copy(Bitmap.Config.ARGB_8888, false);
-            new Thread(() -> {
+            AppExecutors.runIo(() -> {
                 File outFile = null;
                 Exception err = null;
                 try {
@@ -600,7 +602,7 @@ public final class PinOverlayManager {
                         Toast.makeText(ctx, "❌ 启动失败: " + t.getMessage(), Toast.LENGTH_SHORT).show();
                     }
                 });
-            }).start();
+            });
         }
 
         private void cycleAlpha() {
@@ -615,7 +617,7 @@ public final class PinOverlayManager {
             if (closed || busy || bitmap == null || bitmap.isRecycled()) return;
             busy = true;
             final Bitmap copy = bitmap.copy(Bitmap.Config.ARGB_8888, false);
-            new Thread(() -> {
+            AppExecutors.runIo(() -> {
                 Uri uri = null;
                 Exception err = null;
                 try {
@@ -636,7 +638,7 @@ public final class PinOverlayManager {
                     RedactActivity.copyImageUriToClipboard(ctx, resUri);
                     Toast.makeText(ctx, "✅ 已保存并复制贴图到剪贴板", Toast.LENGTH_SHORT).show();
                 });
-            }).start();
+            });
         }
 
         private void attachTouchAndWheelHandlers(View target, final int statusH) {
