@@ -12,8 +12,8 @@ public class StitchEngineTest {
         int h = 100;
         int[] var = new int[h];
         for (int y = 0; y < h; y++) var[y] = 25;
-        // 在 y = 78..82 处构造纯白空白缝隙（fromBottom 时 s = 100 - 80 = 20）
-        for (int y = 78; y <= 82; y++) var[y] = 0;
+        // 在 y = 79..81 处构造 3 行纯白空白缝隙，中心 y = 80（fromBottom 时 s = 100 - 80 = 20）
+        for (int y = 79; y <= 81; y++) var[y] = 0;
 
         int trim = StitchEngine.findBestBlankRowTrimInRange(var, h, 10, 30, true);
         assertEquals(20, trim);
