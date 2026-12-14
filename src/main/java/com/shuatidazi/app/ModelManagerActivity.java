@@ -162,10 +162,13 @@ public class ModelManagerActivity extends Activity {
             return;
         }
         String[] labels = new String[ready.size()];
+        String[] subs = new String[ready.size()];
         for (int i = 0; i < ready.size(); i++) {
-            labels[i] = ready.get(i).name + "（拉取 /v1/models）";
+            labels[i] = ready.get(i).name;
+            subs[i] = ready.get(i).baseUrl != null && !ready.get(i).baseUrl.isEmpty()
+                    ? ready.get(i).baseUrl : "拉取 /v1/models";
         }
-        UiKit.showOptionListDialog(this, "选择要批量拉取模型的渠道", labels, -1, idx -> {
+        UiKit.showOptionListDialog(this, "选择要批量拉取模型的渠道", labels, subs, idx -> {
             ModelStore.ProviderConfig prov = ready.get(idx);
             fetchAndBatchImportModels(prov);
         });

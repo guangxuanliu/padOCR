@@ -7,6 +7,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.os.Build;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -71,7 +72,7 @@ public final class DockToolButton extends View {
         }
     }
 
-    void setSelectedState(boolean selected) {
+    public void setSelectedState(boolean selected) {
         if (this.active != selected) {
             this.active = selected;
             invalidate();
