@@ -53,6 +53,7 @@ public class PhraseDockManager {
     private static Button pinUnlockBtn;
     private static Button editResumeBtn;
     private static Button historyShortcutBtn;
+    private static Button quickShotBtn;
     private static Button quickTimerBtn;
     private static LinearLayout moduleTimerBox;
     private static TextView moduleTimerStatusTv;
@@ -320,6 +321,7 @@ public class PhraseDockManager {
             pinUnlockBtn = null;
             editResumeBtn = null;
             historyShortcutBtn = null;
+            quickShotBtn = null;
             quickTimerBtn = null;
             moduleTimerBox = null;
             moduleTimerStatusTv = null;
@@ -614,7 +616,7 @@ public class PhraseDockManager {
             }
             if (healthLeisureBtn != null) {
                 boolean leisure = HealthReminder.isLeisureMode();
-                healthLeisureBtn.setText(leisure ? "📚 恢复学习" : "🎮 休闲");
+                healthLeisureBtn.setText(leisure ? "📚 恢复" : "🎮 休闲");
                 GradientDrawable lbg = new GradientDrawable();
                 lbg.setColor(Color.parseColor(leisure ? UiKit.greenSoftBg(ctx) : UiKit.blueSoftBg(ctx)));
                 lbg.setCornerRadius(MainActivity.dp(ctx, 8));
@@ -625,21 +627,60 @@ public class PhraseDockManager {
                 healthPostureBtn.setVisibility(HealthReminder.isPostureAltEnabled() ? View.VISIBLE : View.GONE);
             }
         }
-        refreshQuickDndBtn(ctx);
         updateModuleTimerSection(ctx, false);
+        refreshQuickBarStyles(ctx);
     }
 
-    private static void refreshQuickDndBtn(Context ctx) {
-        if (quickDndBtn == null || ctx == null) return;
-        boolean dnd = HealthReminder.isDndActive();
-        quickDndBtn.setText(dnd ? "🔔 恢复" : "🔕 模考");
+    private static void setQuickBtnStyle(Context ctx, Button btn, String bgHex, String textHex) {
+        if (btn == null || ctx == null) return;
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor(dnd ? UiKit.greenSoftBg(ctx) : UiKit.bgSubtle(ctx)));
+        bg.setColor(Color.parseColor(bgHex));
         bg.setCornerRadius(MainActivity.dp(ctx, 8));
-        quickDndBtn.setBackground(bg);
-        quickDndBtn.setTextColor(Color.parseColor(dnd ? UiKit.greenText(ctx) : UiKit.textBody(ctx)));
-        if (dnd && dndPresetScroll != null) {
+        btn.setBackground(bg);
+        btn.setTextColor(Color.parseColor(textHex));
+    }
+
+    /** 统一同步「截屏 / 掐表 / 模考」三个快捷按钮的选中高亮状态。 */
+    private static void refreshQuickBarStyles(Context ctx) {
+        if (ctx == null) return;
+        boolean dark = UiKit.isDark(ctx);
+        boolean timerRunning = ModuleTimerManager.isActive();
+        boolean timerOpen = (modulePresetScroll != null && modulePresetScroll.getVisibility() == View.VISIBLE);
+        boolean dndActive = HealthReminder.isDndActive();
+        if (dndActive && dndPresetScroll != null) {
             dndPresetScroll.setVisibility(View.GONE);
+        }
+        boolean dndOpen = (!dndActive && dndPresetScroll != null && dndPresetScroll.getVisibility() == View.VISIBLE);
+
+        if (quickShotBtn != null) {
+            boolean shotActive = !timerOpen && !dndOpen;
+            setQuickBtnStyle(ctx, quickShotBtn,
+                    shotActive ? UiKit.bluePillBg(ctx) : UiKit.bgSubtle(ctx),
+                    shotActive ? UiKit.bluePillText(ctx) : UiKit.textBody(ctx));
+        }
+
+        if (quickTimerBtn != null) {
+            quickTimerBtn.setText(timerRunning ? "⏱ 计时中" : "⏱ 掐表");
+            if (timerRunning) {
+                setQuickBtnStyle(ctx, quickTimerBtn,
+                        dark ? "#312E81" : "#E0E7FF",
+                        dark ? "#C7D2FE" : "#3730A3");
+            } else if (timerOpen) {
+                setQuickBtnStyle(ctx, quickTimerBtn, UiKit.bluePillBg(ctx), UiKit.bluePillText(ctx));
+            } else {
+                setQuickBtnStyle(ctx, quickTimerBtn, UiKit.bgSubtle(ctx), UiKit.textBody(ctx));
+            }
+        }
+
+        if (quickDndBtn != null) {
+            quickDndBtn.setText(dndActive ? "🔔 恢复" : "🔕 模考");
+            if (dndActive) {
+                setQuickBtnStyle(ctx, quickDndBtn, UiKit.greenSoftBg(ctx), UiKit.greenText(ctx));
+            } else if (dndOpen) {
+                setQuickBtnStyle(ctx, quickDndBtn, UiKit.bluePillBg(ctx), UiKit.bluePillText(ctx));
+            } else {
+                setQuickBtnStyle(ctx, quickDndBtn, UiKit.bgSubtle(ctx), UiKit.textBody(ctx));
+            }
         }
     }
 
@@ -647,14 +688,6 @@ public class PhraseDockManager {
         if (moduleTimerBox == null || moduleTimerStatusTv == null || moduleTimerRunningRow == null
                 || modulePresetScroll == null || modulePresetRow == null) return;
         boolean running = ModuleTimerManager.isActive();
-        if (quickTimerBtn != null) {
-            quickTimerBtn.setText(running ? "⏱ 计时中" : "⏱ 掐表");
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(Color.parseColor(running ? (UiKit.isDark(ctx) ? "#312E81" : "#E0E7FF") : UiKit.bgSubtle(ctx)));
-            bg.setCornerRadius(MainActivity.dp(ctx, 8));
-            quickTimerBtn.setBackground(bg);
-            quickTimerBtn.setTextColor(Color.parseColor(running ? (UiKit.isDark(ctx) ? "#C7D2FE" : "#3730A3") : UiKit.textBody(ctx)));
-        }
 
         if (running) {
             moduleTimerBox.setVisibility(View.VISIBLE);
@@ -686,6 +719,7 @@ public class PhraseDockManager {
                 }
             }
         }
+        refreshQuickBarStyles(ctx);
     }
 
     private static void rebuildModulePresetChips(final Context ctx) {
@@ -994,22 +1028,29 @@ public class PhraseDockManager {
         LinearLayout quickBar = new LinearLayout(ctx);
         quickBar.setOrientation(LinearLayout.HORIZONTAL);
         quickBar.setGravity(Gravity.CENTER_VERTICAL);
+        quickBar.setBaselineAligned(false);
         quickBar.setPadding(MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 6), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 2));
 
-        Button btnQuickShot = MainActivity.createActionButton(ctx, "📸 截屏", UiKit.bluePillBg(ctx), UiKit.bluePillText(ctx));
-        btnQuickShot.setTextSize(11.5f);
-        btnQuickShot.setMinWidth(0);
-        btnQuickShot.setMinimumWidth(0);
-        btnQuickShot.setOnClickListener(v -> {
+        quickShotBtn = MainActivity.createActionButton(ctx, "📸 截屏", UiKit.bluePillBg(ctx), UiKit.bluePillText(ctx));
+        quickShotBtn.setTextSize(11.5f);
+        quickShotBtn.setSingleLine(true);
+        quickShotBtn.setGravity(Gravity.CENTER);
+        quickShotBtn.setPadding(MainActivity.dp(ctx, 4), 0, MainActivity.dp(ctx, 4), 0);
+        quickShotBtn.setMinWidth(0);
+        quickShotBtn.setMinimumWidth(0);
+        quickShotBtn.setOnClickListener(v -> {
             collapse(ctx);
             ShortcutAccessibilityService.triggerAreaScreenshotFromUi(ctx);
         });
         LinearLayout.LayoutParams shotLp = new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 30), 1f);
         shotLp.rightMargin = MainActivity.dp(ctx, 5);
-        quickBar.addView(btnQuickShot, shotLp);
+        quickBar.addView(quickShotBtn, shotLp);
 
         quickTimerBtn = MainActivity.createActionButton(ctx, "⏱ 掐表", UiKit.bgSubtle(ctx), UiKit.textBody(ctx));
         quickTimerBtn.setTextSize(11.5f);
+        quickTimerBtn.setSingleLine(true);
+        quickTimerBtn.setGravity(Gravity.CENTER);
+        quickTimerBtn.setPadding(MainActivity.dp(ctx, 4), 0, MainActivity.dp(ctx, 4), 0);
         quickTimerBtn.setMinWidth(0);
         quickTimerBtn.setMinimumWidth(0);
         quickTimerBtn.setOnClickListener(v -> {
@@ -1022,6 +1063,9 @@ public class PhraseDockManager {
 
         quickDndBtn = MainActivity.createActionButton(ctx, "🔕 模考", UiKit.bgSubtle(ctx), UiKit.textBody(ctx));
         quickDndBtn.setTextSize(11.5f);
+        quickDndBtn.setSingleLine(true);
+        quickDndBtn.setGravity(Gravity.CENTER);
+        quickDndBtn.setPadding(MainActivity.dp(ctx, 4), 0, MainActivity.dp(ctx, 4), 0);
         quickDndBtn.setMinWidth(0);
         quickDndBtn.setMinimumWidth(0);
         quickDndBtn.setOnClickListener(v -> {
@@ -1032,12 +1076,17 @@ public class PhraseDockManager {
                 collapse(ctx);
                 Toast.makeText(ctx, "请先在「久坐提醒」中开启提醒", Toast.LENGTH_SHORT).show();
             } else if (dndPresetScroll != null) {
-                dndPresetScroll.setVisibility(
-                        dndPresetScroll.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+                boolean willShow = dndPresetScroll.getVisibility() != View.VISIBLE;
+                if (willShow && !ModuleTimerManager.isActive()) {
+                    if (modulePresetScroll != null) modulePresetScroll.setVisibility(View.GONE);
+                    if (moduleTimerBox != null) moduleTimerBox.setVisibility(View.GONE);
+                }
+                dndPresetScroll.setVisibility(willShow ? View.VISIBLE : View.GONE);
+                refreshQuickBarStyles(ctx);
             }
         });
         quickBar.addView(quickDndBtn, new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 30), 1f));
-        refreshQuickDndBtn(ctx);
+        refreshQuickBarStyles(ctx);
 
         card.addView(quickBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1222,25 +1271,35 @@ public class PhraseDockManager {
         healthRow.addView(healthProgressBar, hpLp);
         LinearLayout btns = new LinearLayout(ctx);
         btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.setGravity(Gravity.CENTER_VERTICAL);
+        btns.setBaselineAligned(false);
 
         healthLeisureBtn = MainActivity.createActionButton(ctx, "🎮 休闲",
                 UiKit.blueSoftBg(ctx), UiKit.blueText(ctx));
         healthLeisureBtn.setTextSize(11.5f);
+        healthLeisureBtn.setSingleLine(true);
+        healthLeisureBtn.setEllipsize(TextUtils.TruncateAt.END);
+        healthLeisureBtn.setGravity(Gravity.CENTER);
+        healthLeisureBtn.setPadding(MainActivity.dp(ctx, 4), 0, MainActivity.dp(ctx, 4), 0);
         healthLeisureBtn.setMinWidth(0);
         healthLeisureBtn.setMinimumWidth(0);
         healthLeisureBtn.setOnClickListener(v -> {
             collapse(ctx);
             HealthReminder.toggleLeisureMode(ctx);
         });
-        LinearLayout.LayoutParams lBtnLp = new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 30), 1.15f);
+        LinearLayout.LayoutParams lBtnLp = new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 30), 1.1f);
         btns.addView(healthLeisureBtn, lBtnLp);
 
-        String[] names = {"立即休息", "重置", "坐/站"};
+        String[] names = {"休息", "重置", "坐/站"};
         for (int i = 0; i < names.length; i++) {
             final int idx = i;
             Button b = MainActivity.createActionButton(ctx, names[i],
                     dark ? "#431407" : "#FED7AA", dark ? "#FDBA74" : "#9A3412");
             b.setTextSize(11.5f);
+            b.setSingleLine(true);
+            b.setEllipsize(TextUtils.TruncateAt.END);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(MainActivity.dp(ctx, 4), 0, MainActivity.dp(ctx, 4), 0);
             b.setMinWidth(0);
             b.setMinimumWidth(0);
             if (i == 2) {

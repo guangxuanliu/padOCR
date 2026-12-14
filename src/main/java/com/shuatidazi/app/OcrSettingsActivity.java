@@ -851,7 +851,7 @@ public class OcrSettingsActivity extends Activity {
 
     private static String getProviderColorHex(String id) {
         if (ModelStore.PROVIDER_MODELSCOPE.equals(id)) return "#2563EB";
-        if (ModelStore.PROVIDER_GOOGLE.equals(id)) return "#EA4335";
+        if (ModelStore.PROVIDER_GOOGLE.equals(id)) return "#16A34A";
         if (ModelStore.PROVIDER_SILICONFLOW.equals(id)) return "#0D9488";
         if (ModelStore.PROVIDER_ZHIPU.equals(id)) return "#4F46E5";
         return "#64748B";

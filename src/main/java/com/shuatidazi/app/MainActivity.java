@@ -1973,7 +1973,7 @@ public class MainActivity extends Activity {
                 GradientDrawable dotBg = new GradientDrawable();
                 dotBg.setShape(GradientDrawable.OVAL);
                 String dotColor = ModelStore.PROVIDER_MODELSCOPE.equals(prov.id) ? "#2563EB"
-                        : (ModelStore.PROVIDER_GOOGLE.equals(prov.id) ? "#EA4335"
+                        : (ModelStore.PROVIDER_GOOGLE.equals(prov.id) ? "#16A34A"
                         : (ModelStore.PROVIDER_SILICONFLOW.equals(prov.id) ? "#0D9488"
                         : (ModelStore.PROVIDER_ZHIPU.equals(prov.id) ? "#4F46E5" : "#64748B")));
                 dotBg.setColor(Color.parseColor(hasKey ? dotColor : UiKit.border(ctx)));

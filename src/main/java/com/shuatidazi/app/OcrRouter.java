@@ -407,7 +407,8 @@ public class OcrRouter {
             payload.put("thinking", thinkingObj);
         } else if (route.disableThinking && PROVIDER_MODELSCOPE.equals(route.providerId)) {
             payload.put("enable_thinking", false);
-        } else if (route.disableThinking && PROVIDER_GOOGLE.equals(route.providerId)) {
+        } else if (route.disableThinking && PROVIDER_GOOGLE.equals(route.providerId)
+                && !route.modelId.toLowerCase(Locale.ROOT).startsWith("gemma-3")) {
             payload.put("reasoning_effort", "none");
         }
         JSONArray messages = new JSONArray();
@@ -666,8 +667,9 @@ public class OcrRouter {
             if (!testCandidates.contains("glm-4v-flash")) testCandidates.add("glm-4v-flash");
             if (!testCandidates.contains("glm-4.1v-thinking-flash")) testCandidates.add("glm-4.1v-thinking-flash");
         } else if (PROVIDER_GOOGLE.equalsIgnoreCase(providerId)) {
-            if (!testCandidates.contains("gemini-2.5-flash")) testCandidates.add("gemini-2.5-flash");
             if (!testCandidates.contains("gemini-2.5-flash-lite")) testCandidates.add("gemini-2.5-flash-lite");
+            if (!testCandidates.contains("gemini-2.5-flash")) testCandidates.add("gemini-2.5-flash");
+            if (!testCandidates.contains("gemma-4-31b-it")) testCandidates.add("gemma-4-31b-it");
         }
         if (cfg != null) {
             for (ModelStore.ModelItem m : cfg.models) {
@@ -951,7 +953,8 @@ public class OcrRouter {
             if (route.disableThinking && PROVIDER_MODELSCOPE.equals(route.providerId)) {
                 payload.put("enable_thinking", false);
                 addedEnableThinking = true;
-            } else if (route.disableThinking && PROVIDER_GOOGLE.equals(route.providerId)) {
+            } else if (route.disableThinking && PROVIDER_GOOGLE.equals(route.providerId)
+                    && !lowerModel.startsWith("gemma-3")) {
                 payload.put("reasoning_effort", "none");
                 addedReasoningEffort = true;
             }

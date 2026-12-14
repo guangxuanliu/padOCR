@@ -27,6 +27,7 @@ public class ModelStore {
     private static final String KEY_MIGRATED_V20 = "migrated_model_preset_v20";
     private static final String KEY_MIGRATED_V22 = "migrated_model_preset_v22";
     private static final String KEY_MIGRATED_V23 = "migrated_model_preset_v23";
+    private static final String KEY_MIGRATED_V24 = "migrated_model_preset_v24";
 
     public static class ProviderConfig {
         public String id;
@@ -90,12 +91,14 @@ public class ModelStore {
 
     public static List<ModelItem> getDefaultGoogleModels() {
         List<ModelItem> list = new ArrayList<>();
-        list.add(new ModelItem(PROVIDER_GOOGLE, "gemini-2.5-flash",
-                "Gemini 2.5 Flash", "免费高速·视觉/OCR极强", false, true, true, false));
         list.add(new ModelItem(PROVIDER_GOOGLE, "gemini-2.5-flash-lite",
-                "Gemini 2.5 Lite", "极速轻量·高配额", false, true, true, false));
-        list.add(new ModelItem(PROVIDER_GOOGLE, "gemini-2.5-pro",
-                "Gemini 2.5 Pro", "疑难重识·复杂公式/手写", false, false, false, false));
+                "Gemini 2.5 Lite", "免费主力·量大极速", false, true, true, false));
+        list.add(new ModelItem(PROVIDER_GOOGLE, "gemini-2.5-flash",
+                "Gemini 2.5 Flash", "免费高精度·公式/复杂排版", false, true, true, false));
+        list.add(new ModelItem(PROVIDER_GOOGLE, "gemma-4-31b-it",
+                "Gemma 4 31B", "免费海量·开源多模态", false, true, true, false));
+        list.add(new ModelItem(PROVIDER_GOOGLE, "gemma-3-27b-it",
+                "Gemma 3 27B", "免费海量·稳定兜底", false, false, true, false));
         return list;
     }
 
@@ -245,6 +248,7 @@ public class ModelStore {
         ensureMigratedV20(ctx);
         ensureMigratedV22(ctx);
         ensureMigratedV23(ctx);
+        ensureMigratedV24(ctx);
         return loadModelsRaw(ctx);
     }
 
@@ -447,6 +451,59 @@ public class ModelStore {
         }
         if (added) {
             saveModels(ctx, curModels);
+        }
+    }
+
+    /** 升级迁移：优化 Google 免费大配额模型组合（Flash-Lite 优先 + 补充 Gemma 4/3 多模态兜底，移除额度紧的 Pro 预设）。 */
+    private static synchronized void ensureMigratedV24(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        if (sp.getBoolean(KEY_MIGRATED_V24, false)) return;
+        sp.edit().putBoolean(KEY_MIGRATED_V24, true).apply();
+
+        List<ModelItem> curModels = loadModelsRaw(ctx);
+        List<ModelItem> rebuilt = new ArrayList<>();
+        boolean insertedGoogle = false;
+        boolean hadPro = false;
+        boolean changed = false;
+
+        for (ModelItem m : curModels) {
+            if (PROVIDER_GOOGLE.equalsIgnoreCase(m.providerId)) {
+                if ("gemini-2.5-pro".equalsIgnoreCase(m.modelId)) {
+                    hadPro = true;
+                    changed = true;
+                    continue;
+                }
+                if (!insertedGoogle) {
+                    rebuilt.addAll(getDefaultGoogleModels());
+                    insertedGoogle = true;
+                    changed = true;
+                }
+                // 保留用户自己额外手动添加的非默认 Google 模型
+                if (findModelByRouteKey(rebuilt, m.routeKey()) == null) {
+                    rebuilt.add(m);
+                }
+            } else {
+                rebuilt.add(m);
+            }
+        }
+        if (!insertedGoogle) {
+            int insertPos = 0;
+            for (int i = 0; i < rebuilt.size(); i++) {
+                if (PROVIDER_MODELSCOPE.equalsIgnoreCase(rebuilt.get(i).providerId)) {
+                    insertPos = i + 1;
+                }
+            }
+            rebuilt.addAll(insertPos, getDefaultGoogleModels());
+            changed = true;
+        }
+        if (changed) {
+            saveModels(ctx, rebuilt);
+        }
+        if (hadPro) {
+            String sel = sp.getString(OcrRouter.KEY_SELECTED_ROUTE, "").trim();
+            if ((PROVIDER_GOOGLE + ":gemini-2.5-pro").equalsIgnoreCase(sel)) {
+                sp.edit().putString(OcrRouter.KEY_SELECTED_ROUTE, OcrRouter.ROUTE_AUTO).apply();
+            }
         }
     }
 
