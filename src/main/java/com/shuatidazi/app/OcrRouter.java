@@ -667,8 +667,8 @@ public class OcrRouter {
             if (!testCandidates.contains("glm-4v-flash")) testCandidates.add("glm-4v-flash");
             if (!testCandidates.contains("glm-4.1v-thinking-flash")) testCandidates.add("glm-4.1v-thinking-flash");
         } else if (PROVIDER_GOOGLE.equalsIgnoreCase(providerId)) {
-            if (!testCandidates.contains("gemini-2.5-flash-lite")) testCandidates.add("gemini-2.5-flash-lite");
-            if (!testCandidates.contains("gemini-2.5-flash")) testCandidates.add("gemini-2.5-flash");
+            if (!testCandidates.contains("gemini-3.5-flash-lite")) testCandidates.add("gemini-3.5-flash-lite");
+            if (!testCandidates.contains("gemini-3.1-flash-lite")) testCandidates.add("gemini-3.1-flash-lite");
             if (!testCandidates.contains("gemma-4-31b-it")) testCandidates.add("gemma-4-31b-it");
         }
         if (cfg != null) {

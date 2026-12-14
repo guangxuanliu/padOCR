@@ -28,6 +28,7 @@ public class ModelStore {
     private static final String KEY_MIGRATED_V22 = "migrated_model_preset_v22";
     private static final String KEY_MIGRATED_V23 = "migrated_model_preset_v23";
     private static final String KEY_MIGRATED_V24 = "migrated_model_preset_v24";
+    private static final String KEY_MIGRATED_V25 = "migrated_model_preset_v25";
 
     public static class ProviderConfig {
         public String id;
@@ -91,14 +92,16 @@ public class ModelStore {
 
     public static List<ModelItem> getDefaultGoogleModels() {
         List<ModelItem> list = new ArrayList<>();
-        list.add(new ModelItem(PROVIDER_GOOGLE, "gemini-2.5-flash-lite",
-                "Gemini 2.5 Lite", "免费主力·量大极速", false, true, true, false));
-        list.add(new ModelItem(PROVIDER_GOOGLE, "gemini-2.5-flash",
-                "Gemini 2.5 Flash", "免费高精度·公式/复杂排版", false, true, true, false));
+        list.add(new ModelItem(PROVIDER_GOOGLE, "gemini-3.5-flash-lite",
+                "Gemini 3.5 Lite", "首选·免费高速视觉", false, true, true, false));
+        list.add(new ModelItem(PROVIDER_GOOGLE, "gemini-3.1-flash-lite",
+                "Gemini 3.1 Lite", "备选·免费高速视觉", false, true, true, false));
         list.add(new ModelItem(PROVIDER_GOOGLE, "gemma-4-31b-it",
-                "Gemma 4 31B", "免费海量·开源多模态", false, true, true, false));
-        list.add(new ModelItem(PROVIDER_GOOGLE, "gemma-3-27b-it",
-                "Gemma 3 27B", "免费海量·稳定兜底", false, false, true, false));
+                "Gemma 4 31B", "海量主力·高精度开源多模态", false, true, true, false));
+        list.add(new ModelItem(PROVIDER_GOOGLE, "gemma-4-26b-a4b-it",
+                "Gemma 4 26B", "极速海量·MoE开源多模态", false, true, true, false));
+        list.add(new ModelItem(PROVIDER_GOOGLE, "gemini-4-hydrogen",
+                "Gemini 4 Hydrogen", "疑难重识/精讲·配额少仅手动", false, false, false, false));
         return list;
     }
 
@@ -249,6 +252,7 @@ public class ModelStore {
         ensureMigratedV22(ctx);
         ensureMigratedV23(ctx);
         ensureMigratedV24(ctx);
+        ensureMigratedV25(ctx);
         return loadModelsRaw(ctx);
     }
 
@@ -504,6 +508,61 @@ public class ModelStore {
             if ((PROVIDER_GOOGLE + ":gemini-2.5-pro").equalsIgnoreCase(sel)) {
                 sp.edit().putString(OcrRouter.KEY_SELECTED_ROUTE, OcrRouter.ROUTE_AUTO).apply();
             }
+        }
+    }
+
+    /** 升级迁移：替换已下线/旧版 Gemini 2.5 与 Gemma 3 预设为最新高配额组合（3.5/3.1 Flash-Lite + Gemma 4 + Gemini 4 Hydrogen）。 */
+    private static synchronized void ensureMigratedV25(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        if (sp.getBoolean(KEY_MIGRATED_V25, false)) return;
+        sp.edit().putBoolean(KEY_MIGRATED_V25, true).apply();
+
+        List<ModelItem> curModels = loadModelsRaw(ctx);
+        List<ModelItem> rebuilt = new ArrayList<>();
+        boolean insertedGoogle = false;
+        boolean changed = false;
+
+        for (ModelItem m : curModels) {
+            if (PROVIDER_GOOGLE.equalsIgnoreCase(m.providerId)) {
+                String mid = m.modelId;
+                boolean isOldPreset = "gemini-2.5-flash".equalsIgnoreCase(mid)
+                        || "gemini-2.5-flash-lite".equalsIgnoreCase(mid)
+                        || "gemini-2.5-pro".equalsIgnoreCase(mid)
+                        || "gemma-3-27b-it".equalsIgnoreCase(mid);
+                if (!insertedGoogle) {
+                    rebuilt.addAll(getDefaultGoogleModels());
+                    insertedGoogle = true;
+                    changed = true;
+                }
+                if (!isOldPreset && findModelByRouteKey(rebuilt, m.routeKey()) == null) {
+                    rebuilt.add(m);
+                } else if (isOldPreset) {
+                    changed = true;
+                }
+            } else {
+                rebuilt.add(m);
+            }
+        }
+        if (!insertedGoogle) {
+            int insertPos = 0;
+            for (int i = 0; i < rebuilt.size(); i++) {
+                if (PROVIDER_MODELSCOPE.equalsIgnoreCase(rebuilt.get(i).providerId)) {
+                    insertPos = i + 1;
+                }
+            }
+            rebuilt.addAll(insertPos, getDefaultGoogleModels());
+            changed = true;
+        }
+        if (changed) {
+            saveModels(ctx, rebuilt);
+        }
+
+        String sel = sp.getString(OcrRouter.KEY_SELECTED_ROUTE, "").trim();
+        if ((PROVIDER_GOOGLE + ":gemini-2.5-flash").equalsIgnoreCase(sel)
+                || (PROVIDER_GOOGLE + ":gemini-2.5-flash-lite").equalsIgnoreCase(sel)
+                || (PROVIDER_GOOGLE + ":gemini-2.5-pro").equalsIgnoreCase(sel)
+                || (PROVIDER_GOOGLE + ":gemma-3-27b-it").equalsIgnoreCase(sel)) {
+            sp.edit().putString(OcrRouter.KEY_SELECTED_ROUTE, OcrRouter.ROUTE_AUTO).apply();
         }
     }
 
