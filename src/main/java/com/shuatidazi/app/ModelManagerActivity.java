@@ -253,7 +253,7 @@ public class ModelManagerActivity extends Activity {
                     col.addView(UiKit.text(this, "已在列表中", 10.5f, UiKit.textMuted(this), false));
                 } else {
                     String tag = ModelPricing.label(cls) + (vision ? " · 视觉/多模态" : "");
-                    int color = cls == ModelPricing.FREE ? UiKit.greenText(this)
+                    String color = cls == ModelPricing.FREE ? UiKit.greenText(this)
                             : cls == ModelPricing.PAID ? UiKit.amberText(this) : UiKit.textMuted(this);
                     col.addView(UiKit.text(this, tag, 10.5f, color, false));
                 }
@@ -312,7 +312,6 @@ public class ModelManagerActivity extends Activity {
                         isOcr,
                         disThink,
                         true,
-                        false,
                         ModelPricing.classify(prov.baseUrl, mid) == ModelPricing.PAID));
                 added++;
             }
