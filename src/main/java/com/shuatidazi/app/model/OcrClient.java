@@ -73,6 +73,12 @@ public final class OcrClient {
             OcrRouter.CancelCheck cancelCheck,
             boolean retryTransientOnce) throws Exception {
 
+        String lowId = route.modelId == null ? "" : route.modelId.toLowerCase();
+        if (lowId.contains("gpt-oss")) {
+            throw new Exception("模型 " + route.modelId + " 是纯文本模型，不支持图片输入（OCR）。"
+                    + "请改用视觉模型（如 meta-llama/llama-4-scout-17b-16e-instruct），gpt-oss 仅可用于文本解析/讲解。");
+        }
+
         String base64Image = Base64.encodeToString(image.bytes, Base64.NO_WRAP);
         JSONObject payload = new JSONObject();
         payload.put("model", route.modelId);
