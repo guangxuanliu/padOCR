@@ -814,7 +814,7 @@ public class OcrSettingsActivity extends Activity {
                     Toast.makeText(act, "接口未返回可用模型列表", Toast.LENGTH_SHORT).show();
                     return;
                 }
-                showModelPickerDialog(act, finalModels, callback);
+                showModelPickerDialog(act, baseUrl, finalModels, callback);
             });
         });
     }
@@ -823,7 +823,7 @@ public class OcrSettingsActivity extends Activity {
         fetchAndPickModel(this, baseUrl, apiKey, cb);
     }
 
-    private static void showModelPickerDialog(final Activity act, final List<String> allModels,
+    private static void showModelPickerDialog(final Activity act, final String baseUrl, final List<String> allModels,
                                               final ModelPickCallback callback) {
         LinearLayout card = UiKit.createDialogCard(act, 320);
         card.addView(UiKit.text(act, "选择模型（共 " + allModels.size() + " 个）", 15f, UiKit.textMain(act), true));
@@ -844,7 +844,10 @@ public class OcrSettingsActivity extends Activity {
             for (final String id : allModels) {
                 if (!q.isEmpty() && !id.toLowerCase(Locale.ROOT).contains(q)) continue;
                 shown++;
-                TextView row = UiKit.text(act, id, 13f, UiKit.textMain(act), false);
+                int cls = com.shuatidazi.app.model.ModelPricing.classify(baseUrl, id);
+                String tagText = com.shuatidazi.app.model.ModelPricing.label(cls);
+                TextView row = UiKit.text(act, id + "   [" + tagText + "]", 13f,
+                        cls == com.shuatidazi.app.model.ModelPricing.PAID ? UiKit.amberText(act) : UiKit.textMain(act), false);
                 row.setPadding(UiKit.dp(act, 10), UiKit.dp(act, 9), UiKit.dp(act, 10), UiKit.dp(act, 9));
                 row.setBackground(UiKit.rounded(act, UiKit.bgSurface(act), 8, UiKit.border(act)));
                 row.setOnClickListener(v -> {

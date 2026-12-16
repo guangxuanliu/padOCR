@@ -21,12 +21,16 @@ public class ModelStore {
     public static final String PROVIDER_GOOGLE = "google";
     public static final String PROVIDER_SILICONFLOW = "siliconflow";
     public static final String PROVIDER_ZHIPU = "zhipu";
+    public static final String PROVIDER_GROQ = "groq";
+    public static final String PROVIDER_OPENROUTER = "openrouter";
     public static final String PROVIDER_CUSTOM = "custom";
 
     public static final String DEFAULT_MODELSCOPE_BASE = "https://api-inference.modelscope.cn/v1";
     public static final String DEFAULT_GOOGLE_BASE = "https://generativelanguage.googleapis.com/v1beta/openai";
     public static final String DEFAULT_SILICONFLOW_BASE = "https://api.siliconflow.cn/v1";
     public static final String DEFAULT_ZHIPU_BASE = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
+    public static final String DEFAULT_GROQ_BASE = "https://api.groq.com/openai/v1";
+    public static final String DEFAULT_OPENROUTER_BASE = "https://openrouter.ai/api/v1";
 
     private static final String KEY_PROVIDERS_JSON = "ocr_providers_v1";
     private static final String KEY_MODELS_JSON = "ocr_models_v1";
@@ -438,6 +442,8 @@ public class ModelStore {
         if (PROVIDER_GOOGLE.equals(id)) return "Google";
         if (PROVIDER_SILICONFLOW.equals(id)) return "硅基";
         if (PROVIDER_ZHIPU.equals(id)) return "智谱";
+        if (PROVIDER_GROQ.equals(id)) return "Groq";
+        if (PROVIDER_OPENROUTER.equals(id)) return "OpenRouter";
         if (PROVIDER_CUSTOM.equals(id)) return "自定义";
         return id;
     }
@@ -447,6 +453,8 @@ public class ModelStore {
         if (PROVIDER_GOOGLE.equals(id)) return DEFAULT_GOOGLE_BASE;
         if (PROVIDER_SILICONFLOW.equals(id)) return DEFAULT_SILICONFLOW_BASE;
         if (PROVIDER_ZHIPU.equals(id)) return DEFAULT_ZHIPU_BASE;
+        if (PROVIDER_GROQ.equals(id)) return DEFAULT_GROQ_BASE;
+        if (PROVIDER_OPENROUTER.equals(id)) return DEFAULT_OPENROUTER_BASE;
         return "";
     }
 
@@ -455,6 +463,8 @@ public class ModelStore {
         if (PROVIDER_GOOGLE.equals(id)) return "#16A34A";
         if (PROVIDER_SILICONFLOW.equals(id)) return "#0D9488";
         if (PROVIDER_ZHIPU.equals(id)) return "#4F46E5";
+        if (PROVIDER_GROQ.equals(id)) return "#EA580C";
+        if (PROVIDER_OPENROUTER.equals(id)) return "#7C3AED";
         return "#64748B";
     }
 
@@ -463,6 +473,8 @@ public class ModelStore {
         if (PROVIDER_GOOGLE.equals(id)) return "aistudio.google.com 免费获取 Gemini API Key";
         if (PROVIDER_SILICONFLOW.equals(id)) return "cloud.siliconflow.cn 免费 OCR 模型";
         if (PROVIDER_ZHIPU.equals(id)) return "open.bigmodel.cn 免费视觉模型";
+        if (PROVIDER_GROQ.equals(id)) return "console.groq.com 免费层（有速率限制）";
+        if (PROVIDER_OPENROUTER.equals(id)) return "openrouter.ai · 模型名带 :free 为免费";
         return "自定义 OpenAI 兼容接口（支持一键拉取模型列表）";
     }
 }

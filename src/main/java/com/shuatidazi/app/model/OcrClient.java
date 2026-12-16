@@ -507,6 +507,7 @@ public final class OcrClient {
                     if (item != null) {
                         id = item.optString("id", "").trim();
                         if (id.isEmpty()) id = item.optString("name", "").trim();
+                        rememberRemoteInfo(endpoint, id, item);
                     } else {
                         id = data.optString(i, "").trim();
                     }
@@ -517,8 +518,8 @@ public final class OcrClient {
                 }
             }
             Collections.sort(ids, (a, b) -> {
-                boolean va = OcrTextUtils.isLikelyVisionModelId(a);
-                boolean vb = OcrTextUtils.isLikelyVisionModelId(b);
+                boolean va = ModelPricing.isVision(endpoint, a);
+                boolean vb = ModelPricing.isVision(endpoint, b);
                 if (va != vb) return va ? -1 : 1;
                 return a.compareToIgnoreCase(b);
             });
@@ -528,6 +529,30 @@ public final class OcrClient {
         } finally {
             conn.disconnect();
         }
+    }
+
+    /** 解析接口附带的价格 / 输入模态信息（OpenRouter 提供 pricing 与 architecture.input_modalities）。 */
+    private static void rememberRemoteInfo(String endpoint, String id, JSONObject item) {
+        Boolean free = null;
+        JSONObject pricing = item.optJSONObject("pricing");
+        if (pricing != null && pricing.has("prompt") && pricing.has("completion")) {
+            try {
+                double p = Double.parseDouble(pricing.optString("prompt", "x"));
+                double c = Double.parseDouble(pricing.optString("completion", "x"));
+                free = (p == 0d && c == 0d);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        Boolean vision = null;
+        JSONObject arch = item.optJSONObject("architecture");
+        JSONArray modal = arch == null ? null : arch.optJSONArray("input_modalities");
+        if (modal != null) {
+            vision = false;
+            for (int k = 0; k < modal.length(); k++) {
+                if ("image".equalsIgnoreCase(modal.optString(k))) vision = true;
+            }
+        }
+        ModelPricing.remember(endpoint, id, free, vision);
     }
 
     /** 发送极简文本探针验证渠道与模型连通性（自动剥离不兼容的思考参数）。 */

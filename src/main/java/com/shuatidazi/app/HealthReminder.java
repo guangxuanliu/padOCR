@@ -265,6 +265,7 @@ public final class HealthReminder {
     private static long statAccountedAccMs = 0;
     private static long nextEyeAtMs = EYE_CARE_INTERVAL_MS;
     private static long lastHistoryBackupAt = 0;
+    private static long lastTickWriteAt = 0;
 
     private static final HealthRestOverlay restOverlay = new HealthRestOverlay();
 
@@ -808,7 +809,10 @@ public final class HealthReminder {
                     long toEye = nextEyeAtMs - el;
                     if (toEye > 0) next = Math.min(next, toEye);
                 }
-                prefs().edit().putLong(S_TICK, t).putLong(S_ACTIVE, lastActive).apply();
+                if (t - lastTickWriteAt >= 30000L) {
+                    lastTickWriteAt = t;
+                    prefs().edit().putLong(S_TICK, t).putLong(S_ACTIVE, lastActive).apply();
+                }
             }
         } else if (state == ST_RESTING) {
             if (t >= restEnd) {

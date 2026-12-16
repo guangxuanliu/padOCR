@@ -1,5 +1,5 @@
 {
-  "catalogVersion": 26,
+  "catalogVersion": 27,
   "remoteCatalogUrl": "",
   "providers": [
     {
@@ -40,6 +40,22 @@
       "baseUrl": "https://api.siliconflow.cn/v1",
       "colorHex": "#0D9488",
       "hint": "cloud.siliconflow.cn 免费 OCR 模型",
+      "defaultThinkingStyle": "none"
+    },
+    {
+      "id": "groq",
+      "name": "Groq",
+      "baseUrl": "https://api.groq.com/openai/v1",
+      "colorHex": "#EA580C",
+      "hint": "console.groq.com 免费层（有速率限制）",
+      "defaultThinkingStyle": "none"
+    },
+    {
+      "id": "openrouter",
+      "name": "OpenRouter",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "colorHex": "#7C3AED",
+      "hint": "openrouter.ai · 模型名带 :free 为免费",
       "defaultThinkingStyle": "none"
     }
   ],
@@ -219,6 +235,33 @@
       "shortLabel": "DeepSeek-OCR",
       "note": "专用OCR备选",
       "dedicatedOcr": true,
+      "disableThinking": false,
+      "thinkingStyle": "none",
+      "maxTokens": 4096,
+      "autoFallback": true,
+      "paid": false,
+      "probeCandidate": false
+    }
+    ,
+    {
+      "providerId": "groq",
+      "modelId": "meta-llama/llama-4-scout-17b-16e-instruct",
+      "shortLabel": "Llama4 Scout",
+      "note": "免费层·极速视觉",
+      "dedicatedOcr": false,
+      "disableThinking": false,
+      "thinkingStyle": "none",
+      "maxTokens": 4096,
+      "autoFallback": true,
+      "paid": false,
+      "probeCandidate": false
+    },
+    {
+      "providerId": "openrouter",
+      "modelId": "google/gemma-3-27b-it:free",
+      "shortLabel": "Gemma3 27B free",
+      "note": "免费·多模态·高峰易限流",
+      "dedicatedOcr": false,
       "disableThinking": false,
       "thinkingStyle": "none",
       "maxTokens": 4096,

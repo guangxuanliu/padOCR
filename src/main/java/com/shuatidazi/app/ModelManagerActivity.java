@@ -30,6 +30,7 @@ import com.shuatidazi.app.core.CrashReporter;
 import com.shuatidazi.app.core.UiUtils;
 import com.shuatidazi.app.model.ModelCatalog;
 import com.shuatidazi.app.model.ModelHealthTracker;
+import com.shuatidazi.app.model.ModelPricing;
 import com.shuatidazi.app.model.OcrTextUtils;
 import com.shuatidazi.app.ui.DragReorderHelper;
 
@@ -205,7 +206,7 @@ public class ModelManagerActivity extends Activity {
     private void showBatchPickDialog(final ModelStore.ProviderConfig prov, final List<String> allModels) {
         LinearLayout card = UiKit.createDialogCard(this, 330);
         card.addView(UiKit.text(this, "批量导入 · " + prov.name + "（共 " + allModels.size() + " 个）", 15f, UiKit.textMain(this), true));
-        card.addView(UiKit.text(this, "视觉/多模态推荐模型已自动置顶，勾选后一键加入", 11.5f, UiKit.textSub(this), false), UiKit.matchWrap(this, 2));
+        card.addView(UiKit.text(this, "视觉/多模态推荐模型已自动置顶；免费/付费标识仅供参考，以官方计费为准", 11.5f, UiKit.textSub(this), false), UiKit.matchWrap(this, 2));
 
         final EditText etFilter = UiKit.input(this, "关键词过滤，如 gemini / gemma / qwen / vl");
         card.addView(etFilter, UiKit.matchWrap(this, 8));
@@ -224,7 +225,8 @@ public class ModelManagerActivity extends Activity {
                 if (!q.isEmpty() && !id.toLowerCase(Locale.ROOT).contains(q)) continue;
                 shown++;
                 boolean exists = ModelStore.findModelByRouteKey(models, prov.id + ":" + id) != null;
-                boolean vision = OcrTextUtils.isLikelyVisionModelId(id);
+                boolean vision = ModelPricing.isVision(prov.baseUrl, id);
+                int cls = ModelPricing.classify(prov.baseUrl, id);
 
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
@@ -249,8 +251,11 @@ public class ModelManagerActivity extends Activity {
                 col.addView(tvId);
                 if (exists) {
                     col.addView(UiKit.text(this, "已在列表中", 10.5f, UiKit.textMuted(this), false));
-                } else if (vision) {
-                    col.addView(UiKit.text(this, "推荐 · 视觉/多模态", 10.5f, UiKit.greenText(this), false));
+                } else {
+                    String tag = ModelPricing.label(cls) + (vision ? " · 视觉/多模态" : "");
+                    int color = cls == ModelPricing.FREE ? UiKit.greenText(this)
+                            : cls == ModelPricing.PAID ? UiKit.amberText(this) : UiKit.textMuted(this);
+                    col.addView(UiKit.text(this, tag, 10.5f, color, false));
                 }
                 row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 if (!exists) {
@@ -307,7 +312,8 @@ public class ModelManagerActivity extends Activity {
                         isOcr,
                         disThink,
                         true,
-                        false));
+                        false,
+                        ModelPricing.classify(prov.baseUrl, mid) == ModelPricing.PAID));
                 added++;
             }
             if (added > 0) {
