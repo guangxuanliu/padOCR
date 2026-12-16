@@ -1,5 +1,5 @@
 {
-  "catalogVersion": 27,
+  "catalogVersion": 28,
   "remoteCatalogUrl": "",
   "providers": [
     {
@@ -244,22 +244,9 @@
     }
     ,
     {
-      "providerId": "groq",
-      "modelId": "meta-llama/llama-4-scout-17b-16e-instruct",
-      "shortLabel": "Llama4 Scout",
-      "note": "免费层·极速视觉",
-      "dedicatedOcr": false,
-      "disableThinking": false,
-      "thinkingStyle": "none",
-      "maxTokens": 4096,
-      "autoFallback": true,
-      "paid": false,
-      "probeCandidate": false
-    },
-    {
       "providerId": "openrouter",
-      "modelId": "google/gemma-3-27b-it:free",
-      "shortLabel": "Gemma3 27B free",
+      "modelId": "google/gemma-4-26b-a4b-it:free",
+      "shortLabel": "Gemma4 26B free",
       "note": "免费·多模态·高峰易限流",
       "dedicatedOcr": false,
       "disableThinking": false,
@@ -271,6 +258,7 @@
     }
   ],
   "deprecatedRouteKeys": [
+    "groq:meta-llama/llama-4-scout-17b-16e-instruct",
     "zhipu:glm-ocr",
     "modelscope:OpenGVLab/InternVL3_5-241B-A28B",
     "modelscope:PaddlePaddle/ERNIE-4.5-VL-28B-A3B-PT",
