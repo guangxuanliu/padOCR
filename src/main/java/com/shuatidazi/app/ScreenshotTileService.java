@@ -16,6 +16,7 @@ public class ScreenshotTileService extends TileService {
         Tile tile = getQsTile();
         if (tile != null) {
             boolean ready = ShortcutAccessibilityService.isRunning();
+            if (!ready) A11yWatchdog.checkSoon(this);
             tile.setState(ready ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
             tile.setLabel("区域截屏");
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

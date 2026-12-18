@@ -139,6 +139,24 @@ public final class PermissionHelper {
         }
     }
 
+    /** 申请加入电池优化白名单；失败则退回到系统电池优化设置列表。 */
+    public static void requestIgnoreBatteryOptimizations(Context ctx) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + ctx.getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+        } catch (Exception e) {
+            try {
+                Intent intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(intent);
+            } catch (Exception e2) {
+                openAppInfo(ctx);
+            }
+        }
+    }
+
     public static void openOverlaySettings(Context ctx) {
         try {
             Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,

@@ -142,6 +142,7 @@ public class HomeActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        A11yWatchdog.schedule(this);
         a11yPollCount = 0;
         if (LocalDataStore.syncOnStartup(this)) {
             refreshToggleStates();
@@ -454,9 +455,10 @@ public class HomeActivity extends Activity {
         final boolean a11yRunning = ShortcutAccessibilityService.isRunning();
         final boolean a11ySettingOn = PermissionHelper.isA11yEnabled(this);
         final boolean storageOk = PermissionHelper.isStorageGranted(this);
+        final boolean batteryOk = A11yWatchdog.isIgnoringBatteryOptimizations(this);
 
         LinearLayout card = UiKit.card(this);
-        if (overlayOk && a11yRunning && storageOk) {
+        if (overlayOk && a11yRunning && storageOk && batteryOk) {
             card.addView(UiKit.text(this, "✅ 权限已全部就绪", 14, UiKit.greenText(this), true));
             card.addView(UiKit.text(this,
                     "💾 本地持久化已开启（" + LocalDataStore.getDisplayPath() + "），卸载重装后自动恢复",
@@ -464,8 +466,8 @@ public class HomeActivity extends Activity {
             permContainer.addView(card);
             return;
         }
-        int readyCount = (overlayOk ? 1 : 0) + (a11yRunning ? 1 : 0) + (storageOk ? 1 : 0);
-        card.addView(UiKit.text(this, "🔐 权限设置（" + readyCount + "/3）", 14.5f, UiKit.textMain(this), true));
+        int readyCount = (overlayOk ? 1 : 0) + (a11yRunning ? 1 : 0) + (storageOk ? 1 : 0) + (batteryOk ? 1 : 0);
+        card.addView(UiKit.text(this, "🔐 权限设置（" + readyCount + "/4）", 14.5f, UiKit.textMain(this), true));
         card.addView(UiKit.text(this, "完成下面步骤后，核对浮窗、常用语球、截屏、久坐提醒与跨卸载数据持久化才能正常工作。",
                 12, UiKit.textSub(this), false), UiKit.matchWrap(this, 2));
 
@@ -496,6 +498,8 @@ public class HomeActivity extends Activity {
         }
         card.addView(permRow("本地数据持久化", "卸载重装自动恢复配置、常用语、生词本与倒数日", storageOk, "去开启",
                 v -> PermissionHelper.requestStoragePermission(this)), UiKit.matchWrap(this, 8));
+        card.addView(permRow("后台保活（电池优化）", "防止系统在后台杀掉无障碍服务，午休回来截屏失效", batteryOk, "去设置",
+                v -> PermissionHelper.requestIgnoreBatteryOptimizations(this)), UiKit.matchWrap(this, 8));
         permContainer.addView(card);
     }
 

@@ -51,7 +51,8 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         ShortcutAccessibilityService svc = instance;
         if (svc == null) {
             if (ctx != null) {
-                Toast.makeText(ctx, "请先开启无障碍服务以使用区域截屏", Toast.LENGTH_LONG).show();
+                A11yWatchdog.checkSoon(ctx);
+                Toast.makeText(ctx, "无障碍服务未连接，正在尝试自动重连，请几秒后重试", Toast.LENGTH_LONG).show();
             }
             return false;
         }
@@ -169,6 +170,8 @@ public class ShortcutAccessibilityService extends AccessibilityService {
     protected void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
+        com.shuatidazi.app.core.CrashReporter.install(getApplicationContext());
+        A11yWatchdog.schedule(getApplicationContext());
         LocalDataStore.syncOnStartup(getApplicationContext());
         mainHandler.post(() -> PhraseDockManager.syncWithPreference(getApplicationContext()));
         mainHandler.post(() -> HealthReminder.start(getApplicationContext()));
