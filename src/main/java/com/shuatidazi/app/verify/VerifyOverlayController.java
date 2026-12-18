@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
@@ -166,22 +167,80 @@ public final class VerifyOverlayController {
 
     public View buildView() {
         rootContainer = new FrameLayout(ctx) {
+            private int consumedKeyCode = 0;
+            private Object backInvokedCallback = null;
+
+            @Override
+            public boolean dispatchKeyEventPreIme(KeyEvent event) {
+                if (handleWindowEscapeKey(event)) return true;
+                return super.dispatchKeyEventPreIme(event);
+            }
+
             @Override
             public boolean dispatchKeyEvent(KeyEvent event) {
-                if (event != null && event.getAction() == KeyEvent.ACTION_UP
-                        && (event.getKeyCode() == KeyEvent.KEYCODE_BACK
-                        || event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE)) {
-                    handleBackKey();
+                if (handleWindowEscapeKey(event)) return true;
+                return super.dispatchKeyEvent(event);
+            }
+
+            @Override
+            public boolean dispatchTouchEvent(MotionEvent ev) {
+                if (ev != null && ev.getActionMasked() == MotionEvent.ACTION_DOWN
+                        && !minimized && !dismissed && !controller.isFocusable()) {
+                    controller.setFocusable(true);
+                }
+                return super.dispatchTouchEvent(ev);
+            }
+
+            @Override
+            protected void onAttachedToWindow() {
+                super.onAttachedToWindow();
+                if (!minimized && card != null && controller.isFocusable()) {
+                    card.requestFocus();
+                }
+                if (Build.VERSION.SDK_INT >= 33) {
+                    backInvokedCallback = Api33BackCompat.register(this, VerifyOverlayController.this::handleEscape);
+                }
+            }
+
+            @Override
+            protected void onDetachedFromWindow() {
+                if (Build.VERSION.SDK_INT >= 33 && backInvokedCallback != null) {
+                    Api33BackCompat.unregister(this, backInvokedCallback);
+                    backInvokedCallback = null;
+                }
+                super.onDetachedFromWindow();
+            }
+
+            private boolean handleWindowEscapeKey(KeyEvent event) {
+                if (event == null || minimized || dismissed) return false;
+                int kc = event.getKeyCode();
+                if (kc != KeyEvent.KEYCODE_ESCAPE && kc != KeyEvent.KEYCODE_BACK) return false;
+                int act = event.getAction();
+                if (act == KeyEvent.ACTION_DOWN) {
+                    if (event.getRepeatCount() == 0) {
+                        consumedKeyCode = kc;
+                        handleEscape();
+                    }
                     return true;
                 }
-                return super.dispatchKeyEvent(event);
+                if (act == KeyEvent.ACTION_UP) {
+                    if (consumedKeyCode == kc) {
+                        consumedKeyCode = 0;
+                    } else {
+                        handleEscape();
+                    }
+                    return true;
+                }
+                return true;
             }
         };
 
         card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setElevation(dp(14));
+        card.setFocusable(true);
         card.setFocusableInTouchMode(true);
+        card.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
         GradientDrawable cardBg = new GradientDrawable();
         cardBg.setColor(Color.parseColor(UiKit.bgCard(ctx)));
         cardBg.setCornerRadius(dp(14));
@@ -304,7 +363,7 @@ public final class VerifyOverlayController {
 
         Button btnMergeLines = makeSubPill("¶ 合并换行", UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
         btnMergeLines.setOnClickListener(v -> {
-            releaseWindowFocus();
+            clearEditorFocus();
             String merged = OcrRouter.mergeLineBreaks(etResult.getText().toString());
             etResult.setText(merged);
             etResult.setSelection(merged.length());
@@ -421,7 +480,7 @@ public final class VerifyOverlayController {
 
         tvModelChip.setOnClickListener(v -> {
             if (isRetrying) return;
-            releaseWindowFocus();
+            clearEditorFocus();
             hidePopupOverlay();
             if (modelDrawer.isVisible()) {
                 modelDrawer.hide();
@@ -839,7 +898,7 @@ public final class VerifyOverlayController {
     }
 
     private void launchStreamingExplain(final int mode, String explicitSrc) {
-        releaseWindowFocus();
+        clearEditorFocus();
         final int mySeq = ++explainSeq;
         if (explaining) {
             AppExecutors.disconnectQuietly(activeNetConnRef.getAndSet(null));
@@ -965,7 +1024,7 @@ public final class VerifyOverlayController {
     }
 
     private void setTapWordMode(boolean enable) {
-        releaseWindowFocus();
+        clearEditorFocus();
         if (explainShowing) exitExplainView();
         tapWordMode = enable;
         if (tapWordMode) {
@@ -1237,7 +1296,7 @@ public final class VerifyOverlayController {
     }
 
     private void toggleHistoryPopup() {
-        releaseWindowFocus();
+        clearEditorFocus();
         if (popupOverlay.getVisibility() == View.VISIBLE && "history".equals(activePopupTag)) {
             hidePopupOverlay();
             return;
@@ -1257,7 +1316,7 @@ public final class VerifyOverlayController {
     }
 
     private void toggleRolePicker() {
-        releaseWindowFocus();
+        clearEditorFocus();
         if (popupOverlay.getVisibility() == View.VISIBLE && "role".equals(activePopupTag)) {
             hidePopupOverlay();
             return;
@@ -1280,7 +1339,7 @@ public final class VerifyOverlayController {
     }
 
     private void showAiTargetPicker() {
-        releaseWindowFocus();
+        clearEditorFocus();
         modelDrawer.hide();
         VerifyPopupHelper.populateAiTargetPicker(ctx, popupList, currentAiTarget, this::hidePopupOverlay, t -> {
             currentAiTarget = t;
@@ -1347,22 +1406,16 @@ public final class VerifyOverlayController {
     private void hidePopupOverlay() {
         popupOverlay.setVisibility(View.GONE);
         activePopupTag = "";
-        releaseWindowFocus();
+        clearEditorFocus();
     }
 
-    private void handleBackKey() {
-        if (popupOverlay.getVisibility() == View.VISIBLE) {
-            hidePopupOverlay();
-        } else if (modelDrawer.isVisible()) {
-            modelDrawer.hide();
-        } else {
-            releaseWindowFocus();
-        }
+    public boolean isMinimized() {
+        return minimized;
     }
 
-    /** Esc：先收起子层（弹层/模型抽屉），再关闭整个识别窗口。已关闭则返回 false。 */
+    /** Esc / 返回：先收起子层（弹层/模型抽屉），再关闭整个识别窗口。已关闭或已最小化则返回 false。 */
     public boolean handleEscape() {
-        if (dismissed) return false;
+        if (dismissed || minimized) return false;
         if (popupOverlay != null && popupOverlay.getVisibility() == View.VISIBLE) {
             hidePopupOverlay();
         } else if (modelDrawer != null && modelDrawer.isVisible()) {
@@ -1373,7 +1426,8 @@ public final class VerifyOverlayController {
         return true;
     }
 
-    private void releaseWindowFocus() {
+    /** 仅收起软键盘并清除输入框焦点，保持浮窗本身继续接收 Esc 按键。 */
+    private void clearEditorFocus() {
         try {
             InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null && rootContainer.getWindowToken() != null) {
@@ -1382,6 +1436,14 @@ public final class VerifyOverlayController {
         } catch (Throwable ignored) {
         }
         if (etResult != null) etResult.clearFocus();
+        if (!minimized && !dismissed && card != null && controller.isFocusable()) {
+            card.requestFocus();
+        }
+    }
+
+    /** 释放整个浮窗的窗口焦点（点窗外、最小化、关闭时调用），把键盘焦点交还下层应用。 */
+    private void releaseWindowFocus() {
+        clearEditorFocus();
         controller.setFocusable(false);
     }
 
@@ -1444,10 +1506,14 @@ public final class VerifyOverlayController {
         int rx = UiUtils.clamp(savedExpandedBounds[0], -w + peek, screenW - peek);
         int ry = UiUtils.clamp(savedExpandedBounds[1], statusBarH, screenH - dp(42));
         controller.update(rx, ry, w, h);
+        controller.setFocusable(true);
+        if (card != null) card.requestFocus();
     }
 
     private void closeWindow() {
+        if (dismissed) return;
         dismissed = true;
+        releaseWindowFocus();
         TtsHelper.stop();
         AppExecutors.disconnectQuietly(activeNetConnRef.getAndSet(null));
         controller.dismiss();
@@ -1519,7 +1585,7 @@ public final class VerifyOverlayController {
                 if (v == header) headerDoubleTap.onTouchEvent(event);
                 switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
-                        releaseWindowFocus();
+                        clearEditorFocus();
                         startRawX = event.getRawX();
                         startRawY = event.getRawY();
                         startX = controller.getX();
@@ -1560,7 +1626,7 @@ public final class VerifyOverlayController {
             public boolean onTouch(View v, MotionEvent event) {
                 switch (event.getAction()) {
                     case MotionEvent.ACTION_DOWN:
-                        releaseWindowFocus();
+                        clearEditorFocus();
                         startRawX = event.getRawX();
                         startRawY = event.getRawY();
                         startW = controller.getWidth();
@@ -1596,5 +1662,32 @@ public final class VerifyOverlayController {
 
     private int dp(int v) {
         return UiUtils.dp(ctx, v);
+    }
+
+    /** Android 13+ (API 33+) 预测返回/系统返回回调，防止 focusable 浮窗上的返回/Esc 被系统吞掉或透传。 */
+    @android.annotation.TargetApi(33)
+    private static final class Api33BackCompat {
+        static Object register(View view, final Runnable onBack) {
+            try {
+                android.window.OnBackInvokedDispatcher dispatcher = view.findOnBackInvokedDispatcher();
+                if (dispatcher == null) return null;
+                android.window.OnBackInvokedCallback cb = onBack::run;
+                dispatcher.registerOnBackInvokedCallback(
+                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+                return cb;
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+
+        static void unregister(View view, Object token) {
+            try {
+                android.window.OnBackInvokedDispatcher dispatcher = view.findOnBackInvokedDispatcher();
+                if (dispatcher != null && token instanceof android.window.OnBackInvokedCallback) {
+                    dispatcher.unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback) token);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
     }
 }

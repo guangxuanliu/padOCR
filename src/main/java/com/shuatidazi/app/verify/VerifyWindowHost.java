@@ -92,15 +92,15 @@ public final class VerifyWindowHost {
                     initW,
                     initH,
                     overlayType,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                             | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
                             | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                     PixelFormat.TRANSLUCENT);
             lp.gravity = Gravity.TOP | Gravity.START;
             lp.x = initX;
             lp.y = initY;
-            lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN;
+            lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                    | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN;
 
             final View[] holder = new View[1];
             FloatingController controller = new FloatingController() {
@@ -235,10 +235,33 @@ public final class VerifyWindowHost {
     /** 供无障碍服务调用：识别窗口显示时按 Esc 关闭（先收起子层）。返回 true 表示已处理。 */
     public static boolean handleEscape() {
         VerifyOverlayController c = activeController;
-        if (c == null) return false;
+        if (c == null) {
+            // 控制器引用丢失但悬浮窗仍在：直接移除，保证 Esc 一定能关掉
+            if (activeOverlayView != null) {
+                removeActiveOverlay();
+                return true;
+            }
+            return false;
+        }
+        // 已最小化为贴边胶囊时不拦截 Esc/返回，让下层应用正常响应
+        if (c.isMinimized()) return false;
         boolean handled = c.handleEscape();
-        if (!handled) activeController = null;
+        if (!handled) {
+            activeController = null;
+            if (activeOverlayView != null) {
+                removeActiveOverlay();
+                return true;
+            }
+        }
         return handled;
+    }
+
+    /** 诊断用：当前识别窗口状态。 */
+    public static String debugState() {
+        VerifyOverlayController c = activeController;
+        return "controller=" + (c != null)
+                + ", minimized=" + (c != null && c.isMinimized())
+                + ", overlayView=" + (activeOverlayView != null);
     }
 
     /** 宿主 Activity 销毁时清理内嵌（非系统悬浮窗）模式下遗留的控制器引用。 */

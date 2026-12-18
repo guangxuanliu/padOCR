@@ -103,7 +103,9 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, android.view.KeyEvent event) {
-        if (keyCode == android.view.KeyEvent.KEYCODE_ESCAPE) {
+        if (keyCode == android.view.KeyEvent.KEYCODE_ESCAPE
+                || keyCode == android.view.KeyEvent.KEYCODE_BACK) {
+            if (VerifyWindowHost.handleEscape()) return true;
             isCancelled = true;
             AppExecutors.disconnectQuietly(activeConnRef.getAndSet(null));
             finish();

@@ -30,7 +30,7 @@ public class ShortcutAccessibilityService extends AccessibilityService {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile boolean isCapturing = false;
     private boolean consumedAltA = false;
-    private boolean consumedVerifyEsc = false;
+    private int consumedVerifyEscKeyCode = 0;
     private boolean consumedAltQ = false;
 
     public interface LongShotCallback {
@@ -225,25 +225,23 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         int action = event.getAction();
         if (action == KeyEvent.ACTION_DOWN) HealthReminder.onInteraction();
 
-        // 识别结果窗口（系统悬浮窗默认不抢焦点，Esc 到不了窗口本身）：全局拦截 Esc 关闭
-        if (keyCode == KeyEvent.KEYCODE_ESCAPE
-                && !LongScreenshotManager.isActive()
-                && !PhraseDockManager.isKeyboardPickActive()) {
-            if (action == KeyEvent.ACTION_DOWN) {
-                if (event.getRepeatCount() == 0 && handleEscapeForOcrUi()) {
-                    consumedVerifyEsc = true;
-                    return true;
-                }
-            } else if (action == KeyEvent.ACTION_UP && consumedVerifyEsc) {
-                consumedVerifyEsc = false;
-                return true;
-            }
+        boolean isEscOrBack = (keyCode == KeyEvent.KEYCODE_ESCAPE || keyCode == KeyEvent.KEYCODE_BACK);
+        if (isEscOrBack && (com.shuatidazi.app.verify.VerifyWindowHost.isShowing()
+                || LongScreenshotManager.isActive()
+                || PhraseDockManager.isKeyboardPickActive())) {
+            android.util.Log.d("ShuatiEsc", "key=" + KeyEvent.keyCodeToString(keyCode)
+                    + " action=" + action + " repeat=" + event.getRepeatCount()
+                    + " src=0x" + Integer.toHexString(event.getSource())
+                    + " verify{" + com.shuatidazi.app.verify.VerifyWindowHost.debugState() + "}"
+                    + " longShot=" + LongScreenshotManager.isActive()
+                    + " dockPick=" + PhraseDockManager.isKeyboardPickActive());
         }
 
-        // 长截图模式下的快捷键：与普通截图保持一致（Esc 取消、Enter 提取、R 处理、C/S 保存复制、Space 补截、Z/Ctrl+Z 撤回）
+        // 长截图模式下的快捷键：与普通截图保持一致（Esc/返回 取消、Enter 提取、R 处理、C/S 保存复制、Space 补截、Z/Ctrl+Z 撤回）
         if (LongScreenshotManager.isActive()) {
-            if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            if (isEscOrBack) {
                 if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    consumedVerifyEscKeyCode = keyCode;
                     LongScreenshotManager.cancelFromShortcut();
                 }
                 return true;
@@ -294,8 +292,9 @@ public class ShortcutAccessibilityService extends AccessibilityService {
 
         // 2. 键盘全局唤出常用语（Alt + Q）及 1~9 快速插入 / Esc 收起
         if (PhraseDockManager.isKeyboardPickActive()) {
-            if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            if (isEscOrBack) {
                 if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    consumedVerifyEscKeyCode = keyCode;
                     PhraseDockManager.collapseFromKeyboard(getApplicationContext());
                 }
                 return true;
@@ -306,6 +305,29 @@ public class ShortcutAccessibilityService extends AccessibilityService {
                     if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                         PhraseDockManager.pickPhraseByNumber(getApplicationContext(), digit);
                     }
+                    return true;
+                }
+            }
+        }
+
+        // 3. 识别中提示 / 识别结果浮窗（同时兼容部分平板键盘把 Esc 映射为 KEYCODE_BACK 的情况）
+        if (isEscOrBack) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                if (event.getRepeatCount() == 0) {
+                    if (handleEscapeForOcrUi()) {
+                        consumedVerifyEscKeyCode = keyCode;
+                        return true;
+                    }
+                    consumedVerifyEscKeyCode = 0;
+                } else if (consumedVerifyEscKeyCode == keyCode) {
+                    return true;
+                }
+            } else if (action == KeyEvent.ACTION_UP) {
+                if (consumedVerifyEscKeyCode == keyCode) {
+                    consumedVerifyEscKeyCode = 0;
+                    return true;
+                }
+                if (handleEscapeForOcrUi()) {
                     return true;
                 }
             }
