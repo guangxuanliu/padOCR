@@ -827,6 +827,7 @@ public class OcrSettingsActivity extends Activity {
                                               final ModelPickCallback callback) {
         LinearLayout card = UiKit.createDialogCard(act, 320);
         card.addView(UiKit.text(act, "选择模型（共 " + allModels.size() + " 个）", 15f, UiKit.textMain(act), true));
+        UiKit.addFreeModelsLink(act, card, baseUrl);
 
         final EditText etFilter = UiKit.input(act, "输入关键词过滤模型，如 gemini / qwen / gpt");
         card.addView(etFilter, UiKit.matchWrap(act, 8));

@@ -31,7 +31,10 @@ public final class RedactExporter {
 
     public static Uri saveBitmapToGallery(Context context, Bitmap bitmap) throws Exception {
         ContentResolver resolver = context.getContentResolver();
-        String fileName = "ShuatiBuddy_" + System.currentTimeMillis() + ".png";
+        // 命名：软件名_年月日_时分秒，例如 ShuatiBuddy_20261218_014127.png（同秒重名时系统会自动加序号）
+        String stamp = new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US)
+                .format(new java.util.Date());
+        String fileName = "ShuatiBuddy_" + stamp + ".png";
         ContentValues values = new ContentValues();
         values.put(MediaStore.Images.Media.DISPLAY_NAME, fileName);
         values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");

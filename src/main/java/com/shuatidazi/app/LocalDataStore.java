@@ -323,6 +323,7 @@ public final class LocalDataStore {
         health.put("postureAlt", hc.postureAlt);
         health.put("eyeCare20", hc.eyeCare20);
         health.put("restEndSound", hc.restEndSound);
+        health.put("dimOnRest", hc.dimOnRest);
         health.put("dailyGoalMin", hc.dailyGoalMin);
         health.put("stretch", hc.stretch == null ? "" : hc.stretch);
         root.put("health", health);
@@ -539,6 +540,7 @@ public final class LocalDataStore {
                 hc.postureAlt = health.optBoolean("postureAlt", d.postureAlt);
                 hc.eyeCare20 = health.optBoolean("eyeCare20", d.eyeCare20);
                 hc.restEndSound = health.optBoolean("restEndSound", d.restEndSound);
+                hc.dimOnRest = health.optBoolean("dimOnRest", d.dimOnRest);
                 hc.dailyGoalMin = Math.max(0, health.optInt("dailyGoalMin", d.dailyGoalMin));
                 hc.stretch = health.optString("stretch", d.stretch);
                 HealthReminder.saveConfig(ctx, hc);

@@ -30,7 +30,7 @@ import java.util.List;
 
 /** 健康护脊提醒（久坐定时）设置页：7/30天专注热力图、每日目标、考场倒计时（含自定义与15m涂卡提示）、提示音开关、拉伸清单。 */
 public class HealthSettingsActivity extends Activity {
-    private Switch swEnabled, swLeisure, swDock, swAlt, swEyeCare, swRestSound;
+    private Switch swEnabled, swLeisure, swDock, swAlt, swEyeCare, swRestSound, swDimRest;
     private boolean syncingLeisureUi = false;
     private Button btnEndDnd;
     private EditText etFocus, etWarn, etRest, etIdle, etSnoozeMin, etSnoozeMax, etDailyGoal, etStretch;
@@ -112,6 +112,8 @@ public class HealthSettingsActivity extends Activity {
                 checked -> {
                     if (checked) HealthReminder.playGentleChimePreview(this);
                 });
+        c1.addView(UiKit.hairline(this, 0));
+        swDimRest = UiKit.addSwitchRow(this, c1, "休息时自动调暗屏幕", "休息遮罩期间降低本应用窗口亮度以省电，休息结束自动恢复（无需额外权限）", c.dimOnRest, null);
         c1.addView(UiKit.hairline(this, 0));
         swAlt = UiKit.addSwitchRow(this, c1, "交替推荐坐姿与站立学习", "每完成一轮休息后自动切换建议姿势", c.postureAlt, null);
 
@@ -746,6 +748,7 @@ public class HealthSettingsActivity extends Activity {
                     swAlt.setChecked(def.postureAlt);
                     swEyeCare.setChecked(def.eyeCare20);
                     swRestSound.setChecked(def.restEndSound);
+                    swDimRest.setChecked(def.dimOnRest);
                     save();
                     refreshStatsCard();
                     Toast.makeText(this, "✅ 已复位为默认值", Toast.LENGTH_SHORT).show();
@@ -773,6 +776,7 @@ public class HealthSettingsActivity extends Activity {
         c.postureAlt = swAlt.isChecked();
         c.eyeCare20 = swEyeCare.isChecked();
         c.restEndSound = swRestSound.isChecked();
+        c.dimOnRest = swDimRest.isChecked();
         c.stretch = etStretch.getText().toString();
         HealthReminder.saveConfig(this, c);
         if (isFinishing() && c.enabled) {

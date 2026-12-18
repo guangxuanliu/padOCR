@@ -206,9 +206,17 @@ public final class OcrTextUtils {
                 || errBody.contains("访问量过大");
     }
 
+    /** 魔搭等渠道：模型在列表里能拉到，但当前没有可用的推理服务（"has no provider supported"）。 */
+    public static boolean isNoProviderError(String errBody) {
+        if (errBody == null) return false;
+        String lower = errBody.toLowerCase(Locale.ROOT);
+        return lower.contains("no provider");
+    }
+
     public static boolean isModelNotFoundError(int code, String errBody) {
         if (code == 404) return true;
         if (errBody == null) return false;
+        if (isNoProviderError(errBody)) return true;
         String lower = errBody.toLowerCase(Locale.ROOT);
         return lower.contains("model_not_found")
                 || lower.contains("model not found")
@@ -246,6 +254,9 @@ public final class OcrTextUtils {
         }
         if (code == 403) {
             return target + " 无访问权限或地区受限 (403)";
+        }
+        if (isNoProviderError(rawBody)) {
+            return target + " 该模型当前没有可用的推理服务 (no provider)，可能仅有模型页但未开放 API，请换用其他模型";
         }
         if (isModelNotFoundError(code, rawBody)) {
             return target + " 模型不存在或已下线 (" + code + ")，请在模型管理中同步/替换";

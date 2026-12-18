@@ -49,4 +49,14 @@ public class OcrTextUtilsTest {
         assertEquals("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
                 OcrTextUtils.normalizeChatCompletionsUrl("https://generativelanguage.googleapis.com/v1beta/openai/"));
     }
+
+    @Test
+    public void testNoProviderErrorIsFriendly() {
+        String body = "{\"error\":{\"message\":\"Model id : ZhipuAI/GLM-5.2, has no provider supported\"}}";
+        assertTrue(OcrTextUtils.isNoProviderError(body));
+        assertTrue(OcrTextUtils.isModelNotFoundError(400, body));
+        String friendly = OcrTextUtils.formatFriendlyApiError("魔搭", "GLM-5.2", 400, body);
+        assertTrue(friendly.contains("no provider"));
+        assertFalse(friendly.contains("参数不兼容"));
+    }
 }

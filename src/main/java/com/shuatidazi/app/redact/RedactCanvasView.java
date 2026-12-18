@@ -610,6 +610,7 @@ public class RedactCanvasView extends View {
     public void release() {
         synchronized (bmpLock) {
             released = true;
+            closeMosaicSource();
             if (activeReaders == 0) {
                 recycleBitmapsLocked();
             }
@@ -685,6 +686,78 @@ public class RedactCanvasView extends View {
         return Math.max(lerp(8f, 30f, t), minDim * lerp(0.010f, 0.034f, t));
     }
 
+    /**
+     * 取色源：取色时必须基于「原图 + 已绘制的所有标注」的合成结果，
+     * 否则遮框/印章/马赛克会采到被遮挡之前的原始像素，导致底色“漏出来”。
+     */
+    private static final class SampleSource {
+        final Bitmap bmp;
+        final int ox, oy, fullW, fullH;
+        final boolean owned;
+
+        SampleSource(Bitmap bmp, int ox, int oy, int fullW, int fullH, boolean owned) {
+            this.bmp = bmp;
+            this.ox = ox;
+            this.oy = oy;
+            this.fullW = fullW;
+            this.fullH = fullH;
+            this.owned = owned;
+        }
+
+        int get(int x, int y) {
+            x = Math.max(0, Math.min(fullW - 1, x));
+            y = Math.max(0, Math.min(fullH - 1, y));
+            int lx = Math.max(0, Math.min(bmp.getWidth() - 1, x - ox));
+            int ly = Math.max(0, Math.min(bmp.getHeight() - 1, y - oy));
+            return bmp.getPixel(lx, ly);
+        }
+
+        void close() {
+            if (owned && !bmp.isRecycled()) bmp.recycle();
+        }
+    }
+
+    private boolean hasVisibleMasks() {
+        for (MaskAction m : masks) {
+            if (m.type != MaskAction.TYPE_CROP) return true;
+        }
+        return false;
+    }
+
+    /** 打开指定区域（原图坐标）的取色源；无标注时直接读原图，零开销。用完必须 close()。 */
+    private SampleSource openSampleSource(float l, float t, float r, float b) {
+        Bitmap src = originalBmp;
+        if (src == null || src.isRecycled()) return null;
+        int fw = src.getWidth();
+        int fh = src.getHeight();
+        if (!hasVisibleMasks()) return new SampleSource(src, 0, 0, fw, fh, false);
+        int left = Math.max(0, Math.min(fw - 1, (int) Math.floor(l)));
+        int top = Math.max(0, Math.min(fh - 1, (int) Math.floor(t)));
+        int right = Math.max(left + 1, Math.min(fw, (int) Math.ceil(r)));
+        int bottom = Math.max(top + 1, Math.min(fh, (int) Math.ceil(b)));
+        try {
+            Bitmap region = Bitmap.createBitmap(right - left, bottom - top, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(region);
+            c.translate(-left, -top);
+            c.drawBitmap(src, 0f, 0f, null);
+            for (MaskAction m : masks) {
+                drawMaskAction(c, m, false);
+            }
+            return new SampleSource(region, left, top, fw, fh, true);
+        } catch (OutOfMemoryError e) {
+            return new SampleSource(src, 0, 0, fw, fh, false);
+        }
+    }
+
+    private SampleSource activeMosaicSource;
+
+    private void closeMosaicSource() {
+        if (activeMosaicSource != null) {
+            activeMosaicSource.close();
+            activeMosaicSource = null;
+        }
+    }
+
     private MaskAction buildRectMosaicAction(RectF rect) {
         Bitmap src = originalBmp;
         if (src == null || src.isRecycled()) return null;
@@ -698,6 +771,8 @@ public class RedactCanvasView extends View {
         int c1 = Math.min((int) Math.ceil(bw / block) - 1, (int) Math.floor(rect.right / block));
         int r1 = Math.min((int) Math.ceil(bh / block) - 1, (int) Math.floor(rect.bottom / block));
         if (c1 < c0 || r1 < r0) return null;
+        SampleSource ss = openSampleSource(c0 * block, r0 * block, (c1 + 1) * block, (r1 + 1) * block);
+        if (ss == null) return null;
         int total = (c1 - c0 + 1) * (r1 - r0 + 1);
         float[] xy = new float[total * 2];
         int[] colors = new int[total];
@@ -710,10 +785,11 @@ public class RedactCanvasView extends View {
                 int sx = Math.max(0, Math.min(bw - 1, Math.round(x + block * 0.5f)));
                 xy[count * 2] = x;
                 xy[count * 2 + 1] = y;
-                colors[count] = src.getPixel(sx, sy);
+                colors[count] = ss.get(sx, sy);
                 count++;
             }
         }
+        ss.close();
         if (count == 0) return null;
         return MaskAction.createMosaic(block, xy, colors, count);
     }
@@ -722,6 +798,10 @@ public class RedactCanvasView extends View {
         Bitmap src = originalBmp;
         if (src == null || src.isRecycled() || activeMosaicBlockSize <= 0f) return;
         if (activeMosaicCount >= 5000) return;
+        if (activeMosaicSource == null) {
+            activeMosaicSource = openSampleSource(0f, 0f, src.getWidth(), src.getHeight());
+            if (activeMosaicSource == null) return;
+        }
         int bw = src.getWidth();
         int bh = src.getHeight();
         float block = activeMosaicBlockSize;
@@ -750,7 +830,7 @@ public class RedactCanvasView extends View {
                 int sy = Math.max(0, Math.min(bh - 1, Math.round(cy)));
                 activeMosaicXY[activeMosaicCount * 2] = col * block;
                 activeMosaicXY[activeMosaicCount * 2 + 1] = row * block;
-                activeMosaicColors[activeMosaicCount] = src.getPixel(sx, sy);
+                activeMosaicColors[activeMosaicCount] = activeMosaicSource.get(sx, sy);
                 activeMosaicCount++;
             }
         }
@@ -868,6 +948,8 @@ public class RedactCanvasView extends View {
         if (src == null || src.isRecycled()) return Color.WHITE;
         int w = src.getWidth();
         int h = src.getHeight();
+        SampleSource ss = openSampleSource(rect.left - 6f, rect.top - 6f, rect.right + 6f, rect.bottom + 6f);
+        if (ss == null) return Color.WHITE;
         int[] samples = new int[32];
         int count = 0;
         int off = 4;
@@ -879,16 +961,17 @@ public class RedactCanvasView extends View {
             if (sx >= 0 && sx < w) {
                 int ty = Math.max(0, Math.min(h - 1, Math.round(rect.top) - off));
                 int by = Math.max(0, Math.min(h - 1, Math.round(rect.bottom) + off));
-                samples[count++] = src.getPixel(sx, ty);
-                samples[count++] = src.getPixel(sx, by);
+                samples[count++] = ss.get(sx, ty);
+                samples[count++] = ss.get(sx, by);
             }
             if (sy >= 0 && sy < h) {
                 int lx = Math.max(0, Math.min(w - 1, Math.round(rect.left) - off));
                 int rx = Math.max(0, Math.min(w - 1, Math.round(rect.right) + off));
-                samples[count++] = src.getPixel(lx, sy);
-                samples[count++] = src.getPixel(rx, sy);
+                samples[count++] = ss.get(lx, sy);
+                samples[count++] = ss.get(rx, sy);
             }
         }
+        ss.close();
         return pickMedianLuminanceColor(samples, count, Color.WHITE);
     }
 
@@ -897,14 +980,18 @@ public class RedactCanvasView extends View {
         if (src == null || src.isRecycled()) return Color.WHITE;
         int w = src.getWidth();
         int h = src.getHeight();
+        SampleSource ss = openSampleSource(cx - ringRadius - 2f, cy - ringRadius - 2f,
+                cx + ringRadius + 2f, cy + ringRadius + 2f);
+        if (ss == null) return Color.WHITE;
         int[] samples = new int[16];
         int count = 0;
         for (int i = 0; i < 16; i++) {
             double ang = (Math.PI * 2.0 * i) / 16.0;
             int px = Math.max(0, Math.min(w - 1, Math.round(cx + (float) Math.cos(ang) * ringRadius)));
             int py = Math.max(0, Math.min(h - 1, Math.round(cy + (float) Math.sin(ang) * ringRadius)));
-            samples[count++] = src.getPixel(px, py);
+            samples[count++] = ss.get(px, py);
         }
+        ss.close();
         return pickMedianLuminanceColor(samples, count, Color.WHITE);
     }
 
@@ -1225,6 +1312,7 @@ public class RedactCanvasView extends View {
         activeMosaicRect = null;
         activeMosaicCount = 0;
         activeMosaicVisited.clear();
+        closeMosaicSource();
         draggingTextAction = null;
         cropDragMode = CROP_MODE_NONE;
         cropResizeMask = 0;
@@ -1580,6 +1668,7 @@ public class RedactCanvasView extends View {
                         activeMosaicCount = 0;
                         activeMosaicVisited.clear();
                     }
+                    closeMosaicSource();
                 }
                 invalidate();
                 return true;

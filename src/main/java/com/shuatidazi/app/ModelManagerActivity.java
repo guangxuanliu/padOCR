@@ -206,8 +206,9 @@ public class ModelManagerActivity extends Activity {
     private void showBatchPickDialog(final ModelStore.ProviderConfig prov, final List<String> allModels) {
         LinearLayout card = UiKit.createDialogCard(this, 330);
         card.addView(UiKit.text(this, "批量导入 · " + prov.name + "（共 " + allModels.size() + " 个）", 15f, UiKit.textMain(this), true));
-        card.addView(UiKit.text(this, "视觉/多模态推荐模型已自动置顶；免费/付费标识仅供参考，以官方计费为准", 11.5f, UiKit.textSub(this), false), UiKit.matchWrap(this, 2));
+        card.addView(UiKit.text(this, "视觉/多模态推荐模型已自动置顶；免费/付费标识与「能否实际调用」仅供参考，以官方为准（部分模型能拉到但无推理服务）", 11.5f, UiKit.textSub(this), false), UiKit.matchWrap(this, 2));
 
+        UiKit.addFreeModelsLink(this, card, prov.baseUrl);
         final EditText etFilter = UiKit.input(this, "关键词过滤，如 gemini / gemma / qwen / vl");
         card.addView(etFilter, UiKit.matchWrap(this, 8));
 
@@ -252,7 +253,7 @@ public class ModelManagerActivity extends Activity {
                 if (exists) {
                     col.addView(UiKit.text(this, "已在列表中", 10.5f, UiKit.textMuted(this), false));
                 } else {
-                    String tag = ModelPricing.label(cls) + (vision ? " · 视觉/多模态" : "");
+                    String tag = ModelPricing.label(cls) + (vision ? " · 视觉/多模态" : " · 疑似纯文本，识图可能不可用");
                     String color = cls == ModelPricing.FREE ? UiKit.greenText(this)
                             : cls == ModelPricing.PAID ? UiKit.amberText(this) : UiKit.textMuted(this);
                     col.addView(UiKit.text(this, tag, 10.5f, color, false));

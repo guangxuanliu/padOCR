@@ -64,6 +64,7 @@ public final class HealthReminder {
     private static final String K_ALT = "hr_posture_alt";
     private static final String K_EYE_CARE = "hr_eye_care_20";
     private static final String K_REST_SOUND = "hr_rest_end_sound";
+    private static final String K_DIM_REST = "hr_dim_on_rest";
     private static final String K_DAILY_GOAL = "hr_daily_goal_min";
     private static final String K_STRETCH = "hr_stretch_text";
 
@@ -167,7 +168,7 @@ public final class HealthReminder {
         public boolean enabled;
         public int focusMin, warnMin, restMin, idleMin, snoozeMin, snoozeMax;
         public int dailyGoalMin;
-        public boolean dockLink, postureAlt, eyeCare20, restEndSound;
+        public boolean dockLink, postureAlt, eyeCare20, restEndSound, dimOnRest;
         public String stretch;
 
         long focusMs() { return focusMin * 60000L; }
@@ -192,6 +193,7 @@ public final class HealthReminder {
         c.postureAlt = false;
         c.eyeCare20 = false;
         c.restEndSound = false;
+        c.dimOnRest = true;
         c.stretch = DEFAULT_STRETCH;
         return c;
     }
@@ -212,6 +214,7 @@ public final class HealthReminder {
         c.postureAlt = sp.getBoolean(K_ALT, d.postureAlt);
         c.eyeCare20 = sp.getBoolean(K_EYE_CARE, d.eyeCare20);
         c.restEndSound = sp.getBoolean(K_REST_SOUND, d.restEndSound);
+        c.dimOnRest = sp.getBoolean(K_DIM_REST, d.dimOnRest);
         c.stretch = sp.getString(K_STRETCH, d.stretch);
         return c;
     }
@@ -236,6 +239,7 @@ public final class HealthReminder {
                 .putBoolean(K_ALT, c.postureAlt)
                 .putBoolean(K_EYE_CARE, c.eyeCare20)
                 .putBoolean(K_REST_SOUND, c.restEndSound)
+                .putBoolean(K_DIM_REST, c.dimOnRest)
                 .putString(K_STRETCH, c.stretch == null ? "" : c.stretch)
                 .apply();
         LocalDataStore.saveAsync(ctx);

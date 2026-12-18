@@ -41,6 +41,9 @@ public final class HealthRestOverlay {
         void onForceSkip();
     }
 
+    /** 休息时的窗口亮度（0~1）。不取 0，避免个别机型背光完全关闭。 */
+    private static final float REST_DIM_BRIGHTNESS = 0.03f;
+
     private View overlayView;
     private WindowManager overlayWm;
     private TextView restCountdownTv;
@@ -215,6 +218,10 @@ public final class HealthRestOverlay {
             lp.setBlurBehindRadius(40);
         }
         lp.gravity = Gravity.TOP | Gravity.START;
+        if (resting && cfg.dimOnRest) {
+            // 仅对本遮罩窗口生效的亮度覆盖：不改系统设置、无需 WRITE_SETTINGS；窗口移除后系统自动恢复原亮度
+            lp.screenBrightness = REST_DIM_BRIGHTNESS;
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             root.setSystemUiVisibility(
                     View.SYSTEM_UI_FLAG_LAYOUT_STABLE

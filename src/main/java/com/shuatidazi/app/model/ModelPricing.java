@@ -66,12 +66,28 @@ public final class ModelPricing {
         if (h.contains("modelscope.cn")) return FREE; // 每日免费额度
         if (h.contains("generativelanguage.googleapis.com")) {
             // Gemma 与 Flash 系列有免费层；Pro 系列通常无免费层
-            return (id.contains("gemma") || id.contains("flash")) ? FREE : PAID;
+            // Pro 系列免费政策常变，不武断标「付费」，交由用户到官网确认
+            return (id.contains("gemma") || id.contains("flash")) ? FREE : UNKNOWN;
         }
         if (h.contains("bigmodel.cn")) {
             return (id.contains("flash") && !id.contains("flashx")) ? FREE : PAID;
         }
         return UNKNOWN;
+    }
+
+    /**
+     * 各渠道「免费模型」官方页面。仅收录能确定的链接；没有可靠链接的渠道返回 null（界面不显示）。
+     */
+    public static String freeListUrl(String baseUrl) {
+        String h = host(baseUrl);
+        if (h.contains("modelscope.cn")) {
+            return "https://modelscope.cn/models?filter=inference_type&page=1&tabKey=task&tasks=image-text-to-text&type=multi-modal";
+        }
+        if (h.contains("openrouter.ai")) return "https://openrouter.ai/models?max_price=0";
+        if (h.contains("bigmodel.cn")) return "https://open.bigmodel.cn/pricing";
+        if (h.contains("generativelanguage.googleapis.com")) return "https://ai.google.dev/gemini-api/docs/pricing";
+        if (h.contains("groq.com")) return "https://console.groq.com/docs/rate-limits";
+        return null;
     }
 
     public static String label(int cls) {

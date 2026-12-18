@@ -575,4 +575,24 @@ public final class UiKit {
         }
         return bar;
     }
+
+    /** 在弹窗卡片中追加「查看免费模型列表 ↗」链接；该渠道无可靠链接时不显示。 */
+    public static void addFreeModelsLink(final Context ctx, LinearLayout card, String baseUrl) {
+        final String url = com.shuatidazi.app.model.ModelPricing.freeListUrl(baseUrl);
+        if (url == null) return;
+        TextView link = text(ctx, "查看该渠道免费模型列表 ↗", 12f, BLUE, false);
+        link.setPadding(0, dp(ctx, 4), 0, dp(ctx, 4));
+        link.setOnClickListener(v -> {
+            try {
+                android.content.Intent it = new android.content.Intent(
+                        android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url));
+                it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(it);
+            } catch (Exception e) {
+                android.widget.Toast.makeText(ctx, "无法打开浏览器，链接：" + url,
+                        android.widget.Toast.LENGTH_LONG).show();
+            }
+        });
+        card.addView(link, matchWrap(ctx, 2));
+    }
 }
