@@ -97,7 +97,19 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         isCancelled = true;
         AppExecutors.disconnectQuietly(activeConnRef.getAndSet(null));
+        VerifyWindowHost.onHostActivityDestroyed();
         super.onDestroy();
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, android.view.KeyEvent event) {
+        if (keyCode == android.view.KeyEvent.KEYCODE_ESCAPE) {
+            isCancelled = true;
+            AppExecutors.disconnectQuietly(activeConnRef.getAndSet(null));
+            finish();
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
     }
 
     public static void deleteTempCropFileIfOwned(Context ctx, String localPath) {

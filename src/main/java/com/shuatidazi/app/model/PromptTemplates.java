@@ -18,14 +18,15 @@ public final class PromptTemplates {
     public static final String[] EXPLAIN_ROLE_SHORTS = {"语言", "医考", "考公"};
 
     public static final String PROMPT_GENERAL_FAITHFUL =
-            "你是一个严格的 OCR 文字提取引擎。请忠实提取图片中清晰可见的全部文字内容，严格按照原图排版、标点、换行、表格（Markdown）和公式（LaTeX）原样输出。\n"
+            "你是一个严格的 OCR 文字提取引擎。请忠实提取图片中清晰可见的全部文字内容，严格按照原图排版、标点、换行、表格（Markdown）原样输出。\n"
+                    + "数学公式一律用纯文本书写，禁止使用 LaTeX 语法（不要出现 \\frac、$、\\( 等）：分数写成 3/4，复杂分子分母加括号如 (a+b)/c，带分数写成 1又1/2，乘除号用 × ÷，平方写成 x²。\n"
                     + "严格遵守以下规则：\n"
                     + "1. 只输出图片中真实存在的文字，绝不要改写、猜测、编造或补充任何不存在的内容。\n"
                     + "2. 不要输出任何解释、开场白、图片描述或客套话。\n"
                     + "3. 如果图片中没有任何可辨认的文字（例如纯色背景、空白画面、纯风景/图标等），请只输出 " + NO_TEXT_SENTINEL + "，不要输出其他任何字符。";
 
     public static final String PROMPT_DEDICATED_OCR =
-            "提取图片中的全部文字和表格，使用 Markdown 格式输出，公式用 LaTeX 表示。仅输出图片中真实存在的文字；若图片中没有任何文字，请留空或仅输出 " + NO_TEXT_SENTINEL + "，不要描述图片。";
+            "提取图片中的全部文字和表格，使用 Markdown 格式输出；数学公式用纯文本书写，不要使用 LaTeX（分数写成 3/4，复杂分子分母加括号，如 (a+b)/c）。仅输出图片中真实存在的文字；若图片中没有任何文字，请留空或仅输出 " + NO_TEXT_SENTINEL + "，不要描述图片。";
 
     private static final String PROMPT_EXPLAIN =
             "你是一位面向备考人群的语言老师。请对下面【文本】进行讲解，使用简体中文，纯文本输出，不要使用 Markdown 符号（如 ** # `）。\n"

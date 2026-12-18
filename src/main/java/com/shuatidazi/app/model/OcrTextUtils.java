@@ -171,7 +171,174 @@ public final class OcrTextUtils {
         if (text.isEmpty() || isExplicitNoTextResponse(text)) {
             return "";
         }
-        return text;
+        return latexToPlain(text);
+    }
+
+    // ---------------- LaTeX → 可读纯文本（分数等） ----------------
+
+    private static final java.util.Map<String, String> LATEX_SYMBOLS = new java.util.HashMap<>();
+    private static final Pattern LATEX_CMD = Pattern.compile("\\\\([A-Za-z]+|.)");
+
+    static {
+        String[][] kv = {
+                {"times", "×"}, {"div", "÷"}, {"cdot", "·"}, {"pm", "±"}, {"mp", "∓"},
+                {"leqslant", "≤"}, {"geqslant", "≥"}, {"leq", "≤"}, {"geq", "≥"},
+                {"le", "≤"}, {"ge", "≥"}, {"neq", "≠"}, {"ne", "≠"}, {"approx", "≈"},
+                {"infty", "∞"}, {"circ", "°"}, {"degree", "°"}, {"%", "%"},
+                {"rightarrow", "→"}, {"to", "→"}, {"leftarrow", "←"}, {"Rightarrow", "⇒"},
+                {"Leftrightarrow", "⇔"}, {"leftrightarrow", "↔"}, {"uparrow", "↑"}, {"downarrow", "↓"},
+                {"alpha", "α"}, {"beta", "β"}, {"gamma", "γ"}, {"delta", "δ"}, {"Delta", "Δ"},
+                {"mu", "μ"}, {"pi", "π"}, {"sigma", "σ"}, {"Sigma", "Σ"}, {"lambda", "λ"},
+                {"theta", "θ"}, {"omega", "ω"}, {"Omega", "Ω"}, {"sum", "Σ"},
+                {"ldots", "…"}, {"cdots", "…"}, {"dots", "…"},
+                {"quad", " "}, {"qquad", " "}, {",", " "}, {";", " "}, {"!", ""}, {" ", " "},
+                {"left", ""}, {"right", ""}, {"displaystyle", ""}
+        };
+        for (String[] e : kv) LATEX_SYMBOLS.put(e[0], e[1]);
+    }
+
+    private static final String SUPERSCRIPT_SRC = "0123456789+-=()n";
+    private static final String SUPERSCRIPT_DST = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿ";
+
+    /**
+     * 将模型输出中的常见 LaTeX（尤其是 \frac{a}{b}）转为可直接阅读的纯文本，如 \frac{3}{4} → 3/4。
+     * 不含 LaTeX 标记的文本原样返回。
+     */
+    public static String latexToPlain(String text) {
+        if (text == null || text.isEmpty()) return "";
+        if (text.indexOf('\\') < 0 && text.indexOf('$') < 0) return text;
+        String s = text;
+        // 去掉数学环境定界符
+        s = s.replace("\\(", "").replace("\\)", "").replace("\\[", "").replace("\\]", "");
+        s = s.replace("$$", "").replace("$", "");
+        // \text{..} / \mathrm{..} 等直接取内容
+        s = s.replaceAll("\\\\(?:text|mathrm|mathbf|mathit|textbf|operatorname|boldsymbol)\\s*\\{([^{}]*)\\}", "$1");
+        // 分数（支持嵌套，由内向外反复替换）
+        s = replaceFractions(s);
+        // 根号
+        s = replaceSqrt(s);
+        // 符号；未知命令仅去掉反斜杠保留命令名
+        java.util.regex.Matcher cm = LATEX_CMD.matcher(s);
+        StringBuffer cb = new StringBuffer();
+        while (cm.find()) {
+            String name = cm.group(1);
+            String r = LATEX_SYMBOLS.get(name);
+            if (r == null) r = name;
+            cm.appendReplacement(cb, java.util.regex.Matcher.quoteReplacement(r));
+        }
+        cm.appendTail(cb);
+        s = cb.toString();
+        // 上标
+        s = replaceSuperscripts(s);
+        return s;
+    }
+
+    private static String replaceFractions(String src) {
+        String s = src;
+        for (int guard = 0; guard < 50; guard++) {
+            int idx = indexOfFracCommand(s);
+            if (idx < 0) break;
+            int cmdEnd = s.indexOf('{', idx);
+            if (cmdEnd < 0) break;
+            int[] num = readBraceGroup(s, cmdEnd);
+            if (num == null) break;
+            int denStart = num[1];
+            while (denStart < s.length() && s.charAt(denStart) == ' ') denStart++;
+            if (denStart >= s.length() || s.charAt(denStart) != '{') break;
+            int[] den = readBraceGroup(s, denStart);
+            if (den == null) break;
+            String n = s.substring(num[0] + 1, num[1] - 1).trim();
+            String d = s.substring(den[0] + 1, den[1] - 1).trim();
+            // 若分子分母里还有嵌套 \frac，先递归处理
+            n = replaceFractions(n);
+            d = replaceFractions(d);
+            boolean prevIsDigit = idx > 0 && Character.isDigit(s.charAt(idx - 1));
+            String frac;
+            if (prevIsDigit && isPlainInt(n) && isPlainInt(d)) {
+                frac = "又" + n + "/" + d; // 带分数：1\frac{1}{2} → 1又1/2
+            } else {
+                String nn = isSimpleToken(n) ? n : "(" + n + ")";
+                String dd = isSimpleToken(d) ? d : "(" + d + ")";
+                frac = nn + "/" + dd;
+                if (idx > 0) {
+                    char p = s.charAt(idx - 1);
+                    if (Character.isLetterOrDigit(p) || p == ')') frac = "(" + frac + ")";
+                }
+            }
+            s = s.substring(0, idx) + frac + s.substring(den[1]);
+        }
+        return s;
+    }
+
+    private static int indexOfFracCommand(String s) {
+        int best = -1;
+        for (String cmd : new String[]{"\\dfrac", "\\tfrac", "\\frac"}) {
+            int i = s.indexOf(cmd);
+            if (i >= 0 && (best < 0 || i < best)) best = i;
+        }
+        return best;
+    }
+
+    /** 返回 {左括号下标, 右括号之后下标}，括号不匹配返回 null。 */
+    private static int[] readBraceGroup(String s, int open) {
+        int depth = 0;
+        for (int i = open; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '{') depth++;
+            else if (c == '}') {
+                depth--;
+                if (depth == 0) return new int[]{open, i + 1};
+            }
+        }
+        return null;
+    }
+
+    private static boolean isPlainInt(String t) {
+        return !t.isEmpty() && t.matches("\\d+");
+    }
+
+    private static boolean isSimpleToken(String t) {
+        return !t.isEmpty() && t.matches("[\\w.·%°]+") ;
+    }
+
+    private static String replaceSqrt(String src) {
+        String s = src;
+        for (int guard = 0; guard < 50; guard++) {
+            int idx = s.indexOf("\\sqrt");
+            if (idx < 0) break;
+            int p = idx + 5;
+            if (p < s.length() && s.charAt(p) == '[') { // \sqrt[n]{x} 形式：丢弃 n，退化为 √
+                int close = s.indexOf(']', p);
+                if (close < 0) break;
+                p = close + 1;
+            }
+            if (p >= s.length() || s.charAt(p) != '{') break;
+            int[] g = readBraceGroup(s, p);
+            if (g == null) break;
+            String inner = s.substring(g[0] + 1, g[1] - 1).trim();
+            String rep = isSimpleToken(inner) ? "√" + inner : "√(" + inner + ")";
+            s = s.substring(0, idx) + rep + s.substring(g[1]);
+        }
+        return s;
+    }
+
+    private static String replaceSuperscripts(String src) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\^\\{([^{}]*)\\}|\\^([0-9nA-Za-z])").matcher(src);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            String body = m.group(1) != null ? m.group(1).trim() : m.group(2);
+            StringBuilder sup = new StringBuilder();
+            boolean ok = !body.isEmpty();
+            for (int i = 0; ok && i < body.length(); i++) {
+                int k = SUPERSCRIPT_SRC.indexOf(body.charAt(i));
+                if (k < 0) ok = false;
+                else sup.append(SUPERSCRIPT_DST.charAt(k));
+            }
+            String rep = ok ? sup.toString() : "^" + (body.length() == 1 ? body : "(" + body + ")");
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(rep));
+        }
+        m.appendTail(sb);
+        return sb.toString();
     }
 
     public static boolean isRetryableError(int code, String errBody) {

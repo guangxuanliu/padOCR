@@ -486,6 +486,22 @@ public final class UiKit {
                 onCancel.run();
             });
             pill.addView(btnCancel);
+
+            // Esc / 返回键与 ✕ 等效：取消识别
+            dlg.setOnKeyListener((d, keyCode, event) -> {
+                if (keyCode == android.view.KeyEvent.KEYCODE_ESCAPE
+                        || keyCode == android.view.KeyEvent.KEYCODE_BACK) {
+                    if (event.getAction() == android.view.KeyEvent.ACTION_UP) {
+                        try {
+                            d.dismiss();
+                        } catch (Exception ignored) {
+                        }
+                        onCancel.run();
+                    }
+                    return true;
+                }
+                return false;
+            });
         }
         dlg.show();
         return new LoadingHud(dlg, tv);

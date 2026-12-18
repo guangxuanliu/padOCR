@@ -1360,6 +1360,19 @@ public final class VerifyOverlayController {
         }
     }
 
+    /** Esc：先收起子层（弹层/模型抽屉），再关闭整个识别窗口。已关闭则返回 false。 */
+    public boolean handleEscape() {
+        if (dismissed) return false;
+        if (popupOverlay != null && popupOverlay.getVisibility() == View.VISIBLE) {
+            hidePopupOverlay();
+        } else if (modelDrawer != null && modelDrawer.isVisible()) {
+            modelDrawer.hide();
+        } else {
+            closeWindow();
+        }
+        return true;
+    }
+
     private void releaseWindowFocus() {
         try {
             InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);

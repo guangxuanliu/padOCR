@@ -59,4 +59,17 @@ public class OcrTextUtilsTest {
         assertTrue(friendly.contains("no provider"));
         assertFalse(friendly.contains("参数不兼容"));
     }
+
+    @Test
+    public void testLatexFractionToPlain() {
+        assertEquals("3/4", OcrTextUtils.latexToPlain("\\frac{3}{4}"));
+        assertEquals("增长率为 (a+b)/c", OcrTextUtils.latexToPlain("增长率为 $\\frac{a+b}{c}$"));
+        assertEquals("1又1/2", OcrTextUtils.latexToPlain("1\\frac{1}{2}"));
+        assertEquals("1/(2/3)", OcrTextUtils.latexToPlain("\\dfrac{1}{\\frac{2}{3}}"));
+        assertEquals("x² ≤ 5 × 3", OcrTextUtils.latexToPlain("$x^{2} \\leq 5 \\times 3$"));
+        assertEquals("√(a+b)", OcrTextUtils.latexToPlain("\\sqrt{a+b}"));
+        assertEquals("增长 12.5%", OcrTextUtils.latexToPlain("增长 12.5\\%"));
+        assertEquals("普通文本 a/b 不变", OcrTextUtils.latexToPlain("普通文本 a/b 不变"));
+        assertEquals("3/4", OcrTextUtils.cleanOcrResult("```\n\\frac{3}{4}\n```"));
+    }
 }

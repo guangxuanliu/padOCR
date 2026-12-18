@@ -30,6 +30,7 @@ public class ShortcutAccessibilityService extends AccessibilityService {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile boolean isCapturing = false;
     private boolean consumedAltA = false;
+    private boolean consumedVerifyEsc = false;
     private boolean consumedAltQ = false;
 
     public interface LongShotCallback {
@@ -220,6 +221,21 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         int keyCode = event.getKeyCode();
         int action = event.getAction();
         if (action == KeyEvent.ACTION_DOWN) HealthReminder.onInteraction();
+
+        // 识别结果窗口（系统悬浮窗默认不抢焦点，Esc 到不了窗口本身）：全局拦截 Esc 关闭
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE
+                && !LongScreenshotManager.isActive()
+                && !PhraseDockManager.isKeyboardPickActive()) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                if (event.getRepeatCount() == 0 && com.shuatidazi.app.verify.VerifyWindowHost.handleEscape()) {
+                    consumedVerifyEsc = true;
+                    return true;
+                }
+            } else if (action == KeyEvent.ACTION_UP && consumedVerifyEsc) {
+                consumedVerifyEsc = false;
+                return true;
+            }
+        }
 
         // 长截图模式下的快捷键：与普通截图保持一致（Esc 取消、Enter 提取、R 处理、C/S 保存复制、Space 补截、Z/Ctrl+Z 撤回）
         if (LongScreenshotManager.isActive()) {

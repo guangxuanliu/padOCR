@@ -25,6 +25,7 @@ import com.shuatidazi.app.model.EncodedImage;
 public final class VerifyWindowHost {
     private static View activeOverlayView;
     private static WindowManager activeOverlayWm;
+    private static VerifyOverlayController activeController;
 
     private VerifyWindowHost() {}
 
@@ -168,6 +169,7 @@ public final class VerifyWindowHost {
             wm.addView(card, lp);
             activeOverlayView = card;
             activeOverlayWm = wm;
+            activeController = cardCtrl;
             hostActivity.finish();
         } else {
             hostActivity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
@@ -213,7 +215,10 @@ public final class VerifyWindowHost {
 
                 @Override public void setFocusable(boolean focusable) {}
                 @Override public boolean isFocusable() { return true; }
-                @Override public void dismiss() { hostActivity.finish(); }
+                @Override public void dismiss() {
+                    activeController = null;
+                    hostActivity.finish();
+                }
             };
 
             Context themedCtx = UiKit.themedOverlayContext(hostActivity);
@@ -223,10 +228,30 @@ public final class VerifyWindowHost {
             holder[0] = card;
             root.addView(card, flp);
             hostActivity.setContentView(root);
+            activeController = cardCtrl;
         }
     }
 
+    /** 供无障碍服务调用：识别窗口显示时按 Esc 关闭（先收起子层）。返回 true 表示已处理。 */
+    public static boolean handleEscape() {
+        VerifyOverlayController c = activeController;
+        if (c == null) return false;
+        boolean handled = c.handleEscape();
+        if (!handled) activeController = null;
+        return handled;
+    }
+
+    /** 宿主 Activity 销毁时清理内嵌（非系统悬浮窗）模式下遗留的控制器引用。 */
+    public static void onHostActivityDestroyed() {
+        if (activeOverlayView == null) activeController = null;
+    }
+
+    public static boolean isShowing() {
+        return activeController != null;
+    }
+
     public static void removeActiveOverlay() {
+        activeController = null;
         if (activeOverlayView != null && activeOverlayWm != null) {
             try {
                 activeOverlayWm.removeView(activeOverlayView);

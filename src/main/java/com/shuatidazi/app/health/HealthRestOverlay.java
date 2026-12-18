@@ -41,8 +41,11 @@ public final class HealthRestOverlay {
         void onForceSkip();
     }
 
-    /** 休息时的窗口亮度（0~1）。不取 0，避免个别机型背光完全关闭。 */
-    private static final float REST_DIM_BRIGHTNESS = 0.03f;
+    /**
+     * 休息时的窗口亮度（0~1）。0.03 在平板/外接鼠标场景下过暗（连鼠标指针都看不见），
+     * 提高到 0.2：仍明显比正常使用暗，但屏幕内容与指针依然可辨。
+     */
+    private static final float REST_DIM_BRIGHTNESS = 0.2f;
 
     private View overlayView;
     private WindowManager overlayWm;
