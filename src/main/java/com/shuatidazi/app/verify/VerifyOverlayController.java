@@ -130,7 +130,11 @@ public final class VerifyOverlayController {
     private TextView tvExplain;
     private VerifyModelDrawer modelDrawer;
     private FrameLayout popupOverlay;
+    private LinearLayout popupHeaderSlot;
+    private MaxHeightScrollView popupScroll;
     private LinearLayout popupList;
+    private LinearLayout popupFooterSlot;
+    private VerifyPopupHelper.PopupSlots popupSlots;
     private TextView tvCount;
     private Button btnExplain;
     private Button btnAiStudio;
@@ -184,9 +188,17 @@ public final class VerifyOverlayController {
 
             @Override
             public boolean dispatchTouchEvent(MotionEvent ev) {
-                if (ev != null && ev.getActionMasked() == MotionEvent.ACTION_DOWN
+                if (ev != null && ev.getActionMasked() == MotionEvent.ACTION_UP
                         && !minimized && !dismissed && !controller.isFocusable()) {
-                    controller.setFocusable(true);
+                    post(() -> {
+                        if (!minimized && !dismissed && !controller.isFocusable()) {
+                            controller.setFocusable(true);
+                            View focused = findFocus();
+                            if (card != null && !(focused instanceof EditText)) {
+                                card.requestFocus();
+                            }
+                        }
+                    });
                 }
                 return super.dispatchTouchEvent(ev);
             }
@@ -685,24 +697,66 @@ public final class VerifyOverlayController {
         popupOverlay = new FrameLayout(ctx);
         popupOverlay.setBackgroundColor(Color.parseColor(dark ? "#66000000" : "#1C0F172A"));
         popupOverlay.setVisibility(View.GONE);
+        popupOverlay.setElevation(dp(16));
         popupOverlay.setClickable(true);
         popupOverlay.setOnClickListener(v -> hidePopupOverlay());
         popupOverlay.setOnGenericMotionListener((v, ev) -> true);
 
-        LinearLayout popupCard = new LinearLayout(ctx);
+        LinearLayout popupCard = new LinearLayout(ctx) {
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int hMode = MeasureSpec.getMode(heightMeasureSpec);
+                if (hMode == MeasureSpec.AT_MOST || hMode == MeasureSpec.EXACTLY) {
+                    int maxH = MeasureSpec.getSize(heightMeasureSpec);
+                    int innerW = Math.max(0, MeasureSpec.getSize(widthMeasureSpec) - getPaddingLeft() - getPaddingRight());
+                    int innerWSpec = MeasureSpec.makeMeasureSpec(innerW, MeasureSpec.EXACTLY);
+                    int avail = Math.max(0, maxH - getPaddingTop() - getPaddingBottom());
+                    int fixedH = 0;
+                    if (popupHeaderSlot != null && popupHeaderSlot.getVisibility() != View.GONE) {
+                        popupHeaderSlot.measure(innerWSpec, MeasureSpec.makeMeasureSpec(avail, MeasureSpec.AT_MOST));
+                        fixedH += popupHeaderSlot.getMeasuredHeight();
+                    }
+                    if (popupFooterSlot != null && popupFooterSlot.getVisibility() != View.GONE) {
+                        popupFooterSlot.measure(innerWSpec, MeasureSpec.makeMeasureSpec(Math.max(0, avail - fixedH), MeasureSpec.AT_MOST));
+                        fixedH += popupFooterSlot.getMeasuredHeight();
+                    }
+                    if (popupScroll != null) {
+                        LinearLayout.LayoutParams slp = (LinearLayout.LayoutParams) popupScroll.getLayoutParams();
+                        int margins = slp != null ? (slp.topMargin + slp.bottomMargin) : 0;
+                        popupScroll.setMaxHeight(Math.max(0, avail - fixedH - margins));
+                    }
+                } else if (popupScroll != null) {
+                    popupScroll.setMaxHeight(-1);
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            }
+        };
         popupCard.setOrientation(LinearLayout.VERTICAL);
         popupCard.setBackground(UiKit.rounded(ctx, UiKit.bgCard(ctx), 12, UiKit.border(ctx)));
         popupCard.setElevation(dp(12));
         popupCard.setClickable(true);
-        popupCard.setPadding(dp(10), dp(10), dp(10), dp(10));
+        popupCard.setPadding(dp(10), dp(8), dp(10), dp(10));
 
-        ScrollView popupScroll = new ScrollView(ctx);
+        popupHeaderSlot = new LinearLayout(ctx);
+        popupHeaderSlot.setOrientation(LinearLayout.VERTICAL);
+        popupCard.addView(popupHeaderSlot, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        popupScroll = new MaxHeightScrollView(ctx);
         popupScroll.setVerticalScrollBarEnabled(true);
         popupList = new LinearLayout(ctx);
         popupList.setOrientation(LinearLayout.VERTICAL);
-        popupScroll.addView(popupList);
+        popupScroll.addView(popupList, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         popupCard.addView(popupScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        popupFooterSlot = new LinearLayout(ctx);
+        popupFooterSlot.setOrientation(LinearLayout.VERTICAL);
+        popupCard.addView(popupFooterSlot, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        popupSlots = new VerifyPopupHelper.PopupSlots(popupHeaderSlot, popupList, popupFooterSlot);
 
         FrameLayout.LayoutParams popLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1303,7 +1357,7 @@ public final class VerifyOverlayController {
         }
         modelDrawer.hide();
         VerifyPopupHelper.populateHistory(
-                ctx, popupList, this::hidePopupOverlay,
+                ctx, popupSlots, this::hidePopupOverlay,
                 text -> {
                     if (explainShowing) exitExplainView();
                     etResult.setText(text);
@@ -1311,8 +1365,7 @@ public final class VerifyOverlayController {
                     if (tapWordMode) rebuildTapWordChips();
                 },
                 () -> btnHistory.setText("🕘 历史(0)"));
-        activePopupTag = "history";
-        popupOverlay.setVisibility(View.VISIBLE);
+        showPopupOverlay("history");
     }
 
     private void toggleRolePicker() {
@@ -1322,7 +1375,7 @@ public final class VerifyOverlayController {
             return;
         }
         modelDrawer.hide();
-        VerifyPopupHelper.populateRolePicker(ctx, popupList, currentRole, this::hidePopupOverlay, rIdx -> {
+        VerifyPopupHelper.populateRolePicker(ctx, popupSlots, currentRole, this::hidePopupOverlay, rIdx -> {
             currentRole = rIdx;
             OcrRouter.saveExplainRole(ctx, rIdx);
             String chipLabel = "🎭 " + OcrRouter.getExplainRoleShort(rIdx) + " ▾";
@@ -1334,14 +1387,13 @@ public final class VerifyOverlayController {
                 Toast.makeText(ctx, "已切换为「" + OcrRouter.getExplainRoleName(rIdx) + "」", Toast.LENGTH_SHORT).show();
             }
         });
-        activePopupTag = "role";
-        popupOverlay.setVisibility(View.VISIBLE);
+        showPopupOverlay("role");
     }
 
     private void showAiTargetPicker() {
         clearEditorFocus();
         modelDrawer.hide();
-        VerifyPopupHelper.populateAiTargetPicker(ctx, popupList, currentAiTarget, this::hidePopupOverlay, t -> {
+        VerifyPopupHelper.populateAiTargetPicker(ctx, popupSlots, currentAiTarget, this::hidePopupOverlay, t -> {
             currentAiTarget = t;
             AiTargetStore.save(ctx, t);
             btnAiStudio.setText(t.label + " ▾");
@@ -1350,14 +1402,13 @@ public final class VerifyOverlayController {
             AiTargetStore.launch(ctx, t, "已切换默认 AI 为 " + t.label + " 并复制");
             closeWindow();
         });
-        activePopupTag = "ai_target";
-        popupOverlay.setVisibility(View.VISIBLE);
+        showPopupOverlay("ai_target");
     }
 
     private void showVocabQuickEditor(String prefillRaw) {
         modelDrawer.hide();
         VerifyPopupHelper.populateVocabQuickEditor(
-                ctx, popupList, prefillRaw, lastExplainSource, lastExplainResult,
+                ctx, popupSlots, prefillRaw, lastExplainSource, lastExplainResult,
                 this::hidePopupOverlay,
                 new VerifyPopupHelper.VocabEditorCallbacks() {
                     @Override public void attachFocusGuard(EditText et) { attachEditableFocusGuard(et, false); }
@@ -1389,8 +1440,15 @@ public final class VerifyOverlayController {
                                 "查看词本", VerifyOverlayController.this::openVocabBook, 4800L);
                     }
                 });
-        activePopupTag = "vocab";
+        showPopupOverlay("vocab");
+    }
+
+    private void showPopupOverlay(String tag) {
+        activePopupTag = tag;
+        if (popupScroll != null) popupScroll.scrollTo(0, 0);
         popupOverlay.setVisibility(View.VISIBLE);
+        popupOverlay.bringToFront();
+        popupOverlay.requestLayout();
     }
 
     private void openVocabBook() {
@@ -1436,6 +1494,8 @@ public final class VerifyOverlayController {
         } catch (Throwable ignored) {
         }
         if (etResult != null) etResult.clearFocus();
+        View focused = rootContainer != null ? rootContainer.findFocus() : null;
+        if (focused instanceof EditText) focused.clearFocus();
         if (!minimized && !dismissed && card != null && controller.isFocusable()) {
             card.requestFocus();
         }
@@ -1662,6 +1722,31 @@ public final class VerifyOverlayController {
 
     private int dp(int v) {
         return UiUtils.dp(ctx, v);
+    }
+
+    /** 支持动态上限高度的滚动容器，确保弹出卡片顶部标题/关闭键与底部返回栏始终固定可见。 */
+    private static final class MaxHeightScrollView extends ScrollView {
+        private int maxHeight = -1;
+
+        MaxHeightScrollView(Context context) {
+            super(context);
+        }
+
+        void setMaxHeight(int maxHeight) {
+            this.maxHeight = maxHeight;
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            if (maxHeight >= 0) {
+                int mode = MeasureSpec.getMode(heightMeasureSpec);
+                int size = MeasureSpec.getSize(heightMeasureSpec);
+                if (mode == MeasureSpec.UNSPECIFIED || size > maxHeight) {
+                    heightMeasureSpec = MeasureSpec.makeMeasureSpec(maxHeight, MeasureSpec.AT_MOST);
+                }
+            }
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+        }
     }
 
     /** Android 13+ (API 33+) 预测返回/系统返回回调，防止 focusable 浮窗上的返回/Esc 被系统吞掉或透传。 */

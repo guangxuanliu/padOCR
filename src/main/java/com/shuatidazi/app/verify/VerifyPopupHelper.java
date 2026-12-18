@@ -34,16 +34,35 @@ final class VerifyPopupHelper {
             "言语语境切入 · 成语侧重搭配 · 逻辑设错陷阱"
     };
 
+    static final class PopupSlots {
+        final LinearLayout header;
+        final LinearLayout body;
+        final LinearLayout footer;
+
+        PopupSlots(LinearLayout header, LinearLayout body, LinearLayout footer) {
+            this.header = header;
+            this.body = body;
+            this.footer = footer;
+        }
+
+        void clear() {
+            header.removeAllViews();
+            body.removeAllViews();
+            footer.removeAllViews();
+            footer.setVisibility(View.VISIBLE);
+        }
+    }
+
     private VerifyPopupHelper() {}
 
     static void populateHistory(
             Context ctx,
-            LinearLayout popupList,
+            PopupSlots slots,
             Runnable onHide,
             Consumer<String> onSelectText,
             Runnable onCleared) {
 
-        popupList.removeAllViews();
+        slots.clear();
         List<OcrHistoryStore.Entry> list = OcrHistoryStore.getAll();
 
         LinearLayout head = new LinearLayout(ctx);
@@ -53,7 +72,7 @@ final class VerifyPopupHelper {
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         if (!list.isEmpty()) {
             TextView btnClr = UiKit.text(ctx, "清空", 12f, UiKit.redText(ctx), true);
-            btnClr.setPadding(UiUtils.dp(ctx, 8), UiUtils.dp(ctx, 2), UiUtils.dp(ctx, 8), UiUtils.dp(ctx, 2));
+            btnClr.setPadding(UiUtils.dp(ctx, 8), UiUtils.dp(ctx, 4), UiUtils.dp(ctx, 8), UiUtils.dp(ctx, 4));
             btnClr.setOnClickListener(cv -> {
                 OcrHistoryStore.clear();
                 PhraseDockManager.refreshHistoryShortcut();
@@ -63,13 +82,13 @@ final class VerifyPopupHelper {
             head.addView(btnClr);
         }
         head.addView(makeCloseX(ctx, onHide));
-        popupList.addView(head, UiKit.matchWrap(ctx, 0));
+        slots.header.addView(head, UiKit.matchWrap(ctx, 0));
 
         if (list.isEmpty()) {
             TextView empty = UiKit.text(ctx, "暂无识别历史", 12.5f, UiKit.textSub(ctx), false);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(0, UiUtils.dp(ctx, 18), 0, UiUtils.dp(ctx, 14));
-            popupList.addView(empty);
+            slots.body.addView(empty);
         } else {
             for (int i = 0; i < list.size(); i++) {
                 final OcrHistoryStore.Entry item = list.get(i);
@@ -96,27 +115,27 @@ final class VerifyPopupHelper {
                     UiUtils.copyText(ctx, item.text, "已加载历史记录并复制");
                     onHide.run();
                 });
-                popupList.addView(row, UiKit.matchWrap(ctx, i == 0 ? 8 : 6));
+                slots.body.addView(row, UiKit.matchWrap(ctx, i == 0 ? 6 : 6));
             }
         }
-        popupList.addView(makeBackFooter(ctx, onHide), UiKit.matchWrap(ctx, 10));
+        slots.footer.addView(makeBackFooter(ctx, onHide), UiKit.matchWrap(ctx, 8));
     }
 
     static void populateRolePicker(
             Context ctx,
-            LinearLayout popupList,
+            PopupSlots slots,
             int currentRole,
             Runnable onHide,
             java.util.function.IntConsumer onRoleSelected) {
 
-        popupList.removeAllViews();
+        slots.clear();
         LinearLayout head = new LinearLayout(ctx);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.addView(UiKit.text(ctx, "🎭 选择「译/释」AI 角色", 13.5f, UiKit.textMain(ctx), true),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         head.addView(makeCloseX(ctx, onHide));
-        popupList.addView(head, UiKit.matchWrap(ctx, 0));
+        slots.header.addView(head, UiKit.matchWrap(ctx, 0));
 
         for (int i = 0; i < OcrRouter.EXPLAIN_ROLE_NAMES.length; i++) {
             final int rIdx = i;
@@ -142,26 +161,26 @@ final class VerifyPopupHelper {
                 onHide.run();
                 onRoleSelected.accept(rIdx);
             });
-            popupList.addView(row, UiKit.matchWrap(ctx, i == 0 ? 8 : 6));
+            slots.body.addView(row, UiKit.matchWrap(ctx, 6));
         }
-        popupList.addView(makeBackFooter(ctx, onHide), UiKit.matchWrap(ctx, 10));
+        slots.footer.addView(makeBackFooter(ctx, onHide), UiKit.matchWrap(ctx, 8));
     }
 
     static void populateAiTargetPicker(
             Context ctx,
-            LinearLayout popupList,
+            PopupSlots slots,
             AiTargetStore.Target cur,
             Runnable onHide,
             Consumer<AiTargetStore.Target> onTargetPicked) {
 
-        popupList.removeAllViews();
+        slots.clear();
         LinearLayout head = new LinearLayout(ctx);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.addView(UiKit.text(ctx, "🚀 切换快捷跳转 AI（点击直达）", 13f, UiKit.textMain(ctx), true),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         head.addView(makeCloseX(ctx, onHide));
-        popupList.addView(head, UiKit.matchWrap(ctx, 0));
+        slots.header.addView(head, UiKit.matchWrap(ctx, 0));
 
         List<AiTargetStore.Target> list = new ArrayList<>();
         for (AiTargetStore.Target p : AiTargetStore.PRESETS) list.add(p);
@@ -194,9 +213,9 @@ final class VerifyPopupHelper {
                 onHide.run();
                 onTargetPicked.accept(t);
             });
-            popupList.addView(row, UiKit.matchWrap(ctx, i == 0 ? 8 : 6));
+            slots.body.addView(row, UiKit.matchWrap(ctx, 6));
         }
-        popupList.addView(makeBackFooter(ctx, onHide), UiKit.matchWrap(ctx, 10));
+        slots.footer.addView(makeBackFooter(ctx, onHide), UiKit.matchWrap(ctx, 8));
     }
 
     interface VocabEditorCallbacks {
@@ -208,14 +227,14 @@ final class VerifyPopupHelper {
 
     static void populateVocabQuickEditor(
             Context ctx,
-            LinearLayout popupList,
+            PopupSlots slots,
             String prefillRaw,
             String lastExplainSource,
             String lastExplainResult,
             Runnable onHide,
             VocabEditorCallbacks cb) {
 
-        popupList.removeAllViews();
+        slots.clear();
 
         String norm = VocabStore.normalizeWord(prefillRaw);
         if (norm.length() > 80) norm = "";
@@ -232,32 +251,32 @@ final class VerifyPopupHelper {
                 13.5f, UiKit.textMain(ctx), true),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView tvOpenBook = UiKit.text(ctx, "打开词本 ›", 12f, UiKit.blueText(ctx), true);
-        tvOpenBook.setPadding(UiUtils.dp(ctx, 8), UiUtils.dp(ctx, 2), UiUtils.dp(ctx, 6), UiUtils.dp(ctx, 2));
+        tvOpenBook.setPadding(UiUtils.dp(ctx, 8), UiUtils.dp(ctx, 4), UiUtils.dp(ctx, 6), UiUtils.dp(ctx, 4));
         tvOpenBook.setOnClickListener(v -> {
             onHide.run();
             cb.openVocabBook();
         });
         head.addView(tvOpenBook);
         head.addView(makeCloseX(ctx, onHide));
-        popupList.addView(head, UiKit.matchWrap(ctx, 0));
+        slots.header.addView(head, UiKit.matchWrap(ctx, 0));
 
-        popupList.addView(UiKit.text(ctx, "单词 / 短语", 11.5f, UiKit.textSub(ctx), true), UiKit.matchWrap(ctx, 8));
+        slots.body.addView(UiKit.text(ctx, "单词 / 短语", 11.5f, UiKit.textSub(ctx), true), UiKit.matchWrap(ctx, 6));
         final EditText etW = UiKit.input(ctx, "输入英文单词或短语");
         etW.setText(existing != null ? existing.word : norm);
         cb.attachFocusGuard(etW);
-        popupList.addView(etW, UiKit.matchWrap(ctx, 4));
+        slots.body.addView(etW, UiKit.matchWrap(ctx, 4));
 
-        popupList.addView(UiKit.text(ctx, "音标（可选）", 11.5f, UiKit.textSub(ctx), true), UiKit.matchWrap(ctx, 8));
+        slots.body.addView(UiKit.text(ctx, "音标（可选）", 11.5f, UiKit.textSub(ctx), true), UiKit.matchWrap(ctx, 8));
         final EditText etPh = UiKit.input(ctx, "例如：/ˌhaɪpərˈtenʃn/");
         etPh.setText((existing != null && !existing.phonetic.isEmpty()) ? existing.phonetic : parsedMeta[0]);
         cb.attachFocusGuard(etPh);
-        popupList.addView(etPh, UiKit.matchWrap(ctx, 4));
+        slots.body.addView(etPh, UiKit.matchWrap(ctx, 4));
 
-        popupList.addView(UiKit.text(ctx, "释义 / 词根记忆（可选）", 11.5f, UiKit.textSub(ctx), true), UiKit.matchWrap(ctx, 8));
+        slots.body.addView(UiKit.text(ctx, "释义 / 词根记忆（可选）", 11.5f, UiKit.textSub(ctx), true), UiKit.matchWrap(ctx, 8));
         final EditText etM = UiKit.multilineInput(ctx, "可留空，稍后一键 AI 补全", 3);
         etM.setText((existing != null && !existing.meaning.isEmpty()) ? existing.meaning : parsedMeta[1]);
         cb.attachFocusGuard(etM);
-        popupList.addView(etM, UiKit.matchWrap(ctx, 4));
+        slots.body.addView(etM, UiKit.matchWrap(ctx, 4));
 
         LinearLayout actRow = new LinearLayout(ctx);
         actRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -265,6 +284,7 @@ final class VerifyPopupHelper {
 
         Button btnSpeakPop = UiKit.pillButton(ctx, "🔊", UiKit.blueSoftBg(ctx), UiKit.blueText(ctx), UiKit.blueSoftStroke(ctx));
         btnSpeakPop.setTextSize(12f);
+        btnSpeakPop.setFocusable(false);
         btnSpeakPop.setOnClickListener(v -> {
             String w = VocabStore.normalizeWord(etW.getText().toString());
             if (!w.isEmpty()) TtsHelper.speak(ctx, w);
@@ -276,6 +296,7 @@ final class VerifyPopupHelper {
         if (existing != null) {
             Button btnRemovePop = UiKit.pillButton(ctx, "移出", UiKit.redSoftBg(ctx), UiKit.redText(ctx), UiKit.redSoftStroke(ctx));
             btnRemovePop.setTextSize(11.5f);
+            btnRemovePop.setFocusable(false);
             btnRemovePop.setOnClickListener(v -> {
                 VocabStore.removeByWord(ctx, existing.word);
                 onHide.run();
@@ -290,6 +311,7 @@ final class VerifyPopupHelper {
 
         Button btnCancelPop = UiKit.pillButton(ctx, "取消", UiKit.bgSubtle(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
         btnCancelPop.setTextSize(11.5f);
+        btnCancelPop.setFocusable(false);
         btnCancelPop.setOnClickListener(v -> onHide.run());
         LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiUtils.dp(ctx, 30));
         ccLp.rightMargin = UiUtils.dp(ctx, 6);
@@ -297,6 +319,7 @@ final class VerifyPopupHelper {
 
         Button btnSavePop = UiKit.pillButton(ctx, "保存", UiKit.BLUE, "#FFFFFF", null);
         btnSavePop.setTextSize(11.5f);
+        btnSavePop.setFocusable(false);
         btnSavePop.setOnClickListener(v -> {
             final String w = VocabStore.normalizeWord(etW.getText().toString());
             if (w.isEmpty()) {
@@ -315,12 +338,19 @@ final class VerifyPopupHelper {
             cb.onSaved(existing != null, w, mTxt);
         });
         actRow.addView(btnSavePop, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiUtils.dp(ctx, 30)));
-        popupList.addView(actRow, UiKit.matchWrap(ctx, 12));
+        slots.footer.addView(actRow, UiKit.matchWrap(ctx, 10));
     }
 
     private static TextView makeCloseX(Context ctx, Runnable onHide) {
-        TextView tv = UiKit.text(ctx, "✕", 14.5f, UiKit.textMuted(ctx), true);
-        tv.setPadding(UiUtils.dp(ctx, 8), UiUtils.dp(ctx, 2), UiUtils.dp(ctx, 4), UiUtils.dp(ctx, 2));
+        TextView tv = UiKit.text(ctx, "✕", 15f, UiKit.textSub(ctx), true);
+        tv.setGravity(Gravity.CENTER);
+        tv.setMinWidth(UiUtils.dp(ctx, 34));
+        tv.setMinHeight(UiUtils.dp(ctx, 32));
+        tv.setPadding(UiUtils.dp(ctx, 8), UiUtils.dp(ctx, 4), UiUtils.dp(ctx, 8), UiUtils.dp(ctx, 4));
+        tv.setClickable(true);
+        tv.setFocusable(false);
+        tv.setFocusableInTouchMode(false);
+        tv.setContentDescription("关闭");
         tv.setOnClickListener(v -> onHide.run());
         return tv;
     }
@@ -328,11 +358,14 @@ final class VerifyPopupHelper {
     private static LinearLayout makeBackFooter(Context ctx, Runnable onHide) {
         LinearLayout foot = new LinearLayout(ctx);
         foot.setOrientation(LinearLayout.HORIZONTAL);
-        foot.setGravity(Gravity.END);
+        foot.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         Button btnBack = UiKit.pillButton(ctx, "返回", UiKit.bgSubtle(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
-        btnBack.setTextSize(11.5f);
+        btnBack.setTextSize(12f);
+        btnBack.setMinWidth(UiUtils.dp(ctx, 64));
+        btnBack.setFocusable(false);
+        btnBack.setFocusableInTouchMode(false);
         btnBack.setOnClickListener(v -> onHide.run());
-        foot.addView(btnBack, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiUtils.dp(ctx, 28)));
+        foot.addView(btnBack, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiUtils.dp(ctx, 30)));
         return foot;
     }
 }
