@@ -230,7 +230,7 @@ public class ShortcutAccessibilityService extends AccessibilityService {
                 && !LongScreenshotManager.isActive()
                 && !PhraseDockManager.isKeyboardPickActive()) {
             if (action == KeyEvent.ACTION_DOWN) {
-                if (event.getRepeatCount() == 0 && com.shuatidazi.app.verify.VerifyWindowHost.handleEscape()) {
+                if (event.getRepeatCount() == 0 && handleEscapeForOcrUi()) {
                     consumedVerifyEsc = true;
                     return true;
                 }
@@ -350,6 +350,16 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         }
 
         return super.onKeyEvent(event);
+    }
+
+    /** 识别中提示 / 识别结果窗口显示时，Esc 由此处理（二者均不抢焦点或可能拿不到按键）。 */
+    private static boolean handleEscapeForOcrUi() {
+        try {
+            if (com.shuatidazi.app.verify.VerifyWindowHost.handleEscape()) return true;
+            return UiKit.cancelActiveLoadingHud();
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private static int keyCodeToDigit1to9(int keyCode) {

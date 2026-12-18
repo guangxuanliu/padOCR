@@ -443,6 +443,28 @@ public final class UiKit {
         }
     }
 
+    private static Dialog activeCancelableHud;
+    private static Runnable activeCancelableHudAction;
+
+    /** 供无障碍服务全局拦截 Esc：若有可取消的“识别中”提示则取消并返回 true。 */
+    public static boolean cancelActiveLoadingHud() {
+        Dialog d = activeCancelableHud;
+        Runnable r = activeCancelableHudAction;
+        if (d == null || r == null || !d.isShowing()) {
+            activeCancelableHud = null;
+            activeCancelableHudAction = null;
+            return false;
+        }
+        activeCancelableHud = null;
+        activeCancelableHudAction = null;
+        try {
+            d.dismiss();
+        } catch (Exception ignored) {
+        }
+        r.run();
+        return true;
+    }
+
     public static LoadingHud showLoadingHud(Context ctx, String message, Runnable onCancel) {
         boolean dark = isDark(ctx);
         LinearLayout pill = new LinearLayout(ctx);
@@ -487,6 +509,14 @@ public final class UiKit {
             });
             pill.addView(btnCancel);
 
+            activeCancelableHud = dlg;
+            activeCancelableHudAction = onCancel;
+            dlg.setOnDismissListener(d -> {
+                if (activeCancelableHud == d) {
+                    activeCancelableHud = null;
+                    activeCancelableHudAction = null;
+                }
+            });
             // Esc / 返回键与 ✕ 等效：取消识别
             dlg.setOnKeyListener((d, keyCode, event) -> {
                 if (keyCode == android.view.KeyEvent.KEYCODE_ESCAPE
