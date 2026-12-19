@@ -2,8 +2,13 @@ package com.shuatidazi.app.capture;
 
 import org.junit.Test;
 
+import java.util.Arrays;
+
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 public class StitchEngineTest {
 
@@ -22,50 +27,314 @@ public class StitchEngineTest {
     @Test
     public void testFindVerticalScrollOffsetOnSyntheticFrames() {
         int h = 240;
-        int cols = StitchEngine.SAMPLE_COLS;
-        int bands = StitchEngine.BANDS;
         int trueDy = 64;
-
-        // 构造一个带丰富纹理的虚拟长页，截取 [0..h) 与 [trueDy..trueDy+h) 两帧
         int totalH = h + trueDy + 20;
-        int[] pageLuma = new int[totalH * cols];
-        int[] pageBand = new int[totalH * bands];
-        int[] pageVar = new int[totalH];
+        int[][] page = buildRichPage(totalH);
 
-        for (int y = 0; y < totalH; y++) {
-            int rowBase = y * cols;
-            int sumVar = 0;
-            for (int c = 0; c < cols; c++) {
-                int v = ((y * 37 + c * 19 + (y / 11) * 53) % 200) + 20;
-                pageLuma[rowBase + c] = v;
-                if (c > 0) sumVar += Math.abs(v - pageLuma[rowBase + c - 1]);
-            }
-            pageVar[y] = sumVar / (cols - 1);
-            int bBase = y * bands;
-            int colPerBand = cols / bands;
-            for (int b = 0; b < bands; b++) {
-                int s = 0;
-                for (int c = b * colPerBand; c < (b + 1) * colPerBand; c++) s += pageLuma[rowBase + c];
-                pageBand[bBase + b] = s / colPerBand;
-            }
-        }
-
-        StitchEngine.FrameFeature prev = sliceFeature(pageLuma, pageBand, pageVar, 0, h, cols, bands);
-        StitchEngine.FrameFeature next = sliceFeature(pageLuma, pageBand, pageVar, trueDy, h, cols, bands);
+        StitchEngine.FrameFeature prev = sliceFromLuma(page[0], 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(page[0], trueDy, h);
 
         StitchEngine.StitchMatch match = StitchEngine.findVerticalScrollOffset(prev, next);
         assertNotNull(match);
         assertEquals(trueDy, match.dy);
     }
 
-    private static StitchEngine.FrameFeature sliceFeature(
-            int[] pageLuma, int[] pageBand, int[] pageVar, int startY, int h, int cols, int bands) {
+    @Test
+    public void testFindVerticalScrollOffsetWithLongBlankAndShortLeftText() {
+        int h = 600;
+        int trueDy = 135;
+        int totalH = h + trueDy + 40;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int[] pageLuma = new int[totalH * cols];
+        Arrays.fill(pageLuma, 250);
+
+        // 在大块纯白页面中，仅在 y = 160..186 放一行偏左的短文字（占左侧 12% 宽度），其余 85% 全是空白
+        drawSparseTextBand(pageLuma, 160, 186, 2, 14, 1);
+        // 下方远离重叠区放另一行新题干
+        drawSparseTextBand(pageLuma, 660, 690, 2, 40, 7);
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(pageLuma, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(pageLuma, trueDy, h);
+
+        StitchEngine.StitchMatch match = StitchEngine.findVerticalScrollOffset(prev, next);
+        assertNotNull("大块留白 + 左侧短文字应当精确对齐而非提示未对齐重叠区", match);
+        assertEquals(trueDy, match.dy);
+    }
+
+    @Test
+    public void testFindVerticalScrollOffsetWithFastScrollSmallOverlap() {
+        int h = 600;
+        int trueDy = 536; // 仅保留 64px（约 10.6%）重叠区
+        int totalH = h + trueDy + 20;
+        int[][] page = buildRichPage(totalH);
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(page[0], 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(page[0], trueDy, h);
+
+        StitchEngine.StitchMatch match = StitchEngine.findVerticalScrollOffset(prev, next);
+        assertNotNull("快速滚动留 10% 重叠区也应准确对齐", match);
+        assertEquals(trueDy, match.dy);
+    }
+
+    @Test
+    public void testFindVerticalScrollOffsetRejectsPureBlank() {
+        int h = 400;
+        int[] blank = new int[h * StitchEngine.SAMPLE_COLS];
+        Arrays.fill(blank, 255);
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(blank, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(blank, 0, h);
+
+        assertNull(StitchEngine.findVerticalScrollOffset(prev, next));
+    }
+
+    @Test
+    public void testFindVerticalScrollOffsetWithFixedHeaderAndFooter() {
+        int h = 480;
+        int trueDy = 150;
+        int totalH = h + trueDy + 40;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int[][] page = buildRichPage(totalH);
+
+        int[] prevLuma = new int[h * cols];
+        int[] nextLuma = new int[h * cols];
+        System.arraycopy(page[0], 0, prevLuma, 0, h * cols);
+        System.arraycopy(page[0], trueDy * cols, nextLuma, 0, h * cols);
+
+        // 覆盖 60px 固定顶栏与 60px 固定底栏
+        for (int y = 0; y < 60; y++) {
+            for (int c = 0; c < cols; c++) {
+                int bar = (c % 5 == 0) ? 80 : 210;
+                prevLuma[y * cols + c] = bar;
+                nextLuma[y * cols + c] = bar;
+            }
+        }
+        for (int y = h - 60; y < h; y++) {
+            for (int c = 0; c < cols; c++) {
+                int bar = (c % 7 == 0) ? 60 : 230;
+                prevLuma[y * cols + c] = bar;
+                nextLuma[y * cols + c] = bar;
+            }
+        }
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(prevLuma, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(nextLuma, 0, h);
+
+        StitchEngine.StitchMatch match = StitchEngine.findVerticalScrollOffset(prev, next);
+        assertNotNull(match);
+        assertEquals(trueDy, match.dy);
+    }
+
+    @Test
+    public void testBlankBridgePassThroughOnPureBlankMiddleFrame() {
+        int h = 600;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int[] prevLuma = new int[h * cols];
+        int[] nextLuma = new int[h * cols];
+        Arrays.fill(prevLuma, 252);
+        Arrays.fill(nextLuma, 252);
+        drawSparseTextBand(prevLuma, 20, 180, 4, 70, 3);
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(prevLuma, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(nextLuma, 0, h);
+
+        StitchEngine.BlankBridgeResult res = StitchEngine.tryBlankBridgeDown(prev, next, 0, false, -1);
+        assertNotNull(res);
+        assertTrue(res.isPureBlankPassThrough);
+        assertNull(res.match);
+    }
+
+    @Test
+    public void testBlankBridgeDirectLargeBlankGap() {
+        int h = 600;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int[] prevLuma = new int[h * cols];
+        int[] nextLuma = new int[h * cols];
+        Arrays.fill(prevLuma, 255);
+        Arrays.fill(nextLuma, 255);
+
+        // prev: 上方 160px 为题目 1，下方 440px 全白
+        drawSparseTextBand(prevLuma, 20, 160, 4, 75, 2);
+        // next: 上方 200px 全白，下方 400px 为解析内容
+        drawSparseTextBand(nextLuma, 200, 560, 4, 75, 11);
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(prevLuma, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(nextLuma, 0, h);
+
+        assertNull(StitchEngine.findVerticalScrollOffset(prev, next));
+        StitchEngine.BlankBridgeResult res = StitchEngine.tryBlankBridgeDown(prev, next, 0, false, -1);
+        assertNotNull(res);
+        assertFalse(res.isPureBlankPassThrough);
+        assertNotNull(res.match);
+        assertEquals(400, res.match.dy);
+        assertEquals(0, res.staticBot);
+    }
+
+    @Test
+    public void testBlankBridgeAfterIntermediatePureBlankFrame() {
+        int h = 600;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int[] prevLuma = new int[h * cols];
+        int[] nextLuma = new int[h * cols];
+        Arrays.fill(prevLuma, 250);
+        Arrays.fill(nextLuma, 250);
+
+        drawSparseTextBand(prevLuma, 40, 350, 6, 80, 5);
+        drawSparseTextBand(nextLuma, 40, 520, 6, 80, 19);
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(prevLuma, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(nextLuma, 0, h);
+
+        StitchEngine.BlankBridgeResult res = StitchEngine.tryBlankBridgeDown(prev, next, 0, true, 250);
+        assertNotNull(res);
+        assertFalse(res.isPureBlankPassThrough);
+        assertNotNull(res.match);
+        assertEquals(560, res.match.dy);
+    }
+
+    @Test
+    public void testBlankBridgeWithScrollDeltaYHint() {
+        int h = 600;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int[] prevLuma = new int[h * cols];
+        int[] nextLuma = new int[h * cols];
+        Arrays.fill(prevLuma, 255);
+        Arrays.fill(nextLuma, 255);
+
+        // prev 底部 200px 空白，next 顶部 200px 空白；系统滚动量 450px（重叠区 150px 完全落入空白带）
+        drawSparseTextBand(prevLuma, 40, 400, 6, 76, 4);
+        drawSparseTextBand(nextLuma, 200, 560, 6, 76, 17);
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(prevLuma, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(nextLuma, 0, h);
+
+        StitchEngine.BlankBridgeResult res = StitchEngine.tryBlankBridgeDown(prev, next, 450, false, -1);
+        assertNotNull(res);
+        assertFalse(res.isPureBlankPassThrough);
+        assertNotNull(res.match);
+        assertEquals(450, res.match.dy);
+    }
+
+    @Test
+    public void testBlankBridgeRejectsSmallParagraphMargins() {
+        int h = 600;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int[] prevLuma = new int[h * cols];
+        int[] nextLuma = new int[h * cols];
+        Arrays.fill(prevLuma, 255);
+        Arrays.fill(nextLuma, 255);
+
+        // 普通段间距仅 50px，若跳过了一整段正文绝不能误判为空白桥接
+        drawSparseTextBand(prevLuma, 20, 550, 4, 80, 3);
+        drawSparseTextBand(nextLuma, 50, 580, 4, 80, 13);
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(prevLuma, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(nextLuma, 0, h);
+
+        assertNull(StitchEngine.tryBlankBridgeDown(prev, next, 0, false, -1));
+    }
+
+    @Test
+    public void testBlankBridgeRejectsUpwardScrollHint() {
+        int h = 600;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int[] prevLuma = new int[h * cols];
+        int[] nextLuma = new int[h * cols];
+        Arrays.fill(prevLuma, 255);
+        Arrays.fill(nextLuma, 255);
+
+        drawSparseTextBand(prevLuma, 20, 160, 4, 75, 2);
+        drawSparseTextBand(nextLuma, 200, 560, 4, 75, 11);
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(prevLuma, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(nextLuma, 0, h);
+
+        assertNull(StitchEngine.tryBlankBridgeDown(prev, next, -120, false, -1));
+    }
+
+    @Test
+    public void testBlankBridgeWithStaticFooterStripped() {
+        int h = 600;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int[] prevLuma = new int[h * cols];
+        int[] nextLuma = new int[h * cols];
+        Arrays.fill(prevLuma, 255);
+        Arrays.fill(nextLuma, 255);
+
+        drawSparseTextBand(prevLuma, 20, 160, 4, 75, 2);
+        drawSparseTextBand(nextLuma, 200, 520, 4, 75, 11);
+        // 底部 40px 固定栏
+        for (int y = h - 40; y < h; y++) {
+            for (int c = 0; c < cols; c++) {
+                int bar = (c % 6 == 0) ? 70 : 225;
+                prevLuma[y * cols + c] = bar;
+                nextLuma[y * cols + c] = bar;
+            }
+        }
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(prevLuma, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(nextLuma, 0, h);
+
+        StitchEngine.BlankBridgeResult res = StitchEngine.tryBlankBridgeDown(prev, next, 0, false, -1);
+        assertNotNull(res);
+        assertNotNull(res.match);
+        assertEquals(40, res.staticBot);
+        assertEquals(360, res.match.dy);
+    }
+
+    private static int[][] buildRichPage(int totalH) {
+        int cols = StitchEngine.SAMPLE_COLS;
+        int[] pageLuma = new int[totalH * cols];
+        for (int y = 0; y < totalH; y++) {
+            int rowBase = y * cols;
+            for (int c = 0; c < cols; c++) {
+                long h = (y * 2654435761L) ^ (c * 2246822519L) ^ ((long) (y / 7) * 3266489917L);
+                h ^= (h >>> 15);
+                h *= 2246822519L;
+                h ^= (h >>> 13);
+                pageLuma[rowBase + c] = (int) (Math.abs(h) % 200) + 20;
+            }
+        }
+        return new int[][]{pageLuma};
+    }
+
+    private static void drawSparseTextBand(int[] luma, int yStart, int yEnd, int cStart, int cEnd, int seed) {
+        int cols = StitchEngine.SAMPLE_COLS;
+        for (int y = yStart; y < yEnd; y++) {
+            int rowBase = y * cols;
+            for (int c = cStart; c < cEnd; c++) {
+                boolean ink = (((y * 13 + c * 7 + seed * 31) % 5) == 0) || (((y + c * seed) % 7) == 0);
+                luma[rowBase + c] = ink ? 35 : 250;
+            }
+        }
+    }
+
+    private static StitchEngine.FrameFeature sliceFromLuma(int[] pageLuma, int startY, int h) {
+        int cols = StitchEngine.SAMPLE_COLS;
+        int bands = StitchEngine.BANDS;
+        int colPerBand = cols / bands;
+
         int[] luma = new int[h * cols];
         int[] band = new int[h * bands];
         int[] var = new int[h];
+
         System.arraycopy(pageLuma, startY * cols, luma, 0, h * cols);
-        System.arraycopy(pageBand, startY * bands, band, 0, h * bands);
-        System.arraycopy(pageVar, startY, var, 0, h);
+        for (int y = 0; y < h; y++) {
+            int rowBase = y * cols;
+            int sumVar = 0;
+            for (int c = 1; c < cols; c++) {
+                sumVar += Math.abs(luma[rowBase + c] - luma[rowBase + c - 1]);
+            }
+            var[y] = sumVar / (cols - 1);
+            int bBase = y * bands;
+            for (int b = 0; b < bands; b++) {
+                int s = 0;
+                for (int c = b * colPerBand; c < (b + 1) * colPerBand; c++) {
+                    s += luma[rowBase + c];
+                }
+                band[bBase + b] = s / colPerBand;
+            }
+        }
         return new StitchEngine.FrameFeature(h, luma, band, var);
     }
 }

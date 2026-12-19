@@ -17,7 +17,6 @@ public class CaptureActionButton extends View {
     public static final int ICON_LONG_SHOT = 2;
     public static final int ICON_CANCEL = 3;
     public static final int ICON_CONFIRM = 4;
-    public static final int ICON_CAPTURE = 5;
     public static final int ICON_UNDO = 6;
     public static final int ICON_PIN = 7;
     public static final int ICON_SAVE_AS = 8;
@@ -172,21 +171,6 @@ public class CaptureActionButton extends View {
                 iconPath.lineTo(cx, cy + s * 1.04f);
                 iconPath.lineTo(cx + s * 0.42f, cy + s * 0.72f);
                 canvas.drawPath(iconPath, iconPaint);
-                break;
-            }
-            case ICON_CAPTURE: {
-                iconPaint.setStrokeWidth(strokeNormal);
-                // 相机轮廓 + 镜头圆（手动补截）
-                RectF body = new RectF(cx - s * 0.92f, cy - s * 0.50f, cx + s * 0.92f, cy + s * 0.76f);
-                canvas.drawRoundRect(body, s * 0.24f, s * 0.24f, iconPaint);
-                // 顶部取景凸起
-                iconPath.moveTo(cx - s * 0.44f, cy - s * 0.50f);
-                iconPath.lineTo(cx - s * 0.28f, cy - s * 0.82f);
-                iconPath.lineTo(cx + s * 0.28f, cy - s * 0.82f);
-                iconPath.lineTo(cx + s * 0.44f, cy - s * 0.50f);
-                canvas.drawPath(iconPath, iconPaint);
-                // 中央镜头圆
-                canvas.drawCircle(cx, cy + s * 0.14f, s * 0.36f, iconPaint);
                 break;
             }
             case ICON_UNDO: {

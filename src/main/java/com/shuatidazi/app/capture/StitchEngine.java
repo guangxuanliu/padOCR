@@ -6,12 +6,12 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * 长截图无损像素内点拼接引擎（8 分带粗搜 + 逐行内点精配 + 自动剥离固定顶/底白带 + 静态鼠标光标擦除）。
+ * 长截图无损像素内点拼接引擎（内容加权多带粗搜 + 逐行内点精配 + 稀疏文字/长空白跨区续接 + 自动剥离固定顶/底栏 + 静态鼠标光标擦除）。
  * 纯静态算法，核心匹配与裁缝方法可直接在本地 JVM 单元测试中回归验证。
  */
 public final class StitchEngine {
-    public static final int SAMPLE_COLS = 64;
-    public static final int BANDS = 8;
+    public static final int SAMPLE_COLS = 96;
+    public static final int BANDS = 12;
 
     private StitchEngine() {}
 
@@ -110,19 +110,51 @@ public final class StitchEngine {
         }
     }
 
-    // ---- 高精度无损像素内点拼接算法（8分带粗搜 + 逐行内点精配 + 自动剥离固定顶/底白带） ----
+    // ---- 高精度无损像素内点拼接算法（内容加权多带粗搜 + 逐行内点精配 + 稀疏文字/长空白跨区续接） ----
 
     public static class FrameFeature {
         public final int height;
         public final int[] lumaGrid;     // height * SAMPLE_COLS (0..255)
         public final int[] bandProfile;  // height * BANDS (0..255)
         public final int[] rowVariance;  // height: 每行水平相邻亮度差均值
+        public final int[] rowMeanLuma;  // height: 每行平均亮度 (0..255)
+        public final int[] rowContrast;  // height: 每行 maxLuma - minLuma (0..255)
+        public final boolean[] contentRow; // height: 是否包含真实文字/图形/分隔线特征
 
         public FrameFeature(int height, int[] lumaGrid, int[] bandProfile, int[] rowVariance) {
             this.height = height;
             this.lumaGrid = lumaGrid;
             this.bandProfile = bandProfile;
             this.rowVariance = rowVariance;
+            this.rowMeanLuma = new int[height];
+            this.rowContrast = new int[height];
+            this.contentRow = new boolean[height];
+
+            for (int y = 0; y < height; y++) {
+                int off = y * SAMPLE_COLS;
+                int sum = 0;
+                int minL = 255;
+                int maxL = 0;
+                for (int c = 0; c < SAMPLE_COLS; c++) {
+                    int lum = lumaGrid[off + c];
+                    sum += lum;
+                    if (lum < minL) minL = lum;
+                    if (lum > maxL) maxL = lum;
+                }
+                rowMeanLuma[y] = sum / SAMPLE_COLS;
+                rowContrast[y] = maxL - minL;
+            }
+            boolean[] hasHoriz = new boolean[height];
+            for (int y = 0; y < height; y++) {
+                hasHoriz[y] = (rowVariance[y] >= 3) || (rowContrast[y] >= 24);
+            }
+            for (int y = 0; y < height; y++) {
+                // 仅在纯色分隔线/色块边界按垂直跳变标记内容行，避免将紧邻正文的纯白空白行误标为内容行
+                boolean hasVertEdge = !hasHoriz[y] && (
+                        (y > 0 && !hasHoriz[y - 1] && Math.abs(rowMeanLuma[y] - rowMeanLuma[y - 1]) >= 12)
+                                || (y + 1 < height && !hasHoriz[y + 1] && Math.abs(rowMeanLuma[y] - rowMeanLuma[y + 1]) >= 12));
+                contentRow[y] = hasHoriz[y] || hasVertEdge;
+            }
         }
     }
 
@@ -132,8 +164,9 @@ public final class StitchEngine {
         int[] pixels = new int[w * h];
         bmp.getPixels(pixels, 0, w, 0, 0, w, h);
 
-        int xStart = Math.round(w * 0.08f);
-        int xEnd = Math.max(xStart + 1, Math.round(w * 0.88f));
+        // 保留左侧题号/选项区（2% 起），仅避开最右侧 6% 滚动条区域
+        int xStart = Math.round(w * 0.02f);
+        int xEnd = Math.max(xStart + 1, Math.round(w * 0.94f));
         int span = xEnd - xStart;
         int[] xs = new int[SAMPLE_COLS];
         for (int c = 0; c < SAMPLE_COLS; c++) {
@@ -204,15 +237,40 @@ public final class StitchEngine {
         }
     }
 
+    public static class BlankBridgeResult {
+        public final boolean isPureBlankPassThrough;
+        public final int bgLuma;
+        public final StitchMatch match;
+        public final int staticTop;
+        public final int staticBot;
+
+        private BlankBridgeResult(boolean isPureBlankPassThrough, int bgLuma,
+                                  StitchMatch match, int staticTop, int staticBot) {
+            this.isPureBlankPassThrough = isPureBlankPassThrough;
+            this.bgLuma = bgLuma;
+            this.match = match;
+            this.staticTop = staticTop;
+            this.staticBot = staticBot;
+        }
+
+        public static BlankBridgeResult passThrough(int bgLuma) {
+            return new BlankBridgeResult(true, bgLuma, null, 0, 0);
+        }
+
+        public static BlankBridgeResult bridged(int bgLuma, StitchMatch match, int staticTop, int staticBot) {
+            return new BlankBridgeResult(false, bgLuma, match, staticTop, staticBot);
+        }
+    }
+
     public static StitchMatch findVerticalScrollOffset(FrameFeature prev, FrameFeature next) {
         int h = prev.height;
-        int minDy = Math.max(12, h / 45);
-        int minOverlap = Math.max(72, h / 6);
+        int minDy = Math.max(8, h / 60);
+        int minOverlap = Math.max(40, h / 14);
         int maxDy = h - minOverlap;
         if (maxDy <= minDy) return null;
 
-        // 1. 全覆盖 8-Band 粗搜索（对固定顶/底栏不敏感：统计内点行比例）
-        final int topK = 10;
+        // 1. 全覆盖内容加权多带粗搜索（防大块空白区假零分挤占候选，同时对固定顶/底栏免疫）
+        final int topK = 16;
         int[] bestDys = new int[topK];
         float[] bestScores = new float[topK];
         for (int i = 0; i < topK; i++) {
@@ -221,12 +279,12 @@ public final class StitchEngine {
         }
 
         for (int dy = minDy; dy <= maxDy; dy += 2) {
-            float score = evaluateBandOffsetRobust(prev.bandProfile, next.bandProfile, h, dy);
+            float score = evaluateBandOffsetRobust(prev, next, dy);
             if (score >= bestScores[topK - 1]) continue;
 
             int replaceIdx = -1;
             for (int i = 0; i < topK; i++) {
-                if (bestDys[i] >= 0 && Math.abs(bestDys[i] - dy) <= 6) {
+                if (bestDys[i] >= 0 && Math.abs(bestDys[i] - dy) <= 5) {
                     replaceIdx = (score < bestScores[i]) ? i : -2;
                     break;
                 }
@@ -257,7 +315,7 @@ public final class StitchEngine {
             }
         }
 
-        // 2. 逐像素 + 逐行 2D 严格内点精配（彻底杜绝错位挤压与误匹配）
+        // 2. 逐像素 + 逐行 2D 严格内点精配（杜绝错位挤压与误匹配）
         StitchMatch best = null;
         for (int i = 0; i < topK; i++) {
             int center = bestDys[i];
@@ -275,7 +333,63 @@ public final class StitchEngine {
     }
 
     /**
-     * 鲁棒粗搜：使用截断行误差（对顶部/底部固定栏免疫），快速筛出候选偏移。
+     * 内容加权鲁棒粗搜：
+     * 1. 截断单行误差，避免固定顶/底栏淹没真实重叠区；
+     * 2. 重点考核内容行对齐度，纯空白互相对齐直接重罚，避免空白区假零分挤出真实偏移。
+     */
+    public static float evaluateBandOffsetRobust(FrameFeature prev, FrameFeature next, int dy) {
+        int h = prev.height;
+        int overlap = h - dy;
+        long clippedDiffSum = 0;
+        int matchedRows = 0;
+        int totalRows = 0;
+
+        long contentDiffSum = 0;
+        int matchedContentRows = 0;
+        int contentRows = 0;
+
+        int[] prevBand = prev.bandProfile;
+        int[] nextBand = next.bandProfile;
+        boolean[] prevContent = prev.contentRow;
+        boolean[] nextContent = next.contentRow;
+
+        for (int y = 0; y < overlap; y += 2) {
+            int offP = (y + dy) * BANDS;
+            int offN = y * BANDS;
+            int rowDiff = 0;
+            for (int b = 0; b < BANDS; b++) {
+                rowDiff += Math.abs(prevBand[offP + b] - nextBand[offN + b]);
+            }
+            int rowMad = rowDiff / BANDS;
+            clippedDiffSum += Math.min(30, rowMad);
+            if (rowMad <= 6) matchedRows++;
+            totalRows++;
+
+            if (prevContent[y + dy] || nextContent[y]) {
+                contentRows++;
+                contentDiffSum += Math.min(35, rowMad);
+                if (rowMad <= 8) matchedContentRows++;
+            }
+        }
+        if (totalRows == 0) return 999f;
+
+        float avgClipped = (float) clippedDiffSum / totalRows;
+        if (contentRows < 3) {
+            return 900f + avgClipped;
+        }
+        float matchRatio = (float) matchedRows / totalRows;
+        float avgContentDiff = (float) contentDiffSum / contentRows;
+        float contentMatchRatio = (float) matchedContentRows / contentRows;
+        float score = avgClipped * 0.45f + (1f - matchRatio) * 14f
+                + avgContentDiff * 0.55f + (1f - contentMatchRatio) * 26f;
+        if (matchedContentRows < 3) {
+            score += 30f;
+        }
+        return score;
+    }
+
+    /**
+     * 兼容旧签名的鲁棒粗搜接口。
      */
     public static float evaluateBandOffsetRobust(int[] prevBand, int[] nextBand, int h, int dy) {
         int overlap = h - dy;
@@ -291,7 +405,6 @@ public final class StitchEngine {
                 rowDiff += Math.abs(prevBand[offP + b] - nextBand[offN + b]);
             }
             int rowMad = rowDiff / BANDS;
-            // 单行误差上限截断在 30，避免固定底栏的大误差淹没真实重叠区
             clippedDiffSum += Math.min(30, rowMad);
             if (rowMad <= 6) matchedRows++;
             totalRows++;
@@ -305,12 +418,12 @@ public final class StitchEngine {
     /**
      * 严格 2D 无损内点验证：
      * 1. 逐行找出连续一致的滚动重叠区间 [matchStartNext, matchEndNext]（自动排除固定顶栏/底白带）；
-     * 2. 在该区间内校验：文字内容行数量、像素精确一致率 >= 91%、文字行像素一致率 >= 84%、NCC >= 0.94、MAD <= 5.5。
+     * 2. 同时计算全局 NCC 与内容行 NCC：大面积留白 + 少量文字时不被空白稀释方差，小重叠时自动提高验收门槛。
      */
     public static StitchMatch evaluate2DOffsetStrict(FrameFeature prev, FrameFeature next, int dy) {
         int h = prev.height;
         int overlap = h - dy;
-        if (overlap < 60) return null;
+        if (overlap < 36) return null;
 
         boolean[] inlier = new boolean[overlap];
         for (int y = 0; y < overlap; y++) {
@@ -320,7 +433,7 @@ public final class StitchEngine {
             for (int c = 0; c < SAMPLE_COLS; c++) {
                 rowDiff += Math.abs(prev.lumaGrid[offP + c] - next.lumaGrid[offN + c]);
             }
-            inlier[y] = (rowDiff <= SAMPLE_COLS * 7); // 单行平均亮度差 <= 7
+            inlier[y] = (rowDiff <= SAMPLE_COLS * 9); // 单行平均亮度差 <= 9（兼容子像素抗锯齿）
         }
 
         // 查找最长连续内点段（允许最多 4 行连续噪声，例如鼠标指针或闪烁光标）
@@ -355,7 +468,9 @@ public final class StitchEngine {
             }
         }
 
-        int minRun = Math.max(52, overlap / 3);
+        int minRun = (overlap < 72)
+                ? Math.max(30, overlap - 10)
+                : Math.max(44, overlap / 4);
         if (bestLen < minRun || bestStart < 0) return null;
 
         long sumDiff = 0;
@@ -363,6 +478,10 @@ public final class StitchEngine {
         long sumAA = 0, sumBB = 0, sumAB = 0;
         int exactPixels = 0;
         int totalPixels = 0;
+
+        long cSumDiff = 0;
+        long cSumA = 0, cSumB = 0;
+        long cSumAA = 0, cSumBB = 0, cSumAB = 0;
         int contentExactPixels = 0;
         int contentTotalPixels = 0;
         int contentRows = 0;
@@ -370,7 +489,7 @@ public final class StitchEngine {
         for (int y = bestStart; y <= bestEnd; y++) {
             int offP = (y + dy) * SAMPLE_COLS;
             int offN = y * SAMPLE_COLS;
-            boolean isContentRow = (prev.rowVariance[y + dy] >= 6 || next.rowVariance[y] >= 6);
+            boolean isContentRow = prev.contentRow[y + dy] || next.contentRow[y];
             if (isContentRow) contentRows++;
             for (int c = 0; c < SAMPLE_COLS; c++) {
                 int a = prev.lumaGrid[offP + c];
@@ -382,38 +501,208 @@ public final class StitchEngine {
                 sumAA += (long) a * a;
                 sumBB += (long) b * b;
                 sumAB += (long) a * b;
-                if (d <= 8) exactPixels++;
+                if (d <= 10) exactPixels++;
                 totalPixels++;
                 if (isContentRow) {
-                    if (d <= 12) contentExactPixels++;
+                    cSumDiff += d;
+                    cSumA += a;
+                    cSumB += b;
+                    cSumAA += (long) a * a;
+                    cSumBB += (long) b * b;
+                    cSumAB += (long) a * b;
+                    if (d <= 14) contentExactPixels++;
                     contentTotalPixels++;
                 }
             }
         }
 
-        // 必须包含足够的真实文字/图形内容行，杜绝纯白留白区误匹配
-        if (totalPixels == 0 || contentRows < 8 || contentTotalPixels == 0) return null;
+        boolean smallOverlap = (overlap < 80 || bestLen < 60);
+        int minContentRows = smallOverlap ? 8 : 6;
+        if (totalPixels == 0 || contentRows < minContentRows || contentTotalPixels == 0) return null;
 
         float mad = (float) sumDiff / totalPixels;
         float exactRatio = (float) exactPixels / totalPixels;
+        float contentMad = (float) cSumDiff / contentTotalPixels;
         float contentExactRatio = (float) contentExactPixels / contentTotalPixels;
 
         double meanA = (double) sumA / totalPixels;
         double meanB = (double) sumB / totalPixels;
         double varA = (double) sumAA / totalPixels - meanA * meanA;
         double varB = (double) sumBB / totalPixels - meanB * meanB;
-        if (varA < 8.0 || varB < 8.0) return null;
+        boolean hasGlobalVar = (varA >= 8.0 && varB >= 8.0);
+        float globalNcc = -1f;
+        if (hasGlobalVar) {
+            double cov = (double) sumAB / totalPixels - meanA * meanB;
+            globalNcc = (float) (cov / Math.sqrt(varA * varB));
+        }
 
-        double cov = (double) sumAB / totalPixels - meanA * meanB;
-        float ncc = (float) (cov / Math.sqrt(varA * varB));
+        double cMeanA = (double) cSumA / contentTotalPixels;
+        double cMeanB = (double) cSumB / contentTotalPixels;
+        double cVarA = (double) cSumAA / contentTotalPixels - cMeanA * cMeanA;
+        double cVarB = (double) cSumBB / contentTotalPixels - cMeanB * cMeanB;
+        boolean hasContentVar = (cVarA >= 10.0 && cVarB >= 10.0);
+        float contentNcc = -1f;
+        if (hasContentVar) {
+            double cCov = (double) cSumAB / contentTotalPixels - cMeanA * cMeanB;
+            contentNcc = (float) (cCov / Math.sqrt(cVarA * cVarB));
+        }
 
-        // 严格无损数字截图验收标准：确保 0 像素误差对齐，不把文字挤在一起
-        if (mad > 5.5f || ncc < 0.94f || exactRatio < 0.91f || contentExactRatio < 0.84f) {
+        if (!hasGlobalVar && !hasContentVar) return null;
+
+        float minNcc = smallOverlap ? 0.95f : 0.93f;
+        float maxMad = smallOverlap ? 5.0f : 6.0f;
+        float maxContentMad = smallOverlap ? 7.0f : 8.5f;
+        float minExact = smallOverlap ? 0.92f : 0.90f;
+        float minContentExact = smallOverlap ? 0.86f : 0.82f;
+
+        float effectiveNcc;
+        if (hasGlobalVar && hasContentVar) {
+            if (globalNcc < minNcc || contentNcc < minNcc - 0.02f) return null;
+            effectiveNcc = Math.min(globalNcc, contentNcc);
+        } else if (hasContentVar) {
+            // 大面积纯白留白 + 少量文字时，全局方差被空白稀释，改用内容行严格 NCC 验收
+            if (contentNcc < Math.max(0.94f, minNcc) || contentMad > 6.0f) return null;
+            effectiveNcc = contentNcc;
+        } else {
+            if (globalNcc < minNcc) return null;
+            effectiveNcc = globalNcc;
+        }
+
+        if (mad > maxMad || contentMad > maxContentMad
+                || exactRatio < minExact || contentExactRatio < minContentExact) {
             return null;
         }
 
-        float score = mad + (1f - ncc) * 60f + (1f - contentExactRatio) * 30f;
+        float score = mad * 0.4f + contentMad * 0.6f
+                + (1f - effectiveNcc) * 60f
+                + (1f - contentExactRatio) * 30f
+                + (smallOverlap ? 1.5f : 0f);
         return new StitchMatch(dy, bestStart, bestEnd, score);
+    }
+
+    /**
+     * 长空白区无缝跨区续接（仅在常规像素匹配返回 null 时作为兜底调用）：
+     * 1. 若 next 整帧为与 prev 底部同色的纯空白区，返回 passThrough，提示继续滚动而不报错；
+     * 2. 若 prev 底部与 next 顶部存在同色大空白区（且满足无损安全条件：有可信系统滚动量、经过纯白中间帧，或空白带合计 >= 半屏），
+     *    在纯空白带内部无痕对接，绝不吞掉正常正文段落。
+     */
+    public static BlankBridgeResult tryBlankBridgeDown(
+            FrameFeature prev, FrameFeature next,
+            int scrollDeltaYHint, boolean passedIntermediateBlank, int prevBridgeBgLuma) {
+        if (prev == null || next == null || prev.height != next.height) return null;
+        int h = prev.height;
+        if (h < 80) return null;
+        if (scrollDeltaYHint < 0) return null; // 明确向上滚动时不触发向下跨空白拼接
+
+        // 1. 识别选区顶部/底部可能存在的静态固定栏（仅在含真实非空白纹理且逐行一致时视作固定栏）
+        int maxStatic = h / 4;
+        int staticTop = 0;
+        for (int y = 0; y < maxStatic; y++) {
+            if (computeRowMad(prev, y, next, y) > 6) break;
+            if (prev.rowContrast[y] >= 18 || prev.rowVariance[y] >= 3) {
+                staticTop = y + 1;
+            }
+        }
+        int staticBot = 0;
+        for (int y = h - 1; y >= h - maxStatic; y--) {
+            if (computeRowMad(prev, y, next, y) > 6) break;
+            if (prev.rowContrast[y] >= 18 || prev.rowVariance[y] >= 3) {
+                staticBot = h - y;
+            }
+        }
+
+        int effTop = staticTop;
+        int effBot = h - staticBot;
+        int effH = effBot - effTop;
+        if (effH < 80) return null;
+
+        // 2. 测量 prev 底部连续纯空白带与 next 顶部连续纯空白带
+        int prevBg = prev.rowMeanLuma[effBot - 1];
+        int prevTrailingBlank = 0;
+        for (int y = effBot - 1; y >= effTop; y--) {
+            if (!isUniformBlankRow(prev, y, prevBg)) break;
+            prevTrailingBlank++;
+        }
+
+        int nextBg = next.rowMeanLuma[effTop];
+        int nextLeadingBlank = 0;
+        for (int y = effTop; y < effBot; y++) {
+            if (!isUniformBlankRow(next, y, nextBg)) break;
+            nextLeadingBlank++;
+        }
+
+        if (prevTrailingBlank <= 0 || nextLeadingBlank <= 0) return null;
+        if (Math.abs(prevBg - nextBg) > 8) return null;
+
+        // 3. 若 next 有效滚动区整屏均为同色纯空白，标记已进入空白过渡区，保持锚点等待下文出现
+        boolean nextAllBlank = (nextLeadingBlank >= effH - 8);
+        if (nextAllBlank) {
+            if (prevTrailingBlank >= Math.max(24, effH / 16)) {
+                return BlankBridgeResult.passThrough(prevBg);
+            }
+            return null;
+        }
+
+        // 4. 确认 next 在空白带之后确实出现了新的非空白内容
+        int nextContentRows = 0;
+        for (int y = effTop + nextLeadingBlank; y < effBot; y++) {
+            if (next.contentRow[y]) nextContentRows++;
+        }
+        if (nextContentRows < 6) return null;
+
+        int chosenDy = -1;
+        int overlapInBlank = Math.min(prevTrailingBlank, nextLeadingBlank);
+
+        // 规则 1：系统无障碍滚动增量可用，且该偏移下的整个重叠区均落入同色纯空白带
+        if (scrollDeltaYHint >= 20 && scrollDeltaYHint <= effH - 16) {
+            int hintOverlap = effH - scrollDeltaYHint;
+            if (hintOverlap <= prevTrailingBlank && hintOverlap <= nextLeadingBlank) {
+                chosenDy = scrollDeltaYHint;
+                overlapInBlank = hintOverlap;
+            }
+        }
+
+        // 规则 2：已经观测到中间纯白过渡帧，且下文顶边仍在选区内（顶部保留同色空白边距）
+        if (chosenDy < 0 && passedIntermediateBlank && Math.abs(prevBridgeBgLuma - prevBg) <= 8) {
+            if (prevTrailingBlank >= Math.max(24, effH / 16)
+                    && nextLeadingBlank >= Math.max(10, effH / 36)) {
+                chosenDy = effH - overlapInBlank;
+            }
+        }
+
+        // 规则 3：两帧直接跨越超长空白带（合计 >= 半屏且至少一侧 >= 1/3 屏），安全无损对接
+        if (chosenDy < 0) {
+            int minEdge = Math.max(24, effH / 20);
+            if (prevTrailingBlank >= minEdge
+                    && nextLeadingBlank >= minEdge
+                    && (prevTrailingBlank + nextLeadingBlank) >= Math.max(120, effH / 2)
+                    && Math.max(prevTrailingBlank, nextLeadingBlank) >= Math.max(80, effH / 3)) {
+                chosenDy = effH - overlapInBlank;
+            }
+        }
+
+        if (chosenDy < 16 || chosenDy >= effH) return null;
+
+        int matchStartNext = effTop;
+        int matchEndNext = Math.min(effBot - 1, effTop + Math.max(1, overlapInBlank) - 1);
+        StitchMatch match = new StitchMatch(chosenDy, matchStartNext, matchEndNext, 0.5f);
+        return BlankBridgeResult.bridged(prevBg, match, staticTop, staticBot);
+    }
+
+    private static boolean isUniformBlankRow(FrameFeature f, int y, int refBgLuma) {
+        return !f.contentRow[y]
+                && f.rowContrast[y] < 18
+                && Math.abs(f.rowMeanLuma[y] - refBgLuma) <= 6;
+    }
+
+    private static int computeRowMad(FrameFeature a, int yA, FrameFeature b, int yB) {
+        int offA = yA * SAMPLE_COLS;
+        int offB = yB * SAMPLE_COLS;
+        int diff = 0;
+        for (int c = 0; c < SAMPLE_COLS; c++) {
+            diff += Math.abs(a.lumaGrid[offA + c] - b.lumaGrid[offB + c]);
+        }
+        return diff / SAMPLE_COLS;
     }
 
     /**

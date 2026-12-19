@@ -39,7 +39,6 @@ public class AboutActivity extends Activity {
                     {"R", "结束并进入图片处理"},
                     {"P", "结束并贴图置顶"},
                     {"C / S", "结束并保存复制"},
-                    {"Space", "手动补截当前一帧"},
                     {"Z / Ctrl+Z", "撤回上一帧拼接"},
                     {"Esc", "取消长截图"}
             },

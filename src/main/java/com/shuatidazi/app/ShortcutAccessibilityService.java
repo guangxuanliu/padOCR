@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.ColorSpace;
+import android.graphics.Rect;
 import android.hardware.HardwareBuffer;
 import android.os.Build;
 import android.os.Bundle;
@@ -23,6 +24,7 @@ import android.widget.Toast;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
+import java.util.concurrent.Executor;
 
 public class ShortcutAccessibilityService extends AccessibilityService {
     private static volatile ShortcutAccessibilityService instance;
@@ -60,26 +62,49 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         return true;
     }
 
-    public static void captureScreenForLongShot(final LongShotCallback callback) {
+    public static void captureScreenForLongShot(
+            final Rect cropRectPx,
+            final Executor callbackExecutor,
+            final LongShotCallback callback) {
         ShortcutAccessibilityService svc = instance;
         if (svc == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             if (callback != null) callback.onFailed(-1);
             return;
         }
-        svc.takeScreenshot(Display.DEFAULT_DISPLAY, svc.getMainExecutor(), new TakeScreenshotCallback() {
+        Executor exec = (callbackExecutor != null) ? callbackExecutor : svc.getMainExecutor();
+        final Rect cropCopy = (cropRectPx != null) ? new Rect(cropRectPx) : null;
+        svc.takeScreenshot(Display.DEFAULT_DISPLAY, exec, new TakeScreenshotCallback() {
             @Override
             public void onSuccess(ScreenshotResult screenshot) {
                 HardwareBuffer buffer = screenshot.getHardwareBuffer();
                 ColorSpace colorSpace = screenshot.getColorSpace();
-                Bitmap swBmp = null;
+                Bitmap outBmp = null;
                 try {
                     Bitmap hwBmp = Bitmap.wrapHardwareBuffer(buffer, colorSpace);
                     if (hwBmp != null) {
-                        swBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false);
+                        Bitmap swBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false);
                         hwBmp.recycle();
+                        if (swBmp != null) {
+                            if (cropCopy != null) {
+                                int bw = swBmp.getWidth();
+                                int bh = swBmp.getHeight();
+                                int l = Math.max(0, Math.min(bw - 1, cropCopy.left));
+                                int t = Math.max(0, Math.min(bh - 1, cropCopy.top));
+                                int r = Math.max(l + 1, Math.min(bw, cropCopy.right));
+                                int b = Math.max(t + 1, Math.min(bh, cropCopy.bottom));
+                                int cw = r - l;
+                                int ch = b - t;
+                                if (cw >= 10 && ch >= 10) {
+                                    outBmp = Bitmap.createBitmap(swBmp, l, t, cw, ch);
+                                }
+                                swBmp.recycle();
+                            } else {
+                                outBmp = swBmp;
+                            }
+                        }
                     }
                 } catch (Exception e) {
-                    swBmp = null;
+                    outBmp = null;
                 } finally {
                     try {
                         buffer.close();
@@ -87,10 +112,10 @@ public class ShortcutAccessibilityService extends AccessibilityService {
                     }
                 }
                 if (callback != null) {
-                    if (swBmp != null) callback.onCaptured(swBmp);
+                    if (outBmp != null) callback.onCaptured(outBmp);
                     else callback.onFailed(-2);
-                } else if (swBmp != null) {
-                    swBmp.recycle();
+                } else if (outBmp != null) {
+                    outBmp.recycle();
                 }
             }
 
@@ -186,10 +211,18 @@ public class ShortcutAccessibilityService extends AccessibilityService {
             case AccessibilityEvent.TYPE_TOUCH_INTERACTION_END:
             case AccessibilityEvent.TYPE_VIEW_CLICKED:
             case AccessibilityEvent.TYPE_VIEW_LONG_CLICKED:
-            case AccessibilityEvent.TYPE_VIEW_SCROLLED:
                 HealthReminder.onInteraction();
-                LongScreenshotManager.onScrollEvent();
+                LongScreenshotManager.onScrollEvent(0);
                 break;
+            case AccessibilityEvent.TYPE_VIEW_SCROLLED: {
+                HealthReminder.onInteraction();
+                int scrollDeltaY = 0;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    scrollDeltaY = event.getScrollDeltaY();
+                }
+                LongScreenshotManager.onScrollEvent(scrollDeltaY);
+                break;
+            }
             case AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED:
             case AccessibilityEvent.TYPE_VIEW_FOCUSED:
                 HealthReminder.onInteraction();
@@ -237,7 +270,7 @@ public class ShortcutAccessibilityService extends AccessibilityService {
                     + " dockPick=" + PhraseDockManager.isKeyboardPickActive());
         }
 
-        // 长截图模式下的快捷键：与普通截图保持一致（Esc/返回 取消、Enter 提取、R 处理、C/S 保存复制、Space 补截、Z/Ctrl+Z 撤回）
+        // 长截图模式下的快捷键：与普通截图保持一致（Esc/返回 取消、Enter 提取、R 处理、P 贴图、N/Shift+S 命名保存、C/S 保存复制、Z/Ctrl+Z 撤回）
         if (LongScreenshotManager.isActive()) {
             if (isEscOrBack) {
                 if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
@@ -292,13 +325,6 @@ public class ShortcutAccessibilityService extends AccessibilityService {
                     && !event.isAltPressed() && !event.isShiftPressed()) {
                 if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                     LongScreenshotManager.undoFromShortcut();
-                }
-                return true;
-            }
-            if (keyCode == KeyEvent.KEYCODE_SPACE
-                    && !event.isAltPressed() && !event.isCtrlPressed() && !event.isShiftPressed()) {
-                if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-                    LongScreenshotManager.manualCaptureFromShortcut();
                 }
                 return true;
             }
