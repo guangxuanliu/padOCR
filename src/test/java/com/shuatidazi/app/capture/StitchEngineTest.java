@@ -282,6 +282,34 @@ public class StitchEngineTest {
         assertEquals(360, res.match.dy);
     }
 
+    @Test
+    public void testComputeFrameMadExcludingRowsIgnoresOverlayAndDetectsScroll() {
+        int h = 600;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int[][] page = buildRichPage(h + 80);
+        int[] base = new int[h * cols];
+        int[] sameWithOverlay = new int[h * cols];
+        int[] scrolledWithOverlay = new int[h * cols];
+        System.arraycopy(page[0], 0, base, 0, h * cols);
+        System.arraycopy(page[0], 0, sameWithOverlay, 0, h * cols);
+        System.arraycopy(page[0], 40 * cols, scrolledWithOverlay, 0, h * cols);
+
+        // 在底部 [460, 580) 模拟暗色悬浮工具栏遮挡
+        for (int y = 460; y < 580; y++) {
+            Arrays.fill(sameWithOverlay, y * cols, (y + 1) * cols, 30);
+            Arrays.fill(scrolledWithOverlay, y * cols, (y + 1) * cols, 30);
+        }
+
+        float madUnchanged = StitchEngine.computeFrameMadExcludingRows(base, sameWithOverlay, h, 450, 590);
+        assertTrue("仅工具栏区域有差异时，未遮挡区 MAD 应为 0", madUnchanged >= 0f && madUnchanged < 0.1f);
+
+        float madScrolled = StitchEngine.computeFrameMadExcludingRows(base, scrolledWithOverlay, h, 450, 590);
+        assertTrue("页面实际滚动时，未遮挡区 MAD 应显著超过阈值", madScrolled > 10f);
+
+        float madTooCovered = StitchEngine.computeFrameMadExcludingRows(base, sameWithOverlay, h, 0, h - 10);
+        assertEquals(-1f, madTooCovered, 0.001f);
+    }
+
     private static int[][] buildRichPage(int totalH) {
         int cols = StitchEngine.SAMPLE_COLS;
         int[] pageLuma = new int[totalH * cols];

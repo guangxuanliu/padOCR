@@ -209,10 +209,15 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         switch (event.getEventType()) {
             case AccessibilityEvent.TYPE_TOUCH_INTERACTION_START:
             case AccessibilityEvent.TYPE_TOUCH_INTERACTION_END:
+                HealthReminder.onInteraction();
+                LongScreenshotManager.onInteractionHint();
+                break;
             case AccessibilityEvent.TYPE_VIEW_CLICKED:
             case AccessibilityEvent.TYPE_VIEW_LONG_CLICKED:
                 HealthReminder.onInteraction();
-                LongScreenshotManager.onScrollEvent(0);
+                if (!getPackageName().equals(event.getPackageName())) {
+                    LongScreenshotManager.onInteractionHint();
+                }
                 break;
             case AccessibilityEvent.TYPE_VIEW_SCROLLED: {
                 HealthReminder.onInteraction();

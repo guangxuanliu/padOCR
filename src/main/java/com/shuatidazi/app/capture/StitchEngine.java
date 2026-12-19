@@ -223,6 +223,36 @@ public final class StitchEngine {
         return count == 0 ? 255f : (float) diffSum / count;
     }
 
+    /**
+     * 计算两帧亮度网格在未遮挡区域的平均绝对差（跳过 [excludeTop, excludeBottom) 行区间）。
+     * 用于悬浮工具栏与截屏选区重叠时的“无隐藏变更探测”，避免空闲轮询导致工具栏反复闪烁。
+     * 若未遮挡行数不足，返回 -1f。
+     */
+    public static float computeFrameMadExcludingRows(
+            int[] a, int[] b, int h, int excludeTop, int excludeBottom) {
+        if (a == null || b == null || h <= 0) return -1f;
+        int exTop = Math.max(0, Math.min(h, excludeTop));
+        int exBot = Math.max(exTop, Math.min(h, excludeBottom));
+        int uncoveredRows = h - (exBot - exTop);
+        if (uncoveredRows < Math.max(16, h / 8)) {
+            return -1f;
+        }
+        int rowStep = Math.max(1, uncoveredRows / 48);
+        long diffSum = 0;
+        long count = 0;
+        int seen = 0;
+        for (int y = 0; y < h; y++) {
+            if (y >= exTop && y < exBot) continue;
+            if ((seen++ % rowStep) != 0) continue;
+            int off = y * SAMPLE_COLS;
+            for (int c = 0; c < SAMPLE_COLS; c++) {
+                diffSum += Math.abs(a[off + c] - b[off + c]);
+                count++;
+            }
+        }
+        return count == 0 ? -1f : (float) diffSum / count;
+    }
+
     public static class StitchMatch {
         public final int dy;
         public final int matchStartNext; // 已验证连续匹配区在 next 中的起始行
