@@ -6,4 +6,6 @@
     <string name="widget_desc">桌面倒数日（标准 2×2）</string>
     <string name="widget_desc_small">桌面倒数日（紧凑 2×1）</string>
     <string name="widget_desc_wide">桌面倒数日（宽屏 4×2）</string>
+    <string name="widget_desc_review">艾宾浩斯今日复习日期（宽卡片 4×2）</string>
+    <string name="widget_desc_review_compact">艾宾浩斯今日复习日期（紧凑条 4×1）</string>
 </resources>

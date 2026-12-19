@@ -7,6 +7,7 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -17,6 +18,11 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.shuatidazi.app.review.EbbinghausCalendar;
+
+import java.util.List;
+import java.util.TreeMap;
+
 /** 应用首页：备考仪表盘（星标主目标 + 备考进度 + 今日专注与目标进度）+ 权限向导 + 现代开关 + 双栏平板适配。 */
 public class HomeActivity extends Activity {
     private LinearLayout dashboardContainer;
@@ -25,6 +31,7 @@ public class HomeActivity extends Activity {
     private Switch swAltA;
     private Switch swPhraseDock;
     private TextView tvVocabMenuSub;
+    private TextView tvReviewMenuSub;
     private boolean syncingUi = false;
     private boolean autoReboundTried = false;
     private int a11yPollCount = 0;
@@ -105,6 +112,10 @@ public class HomeActivity extends Activity {
         menu.addView(divider());
         menu.addView(menuRow("⏳", "倒数日", "星标主目标 · 备考进度 · 桌面小部件", CountdownActivity.class));
         menu.addView(divider());
+        View reviewRow = menuRow("📅", "艾宾浩斯复习", "今日回看日期 · 可选模块备忘 · 桌面小部件", ReviewCalendarActivity.class);
+        tvReviewMenuSub = (TextView) reviewRow.getTag();
+        menu.addView(reviewRow);
+        menu.addView(divider());
         menu.addView(menuRow("ℹ️", "关于与快捷键", "快捷键速查 · 手势说明 · 版本信息", AboutActivity.class));
 
         if (twoCol) {
@@ -151,6 +162,9 @@ public class HomeActivity extends Activity {
         renderDashboard();
         renderPermissions();
         refreshVocabSummary();
+        refreshReviewSummary();
+        ReviewWidgetProvider.refreshAll(this);
+        ReviewReminderReceiver.reschedule(this);
         PhraseDockManager.syncWithPreference(getApplicationContext());
     }
 
@@ -163,6 +177,17 @@ public class HomeActivity extends Activity {
         } else {
             tvVocabMenuSub.setText("英语发音 · 遮挡自测 · 导出 CSV/Markdown");
         }
+    }
+
+    private void refreshReviewSummary() {
+        if (tvReviewMenuSub == null) return;
+        List<EbbinghausCalendar.ReviewDateEntry> entries = ReviewCalendarStore.todayReviewDates(this);
+        if (entries.isEmpty()) {
+            tvReviewMenuSub.setText("今天是本轮起点 · 明天起按曲线提示回看日期");
+            return;
+        }
+        String line = EbbinghausCalendar.formatSummaryLine(entries, " · ");
+        tvReviewMenuSub.setText("今日回看：" + line);
     }
 
     @Override
@@ -416,6 +441,54 @@ public class HomeActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 5));
             gLp.topMargin = UiKit.dp(this, 4);
             card.addView(goalBar, gLp);
+        }
+
+        // 3. 今日艾宾浩斯复习日期紧凑摘要（轻量纯提醒，可开关）
+        ReviewCalendarStore.Config revCfg = ReviewCalendarStore.loadConfig(this);
+        if (revCfg.showOnHome) {
+            View revSep = UiKit.hairline(this, 0);
+            LinearLayout.LayoutParams rSepLp = (LinearLayout.LayoutParams) revSep.getLayoutParams();
+            rSepLp.topMargin = UiKit.dp(this, 10);
+            rSepLp.bottomMargin = UiKit.dp(this, 10);
+            card.addView(revSep);
+
+            String todayRevKey = EbbinghausCalendar.todayKey(System.currentTimeMillis(), revCfg.dayCutoffHour);
+            List<EbbinghausCalendar.ReviewDateEntry> revEntries = EbbinghausCalendar.computeReviewDates(
+                    todayRevKey, revCfg.intervals, revCfg.startDateKey, false);
+            TreeMap<String, String> revMemos = ReviewCalendarStore.loadMemos(this);
+
+            LinearLayout revWrap = new LinearLayout(this);
+            revWrap.setOrientation(LinearLayout.VERTICAL);
+            revWrap.setOnClickListener(v -> startActivity(new Intent(this, ReviewCalendarActivity.class)));
+
+            LinearLayout revHead = new LinearLayout(this);
+            revHead.setOrientation(LinearLayout.HORIZONTAL);
+            revHead.setGravity(Gravity.CENTER_VERTICAL);
+            revHead.addView(UiKit.text(this, "📅 今日艾宾浩斯复习", 13.5f, UiKit.textMain(this), true),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            revHead.addView(UiKit.text(this, "查看 ›", 12f, UiKit.blueText(this), true));
+            revWrap.addView(revHead);
+
+            if (revEntries.isEmpty()) {
+                revWrap.addView(UiKit.text(this, "今天是本轮复习第 1 天，明天起将按曲线提示回看日期",
+                        12f, UiKit.textSub(this), false), UiKit.matchWrap(this, 4));
+            } else {
+                TextView tvDates = UiKit.text(this,
+                        EbbinghausCalendar.formatSummaryLine(revEntries, "  ·  "),
+                        13f, UiKit.bluePillText(this), true);
+                tvDates.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 6), UiKit.dp(this, 10), UiKit.dp(this, 6));
+                tvDates.setBackground(UiKit.rounded(this, UiKit.blueSoftBg(this), 8, UiKit.blueSoftStroke(this)));
+                revWrap.addView(tvDates, UiKit.matchWrap(this, 6));
+
+                String memoHint = ReviewCalendarStore.firstMemoHintForEntries(revMemos, revEntries);
+                if (!memoHint.isEmpty()) {
+                    TextView tvMemoHint = UiKit.text(this, "📝 " + memoHint, 11.5f, UiKit.textSub(this), false);
+                    tvMemoHint.setSingleLine(true);
+                    tvMemoHint.setEllipsize(TextUtils.TruncateAt.END);
+                    revWrap.addView(tvMemoHint, UiKit.matchWrap(this, 4));
+                }
+            }
+            card.addView(revWrap);
         }
 
         dashboardContainer.addView(card);

@@ -86,6 +86,7 @@ public final class HealthReminder {
     private static final String S_STAT_ACC = "hr_s_stat_acc";
     private static final String S_NEXT_EYE = "hr_s_next_eye";
     private static final String S_WIDGET_DAY = "hr_widget_refresh_day";
+    private static final String S_REVIEW_WIDGET_DAY = "hr_review_widget_refresh_day";
 
     // ---- 专注统计 key（统一托管于 FocusStatsStore）----
     private static final String STAT_DAY = FocusStatsStore.STAT_DAY;
@@ -306,7 +307,7 @@ public final class HealthReminder {
         applyConfig();
     }
 
-    /** 亮屏或启动时检查是否跨零点，若跨天立即刷新所有倒数日桌面小部件（零耗电）。 */
+    /** 亮屏或启动时检查是否跨零点/换日点，若跨天立即刷新所有桌面小部件（零耗电）。 */
     private static void checkWidgetDayRollover() {
         if (app == null) return;
         try {
@@ -316,6 +317,12 @@ public final class HealthReminder {
             if (!today.equals(last)) {
                 sp.edit().putString(S_WIDGET_DAY, today).apply();
                 CountdownWidgetProvider.refreshAll(app);
+            }
+            String logicalReviewDay = ReviewCalendarStore.todayLogicalKey(app);
+            String lastReviewDay = sp.getString(S_REVIEW_WIDGET_DAY, "");
+            if (!logicalReviewDay.equals(lastReviewDay)) {
+                sp.edit().putString(S_REVIEW_WIDGET_DAY, logicalReviewDay).apply();
+                ReviewWidgetProvider.refreshAll(app);
             }
         } catch (Throwable ignored) {
         }
@@ -889,6 +896,18 @@ public final class HealthReminder {
 
     public static boolean isDndActive() {
         return started && cfg != null && cfg.enabled && state == ST_DND && now() < dndEnd;
+    }
+
+    /** 支持后台冷启动时读取模考免打扰状态（供每日复习通知静默判断使用）。 */
+    public static boolean isDndActive(Context ctx) {
+        if (started && cfg != null) {
+            return cfg.enabled && state == ST_DND && now() < dndEnd;
+        }
+        if (ctx == null) return false;
+        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        return sp.getBoolean(K_ENABLED, false)
+                && sp.getInt(S_STATE, ST_LEARNING) == ST_DND
+                && now() < sp.getLong(S_DND_END, 0L);
     }
 
     public static boolean isLeisureMode() {

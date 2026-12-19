@@ -6,6 +6,8 @@
     <!-- 无障碍看门狗：开机后重新注册定时检查；申请加入电池优化白名单以减少后台被杀 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 可选：仅当用户主动开启「艾宾浩斯每日定时通知」时在 Android 13+ 请求 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 本地数据持久化：卸载重装后自动从公共文档目录恢复配置与倒数日 -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
@@ -65,6 +67,11 @@
         <activity
             android:name=".CountdownActivity"
             android:exported="false"
+            android:theme="@style/AppTheme" />
+        <activity
+            android:name=".ReviewCalendarActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/AppTheme" />
         <activity
             android:name=".VocabActivity"
@@ -140,6 +147,45 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/countdown_widget_wide_info" />
+        </receiver>
+        <receiver
+            android:name=".ReviewWidgetProvider"
+            android:label="艾宾浩斯复习 (4×2)"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/review_widget_info" />
+        </receiver>
+        <receiver
+            android:name=".ReviewWidgetCompactProvider"
+            android:label="艾宾浩斯复习 (4×1)"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/review_widget_compact_info" />
+        </receiver>
+        <receiver
+            android:name=".ReviewReminderReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.shuatidazi.app.EBBINGHAUS_DAILY_NOTIFY" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
         </receiver>
         <receiver
             android:name=".A11yWatchdog$Receiver"

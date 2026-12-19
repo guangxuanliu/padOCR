@@ -384,6 +384,25 @@ public final class LocalDataStore {
         }
         root.put("vocab", vocabArr);
 
+        // 4.6 艾宾浩斯复习日历（配置 + 可选日期备忘）
+        ReviewCalendarStore.Config rc = ReviewCalendarStore.loadConfig(ctx);
+        JSONObject ebObj = new JSONObject();
+        JSONArray ebIntArr = new JSONArray();
+        for (int v : rc.intervals) ebIntArr.put(v);
+        ebObj.put("intervals", ebIntArr);
+        ebObj.put("startDate", rc.startDateKey == null ? "" : rc.startDateKey);
+        ebObj.put("showOnHome", rc.showOnHome);
+        ebObj.put("dayCutoffHour", rc.dayCutoffHour);
+        ebObj.put("notifyEnabled", rc.notifyEnabled);
+        ebObj.put("notifyHour", rc.notifyHour);
+        ebObj.put("notifyMinute", rc.notifyMinute);
+        JSONObject memosObj = new JSONObject();
+        for (Map.Entry<String, String> me : ReviewCalendarStore.loadMemos(ctx).entrySet()) {
+            memosObj.put(me.getKey(), me.getValue());
+        }
+        ebObj.put("memos", memosObj);
+        root.put("ebbinghaus", ebObj);
+
         // 5. 快捷功能开关
         JSONObject prefs = new JSONObject();
         prefs.put("enableAltA", sp.getBoolean(MainActivity.KEY_ENABLE_ALT_A, true));
@@ -623,6 +642,40 @@ public final class LocalDataStore {
                     }
                 }
                 VocabStore.save(ctx, vocabList);
+            }
+
+            // 4.6 艾宾浩斯复习日历（配置 + 可选日期备忘）
+            JSONObject ebObj = root.optJSONObject("ebbinghaus");
+            if (ebObj != null) {
+                ReviewCalendarStore.Config rc = ReviewCalendarStore.defaultConfig();
+                JSONArray intArr = ebObj.optJSONArray("intervals");
+                if (intArr != null && intArr.length() > 0) {
+                    int[] tmp = new int[intArr.length()];
+                    for (int i = 0; i < intArr.length(); i++) {
+                        tmp[i] = intArr.optInt(i, 0);
+                    }
+                    rc.intervals = tmp;
+                }
+                rc.startDateKey = ebObj.optString("startDate", "").trim();
+                rc.showOnHome = ebObj.optBoolean("showOnHome", true);
+                rc.dayCutoffHour = ebObj.optInt("dayCutoffHour",
+                        com.shuatidazi.app.review.EbbinghausCalendar.DEFAULT_DAY_CUTOFF_HOUR);
+                rc.notifyEnabled = ebObj.optBoolean("notifyEnabled", false);
+                rc.notifyHour = ebObj.optInt("notifyHour", 8);
+                rc.notifyMinute = ebObj.optInt("notifyMinute", 30);
+                ReviewCalendarStore.saveConfigInternal(ctx, rc, false);
+
+                JSONObject memosObj = ebObj.optJSONObject("memos");
+                if (memosObj != null) {
+                    TreeMap<String, String> incomingMemos = new TreeMap<>();
+                    Iterator<String> mit = memosObj.keys();
+                    while (mit.hasNext()) {
+                        String k = mit.next();
+                        String v = memosObj.optString(k, "").trim();
+                        if (!v.isEmpty()) incomingMemos.put(k, v);
+                    }
+                    ReviewCalendarStore.saveMemosInternal(ctx, incomingMemos, false);
+                }
             }
 
             // 5. 快捷开关
