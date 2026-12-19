@@ -1,7 +1,10 @@
 package com.shuatidazi.app;
 
+import android.content.ClipData;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
@@ -85,22 +88,48 @@ public final class AiTargetStore {
         return t.label + "（" + t.url + "）";
     }
 
+    /**
+     * 启动指定 AI 目标并优先通过 ACTION_SEND 将文字直达目标 App（如 Gemini/DeepSeek/千问/豆包等原生 App），
+     * 省去手动粘贴；若目标为 PWA/WebAPK 或不支持文字分享接收，则平滑回退到桌面级热切启动（不闪 LOGO）。
+     */
+    public static boolean launchWithText(Context ctx, Target target, String text, String fallbackTip) {
+        if (ctx == null || target == null) return false;
+        if (text != null && !text.trim().isEmpty()) {
+            PackageManager pm = ctx.getPackageManager();
+            String pkg = resolveTargetPackage(pm, target);
+            if (pkg != null && !isWebApkPackage(pkg) && tryDirectShareText(ctx, pm, pkg, text)) {
+                showTip(ctx, "已直达发送到 " + target.label);
+                return true;
+            }
+        }
+        return launch(ctx, target, fallbackTip);
+    }
+
+    /**
+     * 启动指定 AI 目标并优先通过 ACTION_SEND 将图片直达目标 App（如 Gemini/DeepSeek/千问/豆包等原生 App），
+     * 省去手动粘贴；若目标为 PWA/WebAPK 或不支持图片分享接收，则平滑回退到桌面级热切启动（不闪 LOGO）。
+     */
+    public static boolean launchWithImage(Context ctx, Target target, Uri imageUri, String fallbackTip) {
+        if (ctx == null || target == null) return false;
+        if (imageUri != null) {
+            PackageManager pm = ctx.getPackageManager();
+            String pkg = resolveTargetPackage(pm, target);
+            if (pkg != null && !isWebApkPackage(pkg) && tryDirectShareImage(ctx, pm, pkg, imageUri)) {
+                showTip(ctx, "已直达发送图片到 " + target.label);
+                return true;
+            }
+        }
+        return launch(ctx, target, fallbackTip);
+    }
+
     /** 启动指定 AI 目标（优先精确包名 → 模糊匹配已安装 PWA/App → 网页 URL 兜底）。 */
     public static boolean launch(Context ctx, Target target, String copiedTip) {
         if (ctx == null || target == null) return false;
         PackageManager pm = ctx.getPackageManager();
 
-        // 1. 若配置了明确包名，优先直接启动 App
-        if (!target.packageName.isEmpty()) {
-            if (tryLaunchPackage(ctx, pm, target.packageName)) {
-                showTip(ctx, copiedTip != null ? copiedTip : ("已复制，去 " + target.label + " 粘贴即可"));
-                return true;
-            }
-        }
-
-        // 2. 针对常见 AI / PWA（如 Google AI Studio WebAPK、不同渠道包名的千问/DeepSeek/Gemini），按应用名模糊匹配一次
-        String matchedPkg = findMatchingLauncherPackage(pm, target);
-        if (matchedPkg != null && tryLaunchPackage(ctx, pm, matchedPkg)) {
+        // 1 & 2. 精确包名或模糊匹配已安装 PWA/App，以与系统桌面图标完全一致的 Intent 唤起
+        String resolvedPkg = resolveTargetPackage(pm, target);
+        if (resolvedPkg != null && tryLaunchPackage(ctx, pm, resolvedPkg)) {
             showTip(ctx, copiedTip != null ? copiedTip : ("已复制，去 " + target.label + " 粘贴即可"));
             return true;
         }
@@ -125,18 +154,140 @@ public final class AiTargetStore {
         return false;
     }
 
+    private static String resolveTargetPackage(PackageManager pm, Target target) {
+        if (pm == null || target == null) return null;
+        if (!target.packageName.isEmpty() && buildDesktopLaunchIntent(pm, target.packageName) != null) {
+            return target.packageName;
+        }
+        return findMatchingLauncherPackage(pm, target);
+    }
+
+    static boolean isWebApkPackage(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        return pkg.toLowerCase(Locale.ROOT).contains("webapk");
+    }
+
+    private static boolean tryDirectShareText(Context ctx, PackageManager pm, String pkg, String text) {
+        if (ctx == null || pm == null || pkg == null || pkg.isEmpty() || text == null || text.trim().isEmpty()) {
+            return false;
+        }
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            send.putExtra(Intent.EXTRA_TEXT, text);
+            send.setPackage(pkg);
+            send.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+
+            List<ActivityInfo> receivers = findExportedShareReceivers(pm, send);
+            if (receivers.isEmpty()) return false;
+            if (receivers.size() == 1) {
+                ActivityInfo ai = receivers.get(0);
+                send.setComponent(new ComponentName(ai.packageName, ai.name));
+            }
+            ctx.startActivity(send);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean tryDirectShareImage(Context ctx, PackageManager pm, String pkg, Uri imageUri) {
+        if (ctx == null || pm == null || pkg == null || pkg.isEmpty() || imageUri == null) {
+            return false;
+        }
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("image/png");
+            send.putExtra(Intent.EXTRA_STREAM, imageUri);
+            send.setClipData(ClipData.newUri(ctx.getContentResolver(), "ShuatiBuddy", imageUri));
+            send.setPackage(pkg);
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+
+            List<ActivityInfo> receivers = findExportedShareReceivers(pm, send);
+            if (receivers.isEmpty()) return false;
+            if (receivers.size() == 1) {
+                ActivityInfo ai = receivers.get(0);
+                send.setComponent(new ComponentName(ai.packageName, ai.name));
+            }
+            try {
+                ctx.grantUriPermission(pkg, imageUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Throwable ignored) {
+            }
+            ctx.startActivity(send);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static List<ActivityInfo> findExportedShareReceivers(PackageManager pm, Intent sendIntent) {
+        List<ActivityInfo> out = new ArrayList<>();
+        if (pm == null || sendIntent == null) return out;
+        try {
+            List<ResolveInfo> ris = pm.queryIntentActivities(sendIntent, 0);
+            if (ris == null) return out;
+            for (ResolveInfo ri : ris) {
+                if (ri == null || ri.activityInfo == null) continue;
+                ActivityInfo ai = ri.activityInfo;
+                if (!ai.exported) continue;
+                if (ai.permission != null && !ai.permission.isEmpty()) continue;
+                out.add(ai);
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
     private static boolean tryLaunchPackage(Context ctx, PackageManager pm, String pkg) {
         if (pm == null || pkg == null || pkg.isEmpty()) return false;
         try {
-            Intent launch = pm.getLaunchIntentForPackage(pkg);
+            Intent launch = buildDesktopLaunchIntent(pm, pkg);
             if (launch != null) {
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 ctx.startActivity(launch);
                 return true;
             }
         } catch (Throwable ignored) {
         }
         return false;
+    }
+
+    /**
+     * 构造与系统桌面图标完全一致的启动 Intent：
+     * PackageManager.getLaunchIntentForPackage() 会残留 mPackage=pkg 且缺少 FLAG_ACTIVITY_RESET_TASK_IF_NEEDED，
+     * 导致 Android 用 Intent.filterEquals() 比对后台已有任务（桌面启动时 mPackage=null）失败，
+     * 进而重新创建根 Activity（对 Chrome WebAPK/PWA 即重弹 Splash Screen LOGO 并卡顿数秒）。
+     * 此处仅设置 ACTION_MAIN + CATEGORY_LAUNCHER + Component（mPackage 保持 null）+ 桌面标准 Flag，
+     * 使已有后台任务直接秒切回原会话、不闪 LOGO。
+     */
+    static Intent buildDesktopLaunchIntent(PackageManager pm, String pkg) {
+        if (pm == null || pkg == null || pkg.isEmpty()) return null;
+        try {
+            ComponentName comp = null;
+            Intent query = new Intent(Intent.ACTION_MAIN);
+            query.addCategory(Intent.CATEGORY_LAUNCHER);
+            query.setPackage(pkg);
+            List<ResolveInfo> ris = pm.queryIntentActivities(query, 0);
+            if (ris != null && !ris.isEmpty() && ris.get(0) != null && ris.get(0).activityInfo != null) {
+                ActivityInfo ai = ris.get(0).activityInfo;
+                comp = new ComponentName(ai.packageName, ai.name);
+            }
+            if (comp == null) {
+                Intent fallback = pm.getLaunchIntentForPackage(pkg);
+                if (fallback == null) return null;
+                comp = fallback.getComponent();
+                if (comp == null) {
+                    fallback.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                    return fallback;
+                }
+            }
+            Intent desktopIntent = new Intent(Intent.ACTION_MAIN);
+            desktopIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+            desktopIntent.setComponent(comp);
+            desktopIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            return desktopIntent;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static String findMatchingLauncherPackage(PackageManager pm, Target target) {

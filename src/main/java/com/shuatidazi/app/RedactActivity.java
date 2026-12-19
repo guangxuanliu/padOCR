@@ -1387,7 +1387,7 @@ public class RedactActivity extends Activity {
                     copyImageUriToClipboard(RedactActivity.this, resultUri);
                     if (openAiStudio) {
                         AiTargetStore.Target aiTarget = AiTargetStore.load(RedactActivity.this);
-                        AiTargetStore.launch(RedactActivity.this, aiTarget,
+                        AiTargetStore.launchWithImage(RedactActivity.this, aiTarget, resultUri,
                                 "✅ 图片已复制，去 " + aiTarget.label + " 粘贴即可！");
                     } else {
                         String tip = (customName != null && !customName.trim().isEmpty())

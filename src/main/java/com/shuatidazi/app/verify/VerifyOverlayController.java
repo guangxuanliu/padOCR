@@ -819,7 +819,7 @@ public final class VerifyOverlayController {
         btnAiStudio.setOnClickListener(v -> {
             String edited = etResult.getText().toString().trim();
             UiUtils.copyText(ctx, edited, null);
-            AiTargetStore.launch(ctx, currentAiTarget, "已复制，去 " + currentAiTarget.label + " 粘贴即可");
+            AiTargetStore.launchWithText(ctx, currentAiTarget, edited, "已复制，去 " + currentAiTarget.label + " 粘贴即可");
             closeWindow();
         });
         btnAiStudio.setOnLongClickListener(v -> {
@@ -1399,7 +1399,7 @@ public final class VerifyOverlayController {
             btnAiStudio.setText(t.label + " ▾");
             String edited = etResult.getText().toString().trim();
             UiUtils.copyText(ctx, edited, null);
-            AiTargetStore.launch(ctx, t, "已切换默认 AI 为 " + t.label + " 并复制");
+            AiTargetStore.launchWithText(ctx, t, edited, "已切换默认 AI 为 " + t.label + " 并复制");
             closeWindow();
         });
         showPopupOverlay("ai_target");
