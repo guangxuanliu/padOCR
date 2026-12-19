@@ -238,6 +238,7 @@ public final class SaveNameDialog {
         });
 
         final Runnable submit = () -> {
+            if (confirmed[0]) return;
             String raw = input.getText().toString().trim();
             String clean = SaveNameStore.sanitizeFileNameBase(raw);
             if (clean.isEmpty()) {
@@ -302,6 +303,13 @@ public final class SaveNameDialog {
                     WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
                             | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         }
+        dialog.setOnKeyListener((d, keyCode, event) -> {
+            if (keyCode == KeyEvent.KEYCODE_ESCAPE && event != null && event.getAction() == KeyEvent.ACTION_UP) {
+                d.dismiss();
+                return true;
+            }
+            return false;
+        });
         dialog.setOnDismissListener(d -> {
             if (!confirmed[0] && callback != null) {
                 callback.onCancel();

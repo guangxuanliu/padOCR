@@ -51,6 +51,8 @@ public final class SaveNameStore {
                 .replaceAll("_+", "_")
                 .trim();
 
+        cleaned = trimEdgeSymbols(cleaned);
+
         // 若用户顺手输入了 .png/.jpg/.jpeg 后缀，去掉以免出现 xxx.png.png
         String lower = cleaned.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".png")) {
@@ -61,21 +63,24 @@ public final class SaveNameStore {
             cleaned = cleaned.substring(0, cleaned.length() - 5);
         }
 
-        // 去掉首尾点号、空白与多余下划线
-        int start = 0;
-        int end = cleaned.length();
-        while (start < end && (cleaned.charAt(start) == '.' || cleaned.charAt(start) == ' ' || cleaned.charAt(start) == '_')) {
-            start++;
-        }
-        while (end > start && (cleaned.charAt(end - 1) == '.' || cleaned.charAt(end - 1) == ' ' || cleaned.charAt(end - 1) == '_')) {
-            end--;
-        }
-        cleaned = cleaned.substring(start, end);
+        cleaned = trimEdgeSymbols(cleaned);
 
         if (cleaned.length() > MAX_NAME_LENGTH) {
             cleaned = cleaned.substring(0, MAX_NAME_LENGTH).trim();
         }
         return cleaned;
+    }
+
+    private static String trimEdgeSymbols(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && (s.charAt(start) == '.' || s.charAt(start) == ' ' || s.charAt(start) == '_')) {
+            start++;
+        }
+        while (end > start && (s.charAt(end - 1) == '.' || s.charAt(end - 1) == ' ' || s.charAt(end - 1) == '_')) {
+            end--;
+        }
+        return s.substring(start, end);
     }
 
     /** 清理并构造用于图顶来源标签条的展示文案。 */
