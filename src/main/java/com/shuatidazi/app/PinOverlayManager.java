@@ -81,6 +81,22 @@ public final class PinOverlayManager {
         return activePins.size();
     }
 
+    /** 临时隐藏/恢复全部置顶贴图（如打开命名保存弹窗时避免贴图遮挡输入）。 */
+    public static boolean setTemporarilyHidden(final boolean hidden) {
+        final boolean hadAny = !activePins.isEmpty();
+        Runnable task = () -> {
+            for (PinWindow pw : new ArrayList<>(activePins)) {
+                pw.setTempHidden(hidden);
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            mainHandler.post(task);
+        }
+        return hidden && hadAny;
+    }
+
     public static boolean hasLockedPins() {
         for (PinWindow pw : activePins) {
             if (!pw.closed && pw.locked) return true;
@@ -178,6 +194,7 @@ public final class PinOverlayManager {
         private boolean busy = false;
         private boolean folded = false;
         private boolean locked = false;
+        private boolean tempHidden = false;
 
         // 折叠前记忆的原始位置与尺寸
         private int savedX, savedY, savedW, savedH;
@@ -196,7 +213,7 @@ public final class PinOverlayManager {
             int screenH = dm.heightPixels;
             statusH = MainActivity.getStatusBarHeight(ctx);
 
-            minW = MainActivity.dp(ctx, 130);
+            minW = MainActivity.dp(ctx, 155);
             maxW = Math.max(minW, Math.round(screenW * 0.92f));
             maxH = Math.max(MainActivity.dp(ctx, 110), Math.round((screenH - statusH) * 0.88f));
 
@@ -256,31 +273,35 @@ public final class PinOverlayManager {
             barBg.setCornerRadius(MainActivity.dp(ctx, 8));
             miniBar.setBackground(barBg);
 
-            TextView btnOcr = makeMiniBtn("T", "#60A5FA", true);
+            TextView btnOcr = makeMiniBtn("T", "#60A5FA", true, "文字提取");
             btnOcr.setOnClickListener(v -> sendPinToActivity(true));
             miniBar.addView(btnOcr);
 
-            TextView btnEdit = makeMiniBtn("✎", "#6EE7B7", true);
+            TextView btnEdit = makeMiniBtn("✎", "#6EE7B7", true, "图片处理");
             btnEdit.setOnClickListener(v -> sendPinToActivity(false));
             miniBar.addView(btnEdit);
 
-            TextView btnFold = makeMiniBtn("⊟", "#FDE68A", false);
+            TextView btnFold = makeMiniBtn("⊟", "#FDE68A", false, "折叠贴边");
             btnFold.setOnClickListener(v -> foldToEdge());
             miniBar.addView(btnFold);
 
-            TextView btnLock = makeMiniBtn("🔓", "#CBD5E1", false);
+            TextView btnLock = makeMiniBtn("🔓", "#CBD5E1", false, "穿透锁定");
             btnLock.setOnClickListener(v -> setClickThroughLocked(true));
             miniBar.addView(btnLock);
 
-            TextView btnAlpha = makeMiniBtn("◐", "#E2E8F0", false);
+            TextView btnAlpha = makeMiniBtn("◐", "#E2E8F0", false, "切换透明度");
             btnAlpha.setOnClickListener(v -> cycleAlpha());
             miniBar.addView(btnAlpha);
 
-            TextView btnSave = makeMiniBtn("💾", "#93C5FD", false);
+            TextView btnSaveAs = makeMiniBtn("名", "#FBBF24", true, "命名保存");
+            btnSaveAs.setOnClickListener(v -> saveAsPin());
+            miniBar.addView(btnSaveAs);
+
+            TextView btnSave = makeMiniBtn("💾", "#93C5FD", false, "保存并复制");
             btnSave.setOnClickListener(v -> saveAndCopyPin());
             miniBar.addView(btnSave);
 
-            TextView btnClose = makeMiniBtn("✕", "#FCA5A5", true);
+            TextView btnClose = makeMiniBtn("✕", "#FCA5A5", true, "关闭贴图");
             btnClose.setOnClickListener(v -> close());
             miniBar.addView(btnClose);
 
@@ -327,14 +348,52 @@ public final class PinOverlayManager {
             }
         }
 
-        private TextView makeMiniBtn(String text, String colorHex, boolean bold) {
+        private TextView makeMiniBtn(String text, String colorHex, boolean bold, String tooltip) {
             TextView tv = new TextView(ctx);
             tv.setText(text);
             tv.setTextColor(Color.parseColor(colorHex));
             tv.setTextSize(12.5f);
             if (bold) tv.setTypeface(null, Typeface.BOLD);
             tv.setPadding(MainActivity.dp(ctx, 5), MainActivity.dp(ctx, 2), MainActivity.dp(ctx, 5), MainActivity.dp(ctx, 2));
+            if (tooltip != null) {
+                tv.setContentDescription(tooltip);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    tv.setTooltipText(tooltip);
+                }
+            }
             return tv;
+        }
+
+        private void setTempHidden(boolean hide) {
+            if (closed || root == null || lp == null || tempHidden == hide) return;
+            tempHidden = hide;
+            if (hide) {
+                root.setVisibility(View.GONE);
+                lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                updateLayoutSafe();
+                if (unlockBadgeView != null && unlockLp != null) {
+                    unlockBadgeView.setVisibility(View.GONE);
+                    unlockLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                    try {
+                        wm.updateViewLayout(unlockBadgeView, unlockLp);
+                    } catch (Exception ignored) {
+                    }
+                }
+            } else {
+                root.setVisibility(View.VISIBLE);
+                if (!locked) {
+                    lp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                }
+                updateLayoutSafe();
+                if (unlockBadgeView != null && unlockLp != null) {
+                    unlockBadgeView.setVisibility(View.VISIBLE);
+                    unlockLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                    try {
+                        wm.updateViewLayout(unlockBadgeView, unlockLp);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
         }
 
         private void foldToEdge() {
@@ -611,6 +670,16 @@ public final class PinOverlayManager {
             float a = ALPHA_LEVELS[alphaIdx];
             root.setAlpha(a);
             Toast.makeText(ctx, "透明度 " + Math.round(a * 100) + "%", Toast.LENGTH_SHORT).show();
+        }
+
+        private void saveAsPin() {
+            if (closed || busy || bitmap == null || bitmap.isRecycled()) return;
+            Bitmap copy = bitmap.copy(Bitmap.Config.ARGB_8888, false);
+            if (copy == null) {
+                Toast.makeText(ctx, "❌ 读取贴图失败", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            SaveAsActivity.launch(ctx, copy);
         }
 
         private void saveAndCopyPin() {

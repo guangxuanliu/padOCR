@@ -20,6 +20,7 @@ public class CaptureActionButton extends View {
     public static final int ICON_CAPTURE = 5;
     public static final int ICON_UNDO = 6;
     public static final int ICON_PIN = 7;
+    public static final int ICON_SAVE_AS = 8;
 
     private final int iconType;
     private final int baseColor;
@@ -224,6 +225,30 @@ public class CaptureActionButton extends View {
                 float r = s * 0.70f;
                 canvas.drawLine(cx - r, cy - r, cx + r, cy + r, iconPaint);
                 canvas.drawLine(cx + r, cy - r, cx - r, cy + r, iconPaint);
+                break;
+            }
+            case ICON_SAVE_AS: {
+                iconPaint.setStrokeWidth(strokeNormal);
+                // 简洁软盘/另存为图标（斜切角外框 + 顶部卡槽 + 底部标签区）
+                iconPath.moveTo(cx - s * 0.78f, cy - s * 0.80f);
+                iconPath.lineTo(cx + s * 0.42f, cy - s * 0.80f);
+                iconPath.lineTo(cx + s * 0.80f, cy - s * 0.42f);
+                iconPath.lineTo(cx + s * 0.80f, cy + s * 0.80f);
+                iconPath.lineTo(cx - s * 0.78f, cy + s * 0.80f);
+                iconPath.close();
+                canvas.drawPath(iconPath, iconPaint);
+
+                // 顶部卡槽
+                iconPath.reset();
+                iconPath.moveTo(cx - s * 0.42f, cy - s * 0.80f);
+                iconPath.lineTo(cx - s * 0.42f, cy - s * 0.30f);
+                iconPath.lineTo(cx + s * 0.26f, cy - s * 0.30f);
+                iconPath.lineTo(cx + s * 0.26f, cy - s * 0.80f);
+                canvas.drawPath(iconPath, iconPaint);
+
+                // 底部命名标签框
+                RectF labelBox = new RectF(cx - s * 0.46f, cy + s * 0.14f, cx + s * 0.46f, cy + s * 0.80f);
+                canvas.drawRect(labelBox, iconPaint);
                 break;
             }
             case ICON_CONFIRM: {

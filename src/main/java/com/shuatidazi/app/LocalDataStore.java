@@ -403,6 +403,17 @@ public final class LocalDataStore {
         ebObj.put("memos", memosObj);
         root.put("ebbinghaus", ebObj);
 
+        // 4.7 命名保存常用名称与偏好
+        JSONObject snObj = new JSONObject();
+        JSONArray snArr = new JSONArray();
+        for (String name : com.shuatidazi.app.redact.SaveNameStore.loadHistory(ctx)) {
+            snArr.put(name);
+        }
+        snObj.put("history", snArr);
+        snObj.put("appendTs", com.shuatidazi.app.redact.SaveNameStore.isAppendTimestamp(ctx));
+        snObj.put("stampHeader", com.shuatidazi.app.redact.SaveNameStore.isStampHeader(ctx));
+        root.put("saveNames", snObj);
+
         // 5. 快捷功能开关
         JSONObject prefs = new JSONObject();
         prefs.put("enableAltA", sp.getBoolean(MainActivity.KEY_ENABLE_ALT_A, true));
@@ -676,6 +687,25 @@ public final class LocalDataStore {
                     }
                     ReviewCalendarStore.saveMemosInternal(ctx, incomingMemos, false);
                 }
+            }
+
+            // 4.7 命名保存常用名称与偏好
+            JSONObject snObj = root.optJSONObject("saveNames");
+            if (snObj != null) {
+                JSONArray snArr = snObj.optJSONArray("history");
+                if (snArr != null) {
+                    List<String> names = new ArrayList<>();
+                    for (int i = 0; i < snArr.length(); i++) {
+                        String n = snArr.optString(i, "").trim();
+                        if (!n.isEmpty() && !names.contains(n)) names.add(n);
+                    }
+                    com.shuatidazi.app.redact.SaveNameStore.saveHistoryInternal(ctx, names, false);
+                }
+                com.shuatidazi.app.redact.SaveNameStore.setOptionsInternal(
+                        ctx,
+                        snObj.optBoolean("appendTs", true),
+                        snObj.optBoolean("stampHeader", false),
+                        false);
             }
 
             // 5. 快捷开关

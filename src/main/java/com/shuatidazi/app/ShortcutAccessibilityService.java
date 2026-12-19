@@ -267,6 +267,20 @@ public class ShortcutAccessibilityService extends AccessibilityService {
                 }
                 return true;
             }
+            if (keyCode == KeyEvent.KEYCODE_N
+                    && !event.isAltPressed() && !event.isCtrlPressed() && !event.isShiftPressed()) {
+                if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    LongScreenshotManager.finishFromShortcut(LongScreenshotManager.EXPORT_SAVE_AS);
+                }
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_S
+                    && event.isShiftPressed() && !event.isAltPressed()) {
+                if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    LongScreenshotManager.finishFromShortcut(LongScreenshotManager.EXPORT_SAVE_AS);
+                }
+                return true;
+            }
             if ((keyCode == KeyEvent.KEYCODE_C || keyCode == KeyEvent.KEYCODE_S)
                     && !event.isAltPressed() && !event.isShiftPressed()) {
                 if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {

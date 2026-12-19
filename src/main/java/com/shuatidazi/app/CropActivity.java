@@ -27,6 +27,8 @@ import android.widget.Toast;
 
 import com.shuatidazi.app.core.AppExecutors;
 import com.shuatidazi.app.core.UiUtils;
+import com.shuatidazi.app.redact.RedactExporter;
+import com.shuatidazi.app.redact.SaveNameDialog;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -89,7 +91,7 @@ public class CropActivity extends Activity {
                 actionBar.setVisibility(View.GONE);
             }
             tvTopTip.setText(hasValidSelection
-                    ? "选区就绪：拖动微调 · ✓ 保存复制 · P 贴图 · Enter 提取 · R 处理 · L/滚轮 长截图 · Esc 取消"
+                    ? "选区就绪：拖动微调 · ✓ 保存复制 · N 命名保存 · P 贴图 · Enter 提取 · R 处理 · L 长截图 · Esc 取消"
                     : "🖱️ 鼠标或手指拖拽框选题目区域 · 按 Esc 退出");
         });
         rootLayout.addView(cropView, new FrameLayout.LayoutParams(
@@ -160,6 +162,11 @@ public class CropActivity extends Activity {
             overridePendingTransition(0, 0);
         });
         addToolbarIcon(btnCancel, 2);
+
+        CaptureActionButton btnSaveAs = createToolbarIcon(
+                CaptureActionButton.ICON_SAVE_AS, Color.parseColor("#FBBF24"), "命名保存 (N / Shift+S)");
+        btnSaveAs.setOnClickListener(v -> promptSaveAsCrop());
+        addToolbarIcon(btnSaveAs, 2);
 
         CaptureActionButton btnSaveCopy = createToolbarIcon(
                 CaptureActionButton.ICON_CONFIRM, Color.parseColor("#4ADE80"), "保存并复制 (Ctrl+C)");
@@ -248,6 +255,18 @@ public class CropActivity extends Activity {
                 return true;
             }
         }
+        if (keyCode == KeyEvent.KEYCODE_N && event != null && !event.isAltPressed() && !event.isCtrlPressed()) {
+            if (cropView != null && cropView.hasValidSelection()) {
+                promptSaveAsCrop();
+                return true;
+            }
+        }
+        if (keyCode == KeyEvent.KEYCODE_S && event != null && event.isShiftPressed() && !event.isAltPressed()) {
+            if (cropView != null && cropView.hasValidSelection()) {
+                promptSaveAsCrop();
+                return true;
+            }
+        }
         if (keyCode == KeyEvent.KEYCODE_C || keyCode == KeyEvent.KEYCODE_S) {
             if (cropView != null && cropView.hasValidSelection()) {
                 saveAndCopyCrop();
@@ -268,7 +287,23 @@ public class CropActivity extends Activity {
         overridePendingTransition(0, 0);
     }
 
+    private void promptSaveAsCrop() {
+        if (isSaving) return;
+        Rect pixelRect = cropView != null ? cropView.getSelectionPixelRect() : null;
+        if (pixelRect == null) {
+            Toast.makeText(this, "请先框选题目区域", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String sizeHint = pixelRect.width() + " × " + pixelRect.height();
+        SaveNameDialog.show(this, sizeHint, (customName, appendTimestamp, stampHeader) ->
+                saveAndCopyCropWithOptions(customName, appendTimestamp, stampHeader));
+    }
+
     private void saveAndCopyCrop() {
+        saveAndCopyCropWithOptions(null, true, false);
+    }
+
+    private void saveAndCopyCropWithOptions(final String customName, final boolean appendTimestamp, final boolean stampHeader) {
         if (isSaving) return;
         Bitmap cropped = cropView != null ? cropView.cropSelectedBitmap() : null;
         if (cropped == null) {
@@ -278,10 +313,11 @@ public class CropActivity extends Activity {
         isSaving = true;
         final Context appCtx = getApplicationContext();
         AppExecutors.runIo(() -> {
-            Uri savedUri = null;
+            RedactExporter.SaveResult saved = null;
             Exception error = null;
             try {
-                savedUri = RedactActivity.saveBitmapToGallery(appCtx, cropped);
+                saved = RedactExporter.saveBitmapToGalleryWithOptions(
+                        appCtx, cropped, customName, appendTimestamp, stampHeader);
             } catch (Exception e) {
                 error = e;
             } finally {
@@ -289,17 +325,20 @@ public class CropActivity extends Activity {
                     cropped.recycle();
                 }
             }
-            final Uri resultUri = savedUri;
+            final RedactExporter.SaveResult result = saved;
             final Exception finalErr = error;
             runOnUiThread(() -> {
                 isSaving = false;
-                if (finalErr != null || resultUri == null) {
+                if (finalErr != null || result == null || result.uri == null) {
                     String msg = finalErr != null ? finalErr.getMessage() : "保存图片失败";
                     Toast.makeText(appCtx, "❌ 保存失败: " + msg, Toast.LENGTH_LONG).show();
                     return;
                 }
-                RedactActivity.copyImageUriToClipboard(appCtx, resultUri);
-                Toast.makeText(appCtx, "✅ 已保存到相册并复制图片到剪贴板", Toast.LENGTH_SHORT).show();
+                RedactActivity.copyImageUriToClipboard(appCtx, result.uri);
+                String tip = (customName != null && !customName.trim().isEmpty())
+                        ? "✅ 已保存并复制：" + result.displayName
+                        : "✅ 已保存到相册并复制图片到剪贴板";
+                Toast.makeText(appCtx, tip, Toast.LENGTH_SHORT).show();
                 if (!isFinishing() && !isDestroyed()) {
                     finishAndRemoveTask();
                     overridePendingTransition(0, 0);

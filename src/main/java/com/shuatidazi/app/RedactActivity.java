@@ -47,6 +47,7 @@ import com.shuatidazi.app.redact.DockToolButton;
 import com.shuatidazi.app.redact.MaskAction;
 import com.shuatidazi.app.redact.RedactCanvasView;
 import com.shuatidazi.app.redact.RedactExporter;
+import com.shuatidazi.app.redact.SaveNameDialog;
 
 import java.io.File;
 import java.io.InputStream;
@@ -429,11 +430,13 @@ public class RedactActivity extends Activity {
         DockToolButton btnAiStudio = new DockToolButton(this, DockToolButton.ICON_AI, "AI", Color.parseColor("#38BDF8"));
         DockToolButton btnPin = new DockToolButton(this, DockToolButton.ICON_PIN, "贴图", Color.parseColor("#38BDF8"));
         DockToolButton btnShare = new DockToolButton(this, DockToolButton.ICON_SHARE, "分享", Color.parseColor("#A5B4FC"));
+        DockToolButton btnSaveAs = new DockToolButton(this, DockToolButton.ICON_SAVE_AS, "另存", Color.parseColor("#FBBF24"));
         DockToolButton btnSaveCopy = new DockToolButton(this, DockToolButton.ICON_CONFIRM, "保存", Color.parseColor("#4ADE80"));
         addDockItem(dock, btnOcr, 2);
         addDockItem(dock, btnAiStudio, 2);
         addDockItem(dock, btnPin, 2);
         addDockItem(dock, btnShare, 2);
+        addDockItem(dock, btnSaveAs, 2);
         addDockItem(dock, btnSaveCopy, 0);
 
         dockScroll.addView(dock);
@@ -478,6 +481,7 @@ public class RedactActivity extends Activity {
         });
 
         btnOcr.setOnClickListener(v -> sendCurrentImageToOcr());
+        btnSaveAs.setOnClickListener(v -> promptSaveAs());
         btnSaveCopy.setOnClickListener(v -> exportImage(false, false));
         btnAiStudio.setOnClickListener(v -> exportImage(false, true));
         btnShare.setOnClickListener(v -> exportImage(true, false));
@@ -588,6 +592,15 @@ public class RedactActivity extends Activity {
         if (keyCode == KeyEvent.KEYCODE_Z && event != null && event.isCtrlPressed()
                 && !event.isAltPressed() && canvasView != null) {
             canvasView.undo();
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_S && event != null && event.isCtrlPressed()
+                && !event.isAltPressed()) {
+            if (event.isShiftPressed()) {
+                promptSaveAs();
+            } else {
+                exportImage(false, false);
+            }
             return true;
         }
         if (canvasView != null && canvasView.getTool() == TOOL_CROP) {
@@ -1296,7 +1309,23 @@ public class RedactActivity extends Activity {
         finish();
     }
 
+    private void promptSaveAs() {
+        if (isExporting) return;
+        if (canvasView != null && canvasView.getTool() == TOOL_CROP) {
+            canvasView.applyCrop();
+            selectTool(TOOL_NONE);
+        }
+        SaveNameDialog.show(this, null, (customName, appendTimestamp, stampHeader) ->
+                exportImageWithOptions(false, false, customName, appendTimestamp, stampHeader));
+    }
+
     private void exportImage(final boolean shareToApps, final boolean openAiStudio) {
+        exportImageWithOptions(shareToApps, openAiStudio, null, true, false);
+    }
+
+    private void exportImageWithOptions(final boolean shareToApps, final boolean openAiStudio,
+                                        final String customName, final boolean appendTimestamp,
+                                        final boolean stampHeader) {
         if (isExporting) return;
         if (canvasView != null && canvasView.getTool() == TOOL_CROP) {
             canvasView.applyCrop();
@@ -1308,14 +1337,15 @@ public class RedactActivity extends Activity {
 
         AppExecutors.runIo(() -> {
             Bitmap finalBmp = null;
-            Uri savedUri = null;
+            RedactExporter.SaveResult saved = null;
             Exception error = null;
             try {
                 finalBmp = canvasView.renderFinalBitmapSafe();
                 if (finalBmp == null) {
                     throw new Exception("画布已释放");
                 }
-                savedUri = saveBitmapToGallery(finalBmp);
+                saved = RedactExporter.saveBitmapToGalleryWithOptions(
+                        RedactActivity.this, finalBmp, customName, appendTimestamp, stampHeader);
             } catch (Exception e) {
                 error = e;
             } finally {
@@ -1324,7 +1354,7 @@ public class RedactActivity extends Activity {
                 }
             }
 
-            final Uri resultUri = savedUri;
+            final RedactExporter.SaveResult finalRes = saved;
             final Exception finalErr = error;
             runOnUiThread(() -> {
                 isExporting = false;
@@ -1338,11 +1368,12 @@ public class RedactActivity extends Activity {
                     Toast.makeText(RedactActivity.this, "导出失败: " + finalErr.getMessage(), Toast.LENGTH_LONG).show();
                     return;
                 }
-                if (resultUri == null) {
+                if (finalRes == null || finalRes.uri == null) {
                     Toast.makeText(RedactActivity.this, "保存图片失败", Toast.LENGTH_LONG).show();
                     return;
                 }
 
+                Uri resultUri = finalRes.uri;
                 if (shareToApps) {
                     Intent share = new Intent(Intent.ACTION_SEND);
                     share.setType("image/png");
@@ -1359,7 +1390,10 @@ public class RedactActivity extends Activity {
                         AiTargetStore.launch(RedactActivity.this, aiTarget,
                                 "✅ 图片已复制，去 " + aiTarget.label + " 粘贴即可！");
                     } else {
-                        Toast.makeText(RedactActivity.this, "✅ 已保存到相册并复制图片到剪贴板", Toast.LENGTH_LONG).show();
+                        String tip = (customName != null && !customName.trim().isEmpty())
+                                ? "✅ 已保存并复制：" + finalRes.displayName
+                                : "✅ 已保存到相册并复制图片到剪贴板";
+                        Toast.makeText(RedactActivity.this, tip, Toast.LENGTH_LONG).show();
                     }
                     finish();
                 }

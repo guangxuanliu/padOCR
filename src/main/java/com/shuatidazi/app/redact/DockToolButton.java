@@ -31,6 +31,7 @@ public final class DockToolButton extends View {
     public static final int ICON_PIN = 13;
     public static final int ICON_HIGHLIGHT = 14;
     public static final int ICON_OCR = 15;
+    public static final int ICON_SAVE_AS = 16;
 
     private final int iconType;
     private final String label;
@@ -324,13 +325,33 @@ public final class DockToolButton extends View {
                 canvas.drawPath(path, iconPaint);
                 break;
             }
+            case ICON_SAVE_AS: {
+                // 另存为（软盘外框 + 顶部卡槽 + 底部标签区）
+                path.moveTo(cx - s * 0.82f, cy - s * 0.82f);
+                path.lineTo(cx + s * 0.44f, cy - s * 0.82f);
+                path.lineTo(cx + s * 0.82f, cy - s * 0.44f);
+                path.lineTo(cx + s * 0.82f, cy + s * 0.82f);
+                path.lineTo(cx - s * 0.82f, cy + s * 0.82f);
+                path.close();
+                canvas.drawPath(path, iconPaint);
+
+                path.reset();
+                path.moveTo(cx - s * 0.44f, cy - s * 0.82f);
+                path.lineTo(cx - s * 0.44f, cy - s * 0.30f);
+                path.lineTo(cx + s * 0.26f, cy - s * 0.30f);
+                path.lineTo(cx + s * 0.26f, cy - s * 0.82f);
+                canvas.drawPath(path, iconPaint);
+
+                canvas.drawRect(cx - s * 0.46f, cy + s * 0.14f, cx + s * 0.46f, cy + s * 0.82f, iconPaint);
+                break;
+            }
             default:
                 break;
         }
 
         textPaint.setColor(active ? Color.WHITE : Color.parseColor("#94A3B8"));
         if (iconType == ICON_CONFIRM || iconType == ICON_AI || iconType == ICON_SHARE
-                || iconType == ICON_PIN || iconType == ICON_OCR) {
+                || iconType == ICON_PIN || iconType == ICON_OCR || iconType == ICON_SAVE_AS) {
             textPaint.setColor(active ? Color.WHITE : baseColor);
         }
         canvas.drawText(label, cx, h * 0.84f, textPaint);

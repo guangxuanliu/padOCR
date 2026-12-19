@@ -45,6 +45,7 @@ public class LongScreenshotManager {
     public static final int EXPORT_EDIT = 1;
     public static final int EXPORT_SAVE_COPY = 2;
     public static final int EXPORT_PIN = 3;
+    public static final int EXPORT_SAVE_AS = 4;
 
     private static final int DIR_NONE = 0;
     private static final int DIR_DOWN = 1;
@@ -337,6 +338,11 @@ public class LongScreenshotManager {
                 appCtx, CaptureActionButton.ICON_CANCEL, Color.parseColor("#F87171"), "取消 (Esc)");
         btnCancel.setOnClickListener(v -> cancel(true));
         addIconBtn(btnRow, btnCancel, 2);
+
+        CaptureActionButton btnSaveAs = new CaptureActionButton(
+                appCtx, CaptureActionButton.ICON_SAVE_AS, Color.parseColor("#FBBF24"), "命名保存 (N / Shift+S)");
+        btnSaveAs.setOnClickListener(v -> finishAndExport(EXPORT_SAVE_AS));
+        addIconBtn(btnRow, btnSaveAs, 2);
 
         CaptureActionButton btnSaveCopy = new CaptureActionButton(
                 appCtx, CaptureActionButton.ICON_CONFIRM, Color.parseColor("#4ADE80"), "保存并复制 (Ctrl+C)");
@@ -1022,9 +1028,9 @@ public class LongScreenshotManager {
                     }
                 }
 
-                if (exportMode == EXPORT_PIN) {
+                if (exportMode == EXPORT_PIN || exportMode == EXPORT_SAVE_AS) {
                     pinBmp = finalBmp;
-                    finalBmp = null; // 移交所有权给 PinOverlayManager
+                    finalBmp = null; // 移交所有权给贴图或命名保存页
                 } else if (exportMode == EXPORT_SAVE_COPY) {
                     savedUri = RedactActivity.saveBitmapToGallery(appCtx, finalBmp);
                     if (savedUri == null) {
@@ -1063,6 +1069,12 @@ public class LongScreenshotManager {
                 if (exportMode == EXPORT_PIN) {
                     if (resultPinBmp != null && !resultPinBmp.isRecycled()) {
                         PinOverlayManager.pinBitmap(appCtx, resultPinBmp);
+                    }
+                    return;
+                }
+                if (exportMode == EXPORT_SAVE_AS) {
+                    if (resultPinBmp != null && !resultPinBmp.isRecycled()) {
+                        SaveAsActivity.launch(appCtx, resultPinBmp);
                     }
                     return;
                 }
