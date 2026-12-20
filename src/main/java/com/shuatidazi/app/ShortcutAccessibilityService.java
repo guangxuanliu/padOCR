@@ -56,21 +56,21 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         return instance;
     }
 
-    /** 供悬浮球/触屏入口调用的一键净化剪贴板（保留纯文本并去除公式重复与 Obsidian PDF 来源）。 */
+    /** 供悬浮球/触屏入口调用的一键净化并直接粘贴纯文本（无输入框光标时自动退化为仅净化剪贴板）。 */
     public static void triggerCleanClipboardFromUi(Context ctx) {
         ShortcutAccessibilityService svc = instance;
         if (svc != null) {
-            svc.mainHandler.post(() -> svc.triggerCleanClipboard(false));
+            svc.mainHandler.post(() -> svc.triggerCleanClipboard(true));
         } else if (ctx != null) {
             ClipboardCleanActivity.launch(ctx, false);
         }
     }
 
-    /** 延迟将已净化的纯文本粘贴到当前聚焦输入框（用于 Ctrl+Shift+V 获焦还原后）。 */
+    /** 延迟将已净化的纯文本粘贴到当前聚焦输入框（用于 Ctrl+Shift+V / 悬浮球「纯文本」获焦还原后）。 */
     public static void schedulePastePlainText(final String cleanedText, long delayMs) {
         ShortcutAccessibilityService svc = instance;
         if (svc == null || cleanedText == null || cleanedText.isEmpty()) return;
-        svc.mainHandler.postDelayed(() -> svc.pastePlainTextAtCursor(cleanedText), Math.max(20L, delayMs));
+        svc.mainHandler.postDelayed(() -> svc.pastePlainTextAtCursor(cleanedText, true), Math.max(20L, delayMs));
     }
 
     /** 供悬浮球或首页按钮调用的一键区域截屏入口（无需外接键盘 Alt+A）。 */
@@ -554,7 +554,7 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         }
     }
 
-    private void pastePlainTextAtCursor(String cleanedText) {
+    private void pastePlainTextAtCursor(final String cleanedText, boolean allowRetry) {
         if (cleanedText == null || cleanedText.isEmpty()) return;
         try {
             AccessibilityNodeInfo target = findEditableFocusNode();
@@ -567,10 +567,14 @@ public class ShortcutAccessibilityService extends AccessibilityService {
                         && insertViaSetText(target, cleanedText)) {
                     return;
                 }
+            } else if (allowRetry) {
+                // 透明微窗/兜底页刚关闭时部分 ROM 焦点还原略慢，补试一次再回退提示
+                mainHandler.postDelayed(() -> pastePlainTextAtCursor(cleanedText, false), 140L);
+                return;
             }
         } catch (Throwable ignored) {
         }
-        Toast.makeText(this, "已净化为纯文本，请按 Ctrl+V 粘贴", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "已净化为纯文本，请直接粘贴", Toast.LENGTH_SHORT).show();
     }
 
     /** 识别中提示 / 识别结果窗口显示时，Esc 由此处理（二者均不抢焦点或可能拿不到按键）。 */
