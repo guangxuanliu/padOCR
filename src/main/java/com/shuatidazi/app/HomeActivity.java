@@ -87,8 +87,8 @@ public class HomeActivity extends Activity {
         LinearLayout toggles = UiKit.card(this);
         toggles.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 6));
         toggles.addView(UiKit.text(this, "快捷功能", 14.5f, UiKit.textMain(this), true));
-        swAltA = UiKit.addSwitchRow(this, toggles, "键盘快捷键（Alt+A 截屏 · Alt+Q 常用语）",
-                "外接键盘免切软件直达区域截屏与数字键 1~9 快捷插入",
+        swAltA = UiKit.addSwitchRow(this, toggles, "键盘快捷键（截屏 · 常用语 · 纯文本粘贴）",
+                "Alt+A 截屏 · Alt+Q 常用语 · Ctrl+Shift+V 纯文本粘贴 · Alt+C 净化剪贴板",
                 sp.getBoolean(MainActivity.KEY_ENABLE_ALT_A, true),
                 checked -> onSwitchChanged(MainActivity.KEY_ENABLE_ALT_A, checked, false));
         toggles.addView(UiKit.hairline(this, 0));

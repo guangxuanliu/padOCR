@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.ColorSpace;
+import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.hardware.HardwareBuffer;
 import android.os.Build;
@@ -15,7 +16,10 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Display;
+import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.View;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
@@ -25,15 +29,19 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ShortcutAccessibilityService extends AccessibilityService {
     private static volatile ShortcutAccessibilityService instance;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile boolean isCapturing = false;
+    private volatile boolean isCleaningClipboard = false;
     private boolean consumedAltA = false;
     private int consumedVerifyEscKeyCode = 0;
     private boolean consumedAltQ = false;
+    private boolean consumedCtrlShiftV = false;
+    private boolean consumedAltC = false;
 
     public interface LongShotCallback {
         void onCaptured(Bitmap bmp);
@@ -46,6 +54,23 @@ public class ShortcutAccessibilityService extends AccessibilityService {
 
     public static ShortcutAccessibilityService getInstance() {
         return instance;
+    }
+
+    /** 供悬浮球/触屏入口调用的一键净化剪贴板（保留纯文本并去除公式重复与 Obsidian PDF 来源）。 */
+    public static void triggerCleanClipboardFromUi(Context ctx) {
+        ShortcutAccessibilityService svc = instance;
+        if (svc != null) {
+            svc.mainHandler.post(() -> svc.triggerCleanClipboard(false));
+        } else if (ctx != null) {
+            ClipboardCleanActivity.launch(ctx, false);
+        }
+    }
+
+    /** 延迟将已净化的纯文本粘贴到当前聚焦输入框（用于 Ctrl+Shift+V 获焦还原后）。 */
+    public static void schedulePastePlainText(final String cleanedText, long delayMs) {
+        ShortcutAccessibilityService svc = instance;
+        if (svc == null || cleanedText == null || cleanedText.isEmpty()) return;
+        svc.mainHandler.postDelayed(() -> svc.pastePlainTextAtCursor(cleanedText), Math.max(20L, delayMs));
     }
 
     /** 供悬浮球或首页按钮调用的一键区域截屏入口（无需外接键盘 Alt+A）。 */
@@ -397,7 +422,7 @@ public class ShortcutAccessibilityService extends AccessibilityService {
 
         SharedPreferences sp = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
 
-        // 1. Alt + A 全局区域截屏
+        // 1. Alt + A 全局区域截屏 / Ctrl+Shift+V 纯文本粘贴 / Alt+C 原地净化剪贴板
         boolean enableAltA = sp.getBoolean(MainActivity.KEY_ENABLE_ALT_A, true);
         if (enableAltA && keyCode == KeyEvent.KEYCODE_A) {
             if (action == KeyEvent.ACTION_DOWN
@@ -416,7 +441,136 @@ public class ShortcutAccessibilityService extends AccessibilityService {
             }
         }
 
+        if (enableAltA && keyCode == KeyEvent.KEYCODE_V) {
+            if (action == KeyEvent.ACTION_DOWN
+                    && event.isCtrlPressed()
+                    && event.isShiftPressed()
+                    && !event.isAltPressed()) {
+                consumedCtrlShiftV = true;
+                if (event.getRepeatCount() == 0) {
+                    triggerCleanClipboard(true);
+                }
+                return true;
+            }
+            if (action == KeyEvent.ACTION_UP && consumedCtrlShiftV) {
+                consumedCtrlShiftV = false;
+                return true;
+            }
+        }
+
+        if (enableAltA && keyCode == KeyEvent.KEYCODE_C) {
+            if (action == KeyEvent.ACTION_DOWN
+                    && event.isAltPressed()
+                    && !event.isCtrlPressed()
+                    && !event.isShiftPressed()) {
+                consumedAltC = true;
+                if (event.getRepeatCount() == 0) {
+                    triggerCleanClipboard(false);
+                }
+                return true;
+            }
+            if (action == KeyEvent.ACTION_UP && consumedAltC) {
+                consumedAltC = false;
+                return true;
+            }
+        }
+
         return super.onKeyEvent(event);
+    }
+
+    /**
+     * 通过 1×1 透明无障碍微窗瞬时获焦读取剪贴板（含 text/html 与 text/plain）并净化为纯文本；
+     * 若个别定制 ROM 禁止微窗获焦，则自动回退到透明 ClipboardCleanActivity。
+     */
+    private void triggerCleanClipboard(final boolean pasteAfter) {
+        if (isCleaningClipboard) return;
+        isCleaningClipboard = true;
+        final Runnable safetyUnlock = () -> isCleaningClipboard = false;
+        mainHandler.postDelayed(safetyUnlock, 1500L);
+
+        final WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        if (wm == null) {
+            mainHandler.removeCallbacks(safetyUnlock);
+            isCleaningClipboard = false;
+            ClipboardCleanActivity.launch(this, pasteAfter);
+            return;
+        }
+
+        final AtomicBoolean done = new AtomicBoolean(false);
+        final View[] viewHolder = new View[1];
+        final Runnable fallbackToActivity = () -> {
+            if (!done.compareAndSet(false, true)) return;
+            removeProbeViewQuietly(wm, viewHolder[0]);
+            mainHandler.removeCallbacks(safetyUnlock);
+            isCleaningClipboard = false;
+            ClipboardCleanActivity.launch(ShortcutAccessibilityService.this, pasteAfter);
+        };
+
+        View probe = new View(this) {
+            @Override
+            public void onWindowFocusChanged(boolean hasWindowFocus) {
+                super.onWindowFocusChanged(hasWindowFocus);
+                if (!hasWindowFocus) return;
+                if (!done.compareAndSet(false, true)) return;
+                mainHandler.removeCallbacks(fallbackToActivity);
+                String cleaned = ClipboardCleanActivity.cleanCurrentClipboardNow(
+                        ShortcutAccessibilityService.this, pasteAfter);
+                removeProbeViewQuietly(wm, this);
+                mainHandler.removeCallbacks(safetyUnlock);
+                isCleaningClipboard = false;
+                if (pasteAfter && cleaned != null) {
+                    schedulePastePlainText(cleaned, 70L);
+                }
+            }
+        };
+        viewHolder[0] = probe;
+
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                1, 1,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.x = 0;
+        lp.y = 0;
+
+        try {
+            wm.addView(probe, lp);
+            mainHandler.postDelayed(fallbackToActivity, 240L);
+        } catch (Throwable t) {
+            done.set(true);
+            mainHandler.removeCallbacks(safetyUnlock);
+            isCleaningClipboard = false;
+            ClipboardCleanActivity.launch(this, pasteAfter);
+        }
+    }
+
+    private static void removeProbeViewQuietly(WindowManager wm, View view) {
+        if (wm == null || view == null) return;
+        try {
+            wm.removeView(view);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void pastePlainTextAtCursor(String cleanedText) {
+        if (cleanedText == null || cleanedText.isEmpty()) return;
+        try {
+            AccessibilityNodeInfo target = findEditableFocusNode();
+            if (target != null) {
+                // 优先走原生 ACTION_PASTE（对 Obsidian/WebView/EditText 兼容性最佳且保留撤销栈）
+                if (target.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
+                    return;
+                }
+                if (supportsActionStatic(target, AccessibilityNodeInfo.ACTION_SET_TEXT)
+                        && insertViaSetText(target, cleanedText)) {
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        Toast.makeText(this, "已净化为纯文本，请按 Ctrl+V 粘贴", Toast.LENGTH_SHORT).show();
     }
 
     /** 识别中提示 / 识别结果窗口显示时，Esc 由此处理（二者均不抢焦点或可能拿不到按键）。 */

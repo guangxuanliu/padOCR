@@ -171,52 +171,74 @@ public final class OcrTextUtils {
         if (text.isEmpty() || isExplicitNoTextResponse(text)) {
             return "";
         }
-        return latexToPlain(text);
+        return normalizePlainSquareRoots(latexToPlain(text));
     }
 
-    // ---------------- LaTeX → 可读纯文本（分数等） ----------------
+    // ---------------- LaTeX → 可读纯文本（分数、根号、上下标等） ----------------
 
     private static final java.util.Map<String, String> LATEX_SYMBOLS = new java.util.HashMap<>();
     private static final Pattern LATEX_CMD = Pattern.compile("\\\\([A-Za-z]+|.)");
+    private static final Pattern PLAIN_UNWRAPPED_SQRT = Pattern.compile("√([0-9A-Za-z]+(?:\\.[0-9]+)?)(?![(/])");
 
     static {
         String[][] kv = {
                 {"times", "×"}, {"div", "÷"}, {"cdot", "·"}, {"pm", "±"}, {"mp", "∓"},
                 {"leqslant", "≤"}, {"geqslant", "≥"}, {"leq", "≤"}, {"geq", "≥"},
                 {"le", "≤"}, {"ge", "≥"}, {"neq", "≠"}, {"ne", "≠"}, {"approx", "≈"},
+                {"equiv", "≡"}, {"sim", "~"}, {"propto", "∝"},
                 {"infty", "∞"}, {"circ", "°"}, {"degree", "°"}, {"%", "%"},
+                {"angle", "∠"}, {"perp", "⊥"}, {"parallel", "∥"}, {"triangle", "△"},
+                {"because", "∵"}, {"therefore", "∴"},
+                {"in", "∈"}, {"notin", "∉"}, {"subset", "⊂"}, {"subseteq", "⊆"},
+                {"cup", "∪"}, {"cap", "∩"}, {"emptyset", "∅"}, {"forall", "∀"}, {"exists", "∃"},
                 {"rightarrow", "→"}, {"to", "→"}, {"leftarrow", "←"}, {"Rightarrow", "⇒"},
                 {"Leftrightarrow", "⇔"}, {"leftrightarrow", "↔"}, {"uparrow", "↑"}, {"downarrow", "↓"},
                 {"alpha", "α"}, {"beta", "β"}, {"gamma", "γ"}, {"delta", "δ"}, {"Delta", "Δ"},
                 {"mu", "μ"}, {"pi", "π"}, {"sigma", "σ"}, {"Sigma", "Σ"}, {"lambda", "λ"},
                 {"theta", "θ"}, {"omega", "ω"}, {"Omega", "Ω"}, {"sum", "Σ"},
                 {"ldots", "…"}, {"cdots", "…"}, {"dots", "…"},
-                {"quad", " "}, {"qquad", " "}, {",", " "}, {";", " "}, {"!", ""}, {" ", " "},
-                {"left", ""}, {"right", ""}, {"displaystyle", ""}
+                {"quad", " "}, {"qquad", " "}, {"enspace", " "}, {"thinspace", " "},
+                {",", " "}, {";", " "}, {"!", ""}, {" ", " "},
+                {"left", ""}, {"right", ""}, {"bigl", ""}, {"bigr", ""},
+                {"Bigl", ""}, {"Bigr", ""}, {"big", ""}, {"Big", ""}, {"displaystyle", ""}
         };
         for (String[] e : kv) LATEX_SYMBOLS.put(e[0], e[1]);
     }
 
     private static final String SUPERSCRIPT_SRC = "0123456789+-=()n";
     private static final String SUPERSCRIPT_DST = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿ";
+    private static final String SUBSCRIPT_SRC = "0123456789+-=()n";
+    private static final String SUBSCRIPT_DST = "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₙ";
 
     /**
-     * 将模型输出中的常见 LaTeX（尤其是 \frac{a}{b}）转为可直接阅读的纯文本，如 \frac{3}{4} → 3/4。
-     * 不含 LaTeX 标记的文本原样返回。
+     * 将模型输出中的常见 LaTeX（分数、根号、上下标等）转为无歧义纯文本，如 \frac{\sqrt{2}}{3} → √(2)/3。
+     * 不含 LaTeX 标记的普通文本原样返回。
      */
     public static String latexToPlain(String text) {
         if (text == null || text.isEmpty()) return "";
         if (text.indexOf('\\') < 0 && text.indexOf('$') < 0) return text;
+        return latexMathToPlain(text);
+    }
+
+    /**
+     * 无条件将单段 LaTeX 数学源码（如 KaTeX annotation 中的 "0 + 1 = 1 = 1^2"）转为可读纯文本。
+     */
+    public static String latexMathToPlain(String text) {
+        if (text == null || text.isEmpty()) return "";
         String s = text;
         // 去掉数学环境定界符
         s = s.replace("\\(", "").replace("\\)", "").replace("\\[", "").replace("\\]", "");
         s = s.replace("$$", "").replace("$", "");
-        // \text{..} / \mathrm{..} 等直接取内容
-        s = s.replaceAll("\\\\(?:text|mathrm|mathbf|mathit|textbf|operatorname|boldsymbol)\\s*\\{([^{}]*)\\}", "$1");
-        // 分数（支持嵌套，由内向外反复替换）
-        s = replaceFractions(s);
-        // 根号
-        s = replaceSqrt(s);
+        // \text{..} / \mathrm{..} / \boxed{..} 等反复剥壳（支持轻量嵌套）
+        for (int i = 0; i < 4; i++) {
+            String next = s.replaceAll(
+                    "\\\\(?:text|mathrm|mathbf|mathit|textbf|operatorname|boldsymbol|boxed|color\\s*\\{[^{}]*\\})\\s*\\{([^{}]*)\\}",
+                    "$1");
+            if (next.equals(s)) break;
+            s = next;
+        }
+        // 先处理根号再处理分数（两者内部互相递归），保证 \frac{\sqrt{2}}{3} → √(2)/3 且 \sqrt{\frac{2}{3}} → √(2/3)
+        s = replaceSqrtAndFractions(s);
         // 符号；未知命令仅去掉反斜杠保留命令名
         java.util.regex.Matcher cm = LATEX_CMD.matcher(s);
         StringBuffer cb = new StringBuffer();
@@ -228,8 +250,26 @@ public final class OcrTextUtils {
         }
         cm.appendTail(cb);
         s = cb.toString();
-        // 上标
+        // 上标与下标
         s = replaceSuperscripts(s);
+        s = replaceSubscripts(s);
+        return s.replaceAll(" {2,}", " ").trim();
+    }
+
+    /** 对明确不含歧义的独立纯文本根号（如 √2 + √3）补齐括号为 √(2) + √(3)；紧接 '(' 或 '/' 时不动。 */
+    public static String normalizePlainSquareRoots(String text) {
+        if (text == null || text.isEmpty() || text.indexOf('√') < 0) return text == null ? "" : text;
+        return PLAIN_UNWRAPPED_SQRT.matcher(text).replaceAll("√($1)");
+    }
+
+    private static String replaceSqrtAndFractions(String src) {
+        String s = src;
+        for (int guard = 0; guard < 12; guard++) {
+            String prev = s;
+            s = replaceSqrt(s);
+            s = replaceFractions(s);
+            if (s.equals(prev)) break;
+        }
         return s;
     }
 
@@ -249,16 +289,16 @@ public final class OcrTextUtils {
             if (den == null) break;
             String n = s.substring(num[0] + 1, num[1] - 1).trim();
             String d = s.substring(den[0] + 1, den[1] - 1).trim();
-            // 若分子分母里还有嵌套 \frac，先递归处理
-            n = replaceFractions(n);
-            d = replaceFractions(d);
+            // 若分子分母里还有嵌套 \sqrt / \frac，先递归处理
+            n = replaceSqrtAndFractions(n);
+            d = replaceSqrtAndFractions(d);
             boolean prevIsDigit = idx > 0 && Character.isDigit(s.charAt(idx - 1));
             String frac;
             if (prevIsDigit && isPlainInt(n) && isPlainInt(d)) {
                 frac = "又" + n + "/" + d; // 带分数：1\frac{1}{2} → 1又1/2
             } else {
-                String nn = isSimpleToken(n) ? n : "(" + n + ")";
-                String dd = isSimpleToken(d) ? d : "(" + d + ")";
+                String nn = isSimpleFractionOperand(n) ? n : "(" + n + ")";
+                String dd = isSimpleFractionOperand(d) ? d : "(" + d + ")";
                 frac = nn + "/" + dd;
                 if (idx > 0) {
                     char p = s.charAt(idx - 1);
@@ -298,7 +338,60 @@ public final class OcrTextUtils {
     }
 
     private static boolean isSimpleToken(String t) {
-        return !t.isEmpty() && t.matches("[\\w.·%°]+") ;
+        return !t.isEmpty() && t.matches("[\\w.·%°]+");
+    }
+
+    /**
+     * 判断分数分子/分母是否自带清晰边界（单 token、已有一对匹配外括号、或单个完整根号如 √(2)/³√(a+b)），
+     * 避免产生冗余双括号同时保证 √(a)/b 与 √(a/b) 绝不混淆。
+     */
+    private static boolean isSimpleFractionOperand(String t) {
+        if (t == null || t.isEmpty()) return false;
+        if (isSimpleToken(t)) return true;
+        if (hasMatchingOuterParens(t)) return true;
+        int rootIdx = t.indexOf('√');
+        if (rootIdx >= 0 && rootIdx + 1 < t.length() && t.charAt(rootIdx + 1) == '(') {
+            String prefix = t.substring(0, rootIdx);
+            boolean validPrefix = prefix.isEmpty() || isSuperscriptOnly(prefix);
+            if (validPrefix && hasMatchingOuterParens(t.substring(rootIdx + 1))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasMatchingOuterParens(String s) {
+        if (s == null || s.length() < 2 || s.charAt(0) != '(' || s.charAt(s.length() - 1) != ')') {
+            return false;
+        }
+        int depth = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '(') depth++;
+            else if (c == ')') {
+                depth--;
+                if (depth == 0 && i < s.length() - 1) return false;
+            }
+        }
+        return depth == 0;
+    }
+
+    private static boolean isSuperscriptOnly(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (SUPERSCRIPT_DST.indexOf(s.charAt(i)) < 0) return false;
+        }
+        return !s.isEmpty();
+    }
+
+    private static String toMappedScript(String body, String src, String dst) {
+        if (body == null || body.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < body.length(); i++) {
+            int k = src.indexOf(body.charAt(i));
+            if (k < 0) return null;
+            sb.append(dst.charAt(k));
+        }
+        return sb.toString();
     }
 
     private static String replaceSqrt(String src) {
@@ -307,17 +400,43 @@ public final class OcrTextUtils {
             int idx = s.indexOf("\\sqrt");
             if (idx < 0) break;
             int p = idx + 5;
-            if (p < s.length() && s.charAt(p) == '[') { // \sqrt[n]{x} 形式：丢弃 n，退化为 √
+            String rootPrefix = "";
+            while (p < s.length() && s.charAt(p) == ' ') p++;
+            if (p < s.length() && s.charAt(p) == '[') { // \sqrt[n]{x} 形式：转为 ³√(x) / ⁿ√(x)
                 int close = s.indexOf(']', p);
                 if (close < 0) break;
+                String deg = s.substring(p + 1, close).trim();
+                if (!deg.isEmpty() && !"2".equals(deg)) {
+                    String sup = toMappedScript(deg, SUPERSCRIPT_SRC, SUPERSCRIPT_DST);
+                    rootPrefix = (sup != null) ? sup : ("(" + deg + ")次");
+                }
                 p = close + 1;
+                while (p < s.length() && s.charAt(p) == ' ') p++;
             }
-            if (p >= s.length() || s.charAt(p) != '{') break;
-            int[] g = readBraceGroup(s, p);
-            if (g == null) break;
-            String inner = s.substring(g[0] + 1, g[1] - 1).trim();
-            String rep = isSimpleToken(inner) ? "√" + inner : "√(" + inner + ")";
-            s = s.substring(0, idx) + rep + s.substring(g[1]);
+            String inner;
+            int endPos;
+            if (p < s.length() && s.charAt(p) == '{') {
+                int[] g = readBraceGroup(s, p);
+                if (g == null) break;
+                inner = s.substring(g[0] + 1, g[1] - 1).trim();
+                endPos = g[1];
+            } else if (p < s.length() && Character.isLetterOrDigit(s.charAt(p))) {
+                // 兼容省略花括号的 \sqrt 2 / \sqrt x
+                int q = p + 1;
+                if (Character.isDigit(s.charAt(p))) {
+                    while (q < s.length() && (Character.isDigit(s.charAt(q)) || s.charAt(q) == '.')) q++;
+                }
+                inner = s.substring(p, q);
+                endPos = q;
+            } else {
+                break;
+            }
+            inner = replaceSqrtAndFractions(inner);
+            while (hasMatchingOuterParens(inner)) {
+                inner = inner.substring(1, inner.length() - 1).trim();
+            }
+            String rep = rootPrefix + "√(" + inner + ")";
+            s = s.substring(0, idx) + rep + s.substring(endPos);
         }
         return s;
     }
@@ -327,14 +446,21 @@ public final class OcrTextUtils {
         StringBuffer sb = new StringBuffer();
         while (m.find()) {
             String body = m.group(1) != null ? m.group(1).trim() : m.group(2);
-            StringBuilder sup = new StringBuilder();
-            boolean ok = !body.isEmpty();
-            for (int i = 0; ok && i < body.length(); i++) {
-                int k = SUPERSCRIPT_SRC.indexOf(body.charAt(i));
-                if (k < 0) ok = false;
-                else sup.append(SUPERSCRIPT_DST.charAt(k));
-            }
-            String rep = ok ? sup.toString() : "^" + (body.length() == 1 ? body : "(" + body + ")");
+            String sup = toMappedScript(body, SUPERSCRIPT_SRC, SUPERSCRIPT_DST);
+            String rep = (sup != null) ? sup : "^" + (body.length() == 1 ? body : "(" + body + ")");
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(rep));
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    private static String replaceSubscripts(String src) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("_\\{([^{}]*)\\}|_([0-9n])").matcher(src);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            String body = m.group(1) != null ? m.group(1).trim() : m.group(2);
+            String sub = toMappedScript(body, SUBSCRIPT_SRC, SUBSCRIPT_DST);
+            String rep = (sub != null) ? sub : m.group(0);
             m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(rep));
         }
         m.appendTail(sb);

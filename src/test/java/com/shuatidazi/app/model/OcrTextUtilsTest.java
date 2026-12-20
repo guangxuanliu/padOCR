@@ -72,4 +72,24 @@ public class OcrTextUtilsTest {
         assertEquals("普通文本 a/b 不变", OcrTextUtils.latexToPlain("普通文本 a/b 不变"));
         assertEquals("3/4", OcrTextUtils.cleanOcrResult("```\n\\frac{3}{4}\n```"));
     }
+
+    @Test
+    public void testSqrtAlwaysParenthesizedAndUnambiguousWithFractions() {
+        // 所有根号内部一律加括号，明确区分 √(a)/b 与 √(a/b)
+        assertEquals("√(2)", OcrTextUtils.latexToPlain("\\sqrt{2}"));
+        assertEquals("√(2)", OcrTextUtils.latexToPlain("\\sqrt 2"));
+        assertEquals("√(2)/3", OcrTextUtils.latexToPlain("\\frac{\\sqrt{2}}{3}"));
+        assertEquals("√(2/3)", OcrTextUtils.latexToPlain("\\sqrt{\\frac{2}{3}}"));
+        assertEquals("√(a+b)/c", OcrTextUtils.latexToPlain("\\frac{\\sqrt{a+b}}{c}"));
+        assertEquals("(√(2)+1)/3", OcrTextUtils.latexToPlain("\\frac{\\sqrt{2}+1}{3}"));
+        assertEquals("1/√(2)", OcrTextUtils.latexToPlain("\\frac{1}{\\sqrt{2}}"));
+        assertEquals("1/(√(2)+1)", OcrTextUtils.latexToPlain("\\frac{1}{\\sqrt{2}+1}"));
+        assertEquals("³√(x+1)", OcrTextUtils.latexToPlain("\\sqrt[3]{x+1}"));
+        assertEquals("√(a+b)", OcrTextUtils.latexToPlain("\\sqrt{(a+b)}"));
+        assertEquals("0 + 1 = 1 = 1²", OcrTextUtils.latexMathToPlain("0 + 1 = 1 = 1^2"));
+        assertEquals("a₁ + a₂ = bₙ", OcrTextUtils.latexMathToPlain("a_1 + a_{2} = b_n"));
+        // cleanOcrResult 对明确独立的纯文本 √2 补齐括号，但对 √2/3 不擅自猜测
+        assertEquals("√(2) + √(3)", OcrTextUtils.cleanOcrResult("√2 + √3"));
+        assertEquals("√2/3", OcrTextUtils.cleanOcrResult("√2/3"));
+    }
 }

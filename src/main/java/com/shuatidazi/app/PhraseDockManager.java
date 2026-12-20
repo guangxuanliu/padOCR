@@ -56,6 +56,7 @@ public class PhraseDockManager {
     private static Button editResumeBtn;
     private static Button historyShortcutBtn;
     private static Button quickShotBtn;
+    private static Button quickCleanClipBtn;
     private static Button quickTimerBtn;
     private static LinearLayout moduleTimerBox;
     private static TextView moduleTimerStatusTv;
@@ -350,6 +351,7 @@ public class PhraseDockManager {
             editResumeBtn = null;
             historyShortcutBtn = null;
             quickShotBtn = null;
+            quickCleanClipBtn = null;
             quickTimerBtn = null;
             moduleTimerBox = null;
             moduleTimerStatusTv = null;
@@ -685,6 +687,10 @@ public class PhraseDockManager {
             setQuickBtnStyle(ctx, quickShotBtn,
                     shotActive ? UiKit.bluePillBg(ctx) : UiKit.bgSubtle(ctx),
                     shotActive ? UiKit.bluePillText(ctx) : UiKit.textBody(ctx));
+        }
+
+        if (quickCleanClipBtn != null) {
+            setQuickBtnStyle(ctx, quickCleanClipBtn, UiKit.bgSubtle(ctx), UiKit.textBody(ctx));
         }
 
         if (quickTimerBtn != null) {
@@ -1052,7 +1058,7 @@ public class PhraseDockManager {
         card.addView(header, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 快捷工具条：一键区域截屏 + 模块掐表 + 模考免打扰
+        // 快捷工具条：一键区域截屏 + 纯文本净化 + 模块掐表 + 模考免打扰
         LinearLayout quickBar = new LinearLayout(ctx);
         quickBar.setOrientation(LinearLayout.HORIZONTAL);
         quickBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -1060,10 +1066,11 @@ public class PhraseDockManager {
         quickBar.setPadding(MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 6), MainActivity.dp(ctx, 8), MainActivity.dp(ctx, 2));
 
         quickShotBtn = MainActivity.createActionButton(ctx, "📸 截屏", UiKit.bluePillBg(ctx), UiKit.bluePillText(ctx));
-        quickShotBtn.setTextSize(11.5f);
+        quickShotBtn.setTextSize(11f);
         quickShotBtn.setSingleLine(true);
+        quickShotBtn.setEllipsize(TextUtils.TruncateAt.END);
         quickShotBtn.setGravity(Gravity.CENTER);
-        quickShotBtn.setPadding(MainActivity.dp(ctx, 4), 0, MainActivity.dp(ctx, 4), 0);
+        quickShotBtn.setPadding(MainActivity.dp(ctx, 3), 0, MainActivity.dp(ctx, 3), 0);
         quickShotBtn.setMinWidth(0);
         quickShotBtn.setMinimumWidth(0);
         quickShotBtn.setOnClickListener(v -> {
@@ -1071,14 +1078,31 @@ public class PhraseDockManager {
             ShortcutAccessibilityService.triggerAreaScreenshotFromUi(ctx);
         });
         LinearLayout.LayoutParams shotLp = new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 30), 1f);
-        shotLp.rightMargin = MainActivity.dp(ctx, 5);
+        shotLp.rightMargin = MainActivity.dp(ctx, 4);
         quickBar.addView(quickShotBtn, shotLp);
 
+        quickCleanClipBtn = MainActivity.createActionButton(ctx, "📋 纯文本", UiKit.bgSubtle(ctx), UiKit.textBody(ctx));
+        quickCleanClipBtn.setTextSize(11f);
+        quickCleanClipBtn.setSingleLine(true);
+        quickCleanClipBtn.setEllipsize(TextUtils.TruncateAt.END);
+        quickCleanClipBtn.setGravity(Gravity.CENTER);
+        quickCleanClipBtn.setPadding(MainActivity.dp(ctx, 3), 0, MainActivity.dp(ctx, 3), 0);
+        quickCleanClipBtn.setMinWidth(0);
+        quickCleanClipBtn.setMinimumWidth(0);
+        quickCleanClipBtn.setOnClickListener(v -> {
+            collapse(ctx);
+            ShortcutAccessibilityService.triggerCleanClipboardFromUi(ctx);
+        });
+        LinearLayout.LayoutParams clipLp = new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 30), 1.05f);
+        clipLp.rightMargin = MainActivity.dp(ctx, 4);
+        quickBar.addView(quickCleanClipBtn, clipLp);
+
         quickTimerBtn = MainActivity.createActionButton(ctx, "⏱ 掐表", UiKit.bgSubtle(ctx), UiKit.textBody(ctx));
-        quickTimerBtn.setTextSize(11.5f);
+        quickTimerBtn.setTextSize(11f);
         quickTimerBtn.setSingleLine(true);
+        quickTimerBtn.setEllipsize(TextUtils.TruncateAt.END);
         quickTimerBtn.setGravity(Gravity.CENTER);
-        quickTimerBtn.setPadding(MainActivity.dp(ctx, 4), 0, MainActivity.dp(ctx, 4), 0);
+        quickTimerBtn.setPadding(MainActivity.dp(ctx, 3), 0, MainActivity.dp(ctx, 3), 0);
         quickTimerBtn.setMinWidth(0);
         quickTimerBtn.setMinimumWidth(0);
         quickTimerBtn.setOnClickListener(v -> {
@@ -1086,14 +1110,15 @@ public class PhraseDockManager {
             updateModuleTimerSection(ctx, true);
         });
         LinearLayout.LayoutParams tmLp = new LinearLayout.LayoutParams(0, MainActivity.dp(ctx, 30), 1f);
-        tmLp.rightMargin = MainActivity.dp(ctx, 5);
+        tmLp.rightMargin = MainActivity.dp(ctx, 4);
         quickBar.addView(quickTimerBtn, tmLp);
 
         quickDndBtn = MainActivity.createActionButton(ctx, "🔕 模考", UiKit.bgSubtle(ctx), UiKit.textBody(ctx));
-        quickDndBtn.setTextSize(11.5f);
+        quickDndBtn.setTextSize(11f);
         quickDndBtn.setSingleLine(true);
+        quickDndBtn.setEllipsize(TextUtils.TruncateAt.END);
         quickDndBtn.setGravity(Gravity.CENTER);
-        quickDndBtn.setPadding(MainActivity.dp(ctx, 4), 0, MainActivity.dp(ctx, 4), 0);
+        quickDndBtn.setPadding(MainActivity.dp(ctx, 3), 0, MainActivity.dp(ctx, 3), 0);
         quickDndBtn.setMinWidth(0);
         quickDndBtn.setMinimumWidth(0);
         quickDndBtn.setOnClickListener(v -> {
