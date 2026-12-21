@@ -25,6 +25,11 @@ public class ModelStore {
     public static final String PROVIDER_OPENROUTER = "openrouter";
     public static final String PROVIDER_CUSTOM = "custom";
 
+    /** 模型能力分类：多模态（识图+对话）、纯文本（仅对话）、专用 OCR（仅识图）。 */
+    public static final String CAP_MULTIMODAL = "multimodal";
+    public static final String CAP_TEXT = "text";
+    public static final String CAP_OCR = "ocr";
+
     public static final String DEFAULT_MODELSCOPE_BASE = "https://api-inference.modelscope.cn/v1";
     public static final String DEFAULT_GOOGLE_BASE = "https://generativelanguage.googleapis.com/v1beta/openai";
     public static final String DEFAULT_SILICONFLOW_BASE = "https://api.siliconflow.cn/v1";
@@ -74,6 +79,7 @@ public class ModelStore {
         public String shortLabel;
         public String note;
         public boolean dedicatedOcr;
+        public String capability;
         public boolean disableThinking;
         public boolean autoFallback;
         public boolean paid;
@@ -86,17 +92,26 @@ public class ModelStore {
             this(providerId, modelId, shortLabel, note, dedicatedOcr, disableThinking, autoFallback, paid,
                     ModelCatalog.inferThinkingStyle(providerId, modelId, disableThinking),
                     ModelCatalog.inferMaxTokens(providerId, modelId),
-                    false);
+                    false,
+                    null);
         }
 
         public ModelItem(String providerId, String modelId, String shortLabel, String note,
                          boolean dedicatedOcr, boolean disableThinking, boolean autoFallback, boolean paid,
                          String thinkingStyle, int maxTokens, boolean probeCandidate) {
+            this(providerId, modelId, shortLabel, note, dedicatedOcr, disableThinking, autoFallback, paid,
+                    thinkingStyle, maxTokens, probeCandidate, null);
+        }
+
+        public ModelItem(String providerId, String modelId, String shortLabel, String note,
+                         boolean dedicatedOcr, boolean disableThinking, boolean autoFallback, boolean paid,
+                         String thinkingStyle, int maxTokens, boolean probeCandidate, String capability) {
             this.providerId = providerId == null ? "" : providerId;
             this.modelId = modelId == null ? "" : modelId;
             this.shortLabel = (shortLabel == null || shortLabel.trim().isEmpty()) ? this.modelId : shortLabel.trim();
             this.note = note == null ? "" : note;
-            this.dedicatedOcr = dedicatedOcr;
+            this.capability = ModelCatalog.normalizeCapability(this.providerId, this.modelId, dedicatedOcr, capability);
+            this.dedicatedOcr = CAP_OCR.equals(this.capability);
             this.disableThinking = disableThinking;
             this.autoFallback = autoFallback;
             this.paid = paid;
@@ -106,6 +121,18 @@ public class ModelStore {
             this.probeCandidate = probeCandidate;
         }
 
+        public boolean supportsVision() {
+            return CAP_MULTIMODAL.equals(capability) || CAP_OCR.equals(capability);
+        }
+
+        public boolean supportsChat() {
+            return CAP_MULTIMODAL.equals(capability) || CAP_TEXT.equals(capability);
+        }
+
+        public String capabilityLabel() {
+            return getCapabilityLabel(capability);
+        }
+
         public String routeKey() {
             return providerId + ":" + modelId;
         }
@@ -113,8 +140,14 @@ public class ModelStore {
         public ModelItem copy() {
             return new ModelItem(providerId, modelId, shortLabel, note,
                     dedicatedOcr, disableThinking, autoFallback, paid,
-                    thinkingStyle, maxTokens, probeCandidate);
+                    thinkingStyle, maxTokens, probeCandidate, capability);
         }
+    }
+
+    public static String getCapabilityLabel(String cap) {
+        if (CAP_TEXT.equals(cap)) return "纯文本";
+        if (CAP_OCR.equals(cap)) return "专用OCR";
+        return "多模态";
     }
 
     public static List<ProviderConfig> getDefaultProviders() {
@@ -362,9 +395,10 @@ public class ModelStore {
                     String thinkingStyle = obj.optString("thinkingStyle", "");
                     int maxTokens = obj.optInt("maxTokens", 0);
                     boolean probeCandidate = obj.optBoolean("probeCandidate", false);
+                    String capability = obj.optString("capability", "");
                     result.add(new ModelItem(pid, mid, shortLabel, note,
                             dedicatedOcr, disableThinking, autoFallback, paid,
-                            thinkingStyle, maxTokens, probeCandidate));
+                            thinkingStyle, maxTokens, probeCandidate, capability));
                 }
             } catch (Exception ignored) {
             }
@@ -387,6 +421,7 @@ public class ModelStore {
                 obj.put("shortLabel", m.shortLabel);
                 obj.put("note", m.note == null ? "" : m.note);
                 obj.put("dedicatedOcr", m.dedicatedOcr);
+                obj.put("capability", m.capability == null ? CAP_MULTIMODAL : m.capability);
                 obj.put("disableThinking", m.disableThinking);
                 obj.put("autoFallback", m.autoFallback);
                 obj.put("paid", m.paid);

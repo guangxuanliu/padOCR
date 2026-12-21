@@ -262,6 +262,7 @@ public final class LocalDataStore {
         // 2. 文字识别：渠道、模型、路由、AI 角色、快捷跳转 AI 与行为开关
         JSONObject ocr = new JSONObject();
         ocr.put("selectedRoute", sp.getString(OcrRouter.KEY_SELECTED_ROUTE, OcrRouter.ROUTE_AUTO));
+        ocr.put("selectedChatRoute", sp.getString(OcrRouter.KEY_CHAT_ROUTE, OcrRouter.ROUTE_AUTO));
         ocr.put("autoFallback", sp.getBoolean(MainActivity.KEY_AUTO_FALLBACK, true));
         ocr.put("showVerify", sp.getBoolean(MainActivity.KEY_SHOW_VERIFY, true));
         ocr.put("customModel", sp.getString(OcrRouter.KEY_CUSTOM_MODEL, ""));
@@ -298,6 +299,7 @@ public final class LocalDataStore {
             o.put("shortLabel", m.shortLabel);
             o.put("note", m.note == null ? "" : m.note);
             o.put("dedicatedOcr", m.dedicatedOcr);
+            o.put("capability", m.capability);
             o.put("disableThinking", m.disableThinking);
             o.put("autoFallback", m.autoFallback);
             o.put("paid", m.paid);
@@ -519,7 +521,8 @@ public final class LocalDataStore {
                                 o.optBoolean("paid", false),
                                 o.optString("thinkingStyle", ""),
                                 o.optInt("maxTokens", 0),
-                                o.optBoolean("probeCandidate", false)));
+                                o.optBoolean("probeCandidate", false),
+                                o.optString("capability", "")));
                     }
                     ModelStore.saveModels(ctx, models);
                 }
@@ -529,6 +532,8 @@ public final class LocalDataStore {
                         .putInt(ModelStore.KEY_CATALOG_VERSION, restoredCatalogVer)
                         .putString(OcrRouter.KEY_SELECTED_ROUTE,
                                 ocr.optString("selectedRoute", OcrRouter.ROUTE_AUTO))
+                        .putString(OcrRouter.KEY_CHAT_ROUTE,
+                                ocr.optString("selectedChatRoute", OcrRouter.ROUTE_AUTO))
                         .putBoolean(MainActivity.KEY_AUTO_FALLBACK,
                                 ocr.optBoolean("autoFallback", true))
                         .putBoolean(MainActivity.KEY_SHOW_VERIFY,

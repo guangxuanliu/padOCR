@@ -29,6 +29,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.shuatidazi.app.AiChatActivity;
 import com.shuatidazi.app.AiTargetStore;
 import com.shuatidazi.app.ModelStore;
 import com.shuatidazi.app.OcrHistoryStore;
@@ -40,6 +41,7 @@ import com.shuatidazi.app.VocabStore;
 import com.shuatidazi.app.core.AppExecutors;
 import com.shuatidazi.app.core.UiUtils;
 import com.shuatidazi.app.model.EncodedImage;
+import com.shuatidazi.app.model.PromptTemplates;
 
 import java.net.HttpURLConnection;
 import java.util.ArrayList;
@@ -707,6 +709,11 @@ public final class VerifyOverlayController {
             return true;
         });
         addWithRightMargin(topBar, btnSaveExplainVocab, 6, 25);
+
+        Button btnFollowUp = UiKit.pillButton(ctx, "追问", UiKit.blueSoftBg(ctx), UiKit.blueText(ctx), UiKit.blueSoftStroke(ctx));
+        btnFollowUp.setTextSize(11f);
+        btnFollowUp.setOnClickListener(v -> openFollowUpChat());
+        addWithRightMargin(topBar, btnFollowUp, 6, 25);
 
         Button btnCopyExplain = UiKit.pillButton(ctx, "复制解析", overlayNeutralPillBg(), UiKit.textBody(ctx), overlayNeutralPillStroke());
         btnCopyExplain.setTextSize(11f);
@@ -1491,6 +1498,37 @@ public final class VerifyOverlayController {
         popupOverlay.setVisibility(View.VISIBLE);
         popupOverlay.bringToFront();
         popupOverlay.requestLayout();
+    }
+
+    private void openFollowUpChat() {
+        String src = !lastExplainSource.trim().isEmpty()
+                ? lastExplainSource.trim()
+                : (etResult != null ? etResult.getText().toString().trim() : "");
+        String exp = !lastExplainResult.trim().isEmpty()
+                ? lastExplainResult.trim()
+                : (tvExplain != null ? tvExplain.getText().toString().trim() : "");
+        if (exp.startsWith("⏳")) exp = "";
+        int scene = PromptTemplates.CHAT_SCENE_FREE;
+        if (currentRole == OcrRouter.EXPLAIN_ROLE_MEDICAL) {
+            scene = PromptTemplates.CHAT_SCENE_MEDICAL;
+        } else if (currentRole == OcrRouter.EXPLAIN_ROLE_CIVIL) {
+            scene = PromptTemplates.CHAT_SCENE_CIVIL;
+        } else if (currentRole == OcrRouter.EXPLAIN_ROLE_LANGUAGE) {
+            scene = PromptTemplates.CHAT_SCENE_TRANSLATE;
+        }
+        try {
+            Intent i = new Intent(ctx, AiChatActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            i.putExtra(AiChatActivity.EXTRA_INITIAL_SOURCE, src);
+            i.putExtra(AiChatActivity.EXTRA_INITIAL_EXPLAIN, exp);
+            i.putExtra(AiChatActivity.EXTRA_INITIAL_SCENE, scene);
+            if (currentRouteKey != null && !currentRouteKey.isEmpty()) {
+                i.putExtra(AiChatActivity.EXTRA_INITIAL_ROUTE, currentRouteKey);
+            }
+            ctx.startActivity(i);
+        } catch (Throwable ignored) {
+        }
+        closeWindow();
     }
 
     private void openVocabBook() {

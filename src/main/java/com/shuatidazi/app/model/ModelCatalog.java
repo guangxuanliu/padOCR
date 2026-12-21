@@ -165,6 +165,7 @@ public final class ModelCatalog {
                     thinkingStyle = inferThinkingStyle(pid, mid, disableThinking);
                 }
                 int maxTokens = o.optInt("maxTokens", inferMaxTokens(pid, mid));
+                String capability = o.optString("capability", "").trim();
                 models.add(new ModelStore.ModelItem(
                         pid,
                         mid,
@@ -176,7 +177,8 @@ public final class ModelCatalog {
                         o.optBoolean("paid", false),
                         thinkingStyle,
                         maxTokens,
-                        o.optBoolean("probeCandidate", false)));
+                        o.optBoolean("probeCandidate", false),
+                        capability));
             }
         }
 
@@ -277,6 +279,11 @@ public final class ModelCatalog {
                         cp.probeCandidate = def.probeCandidate;
                         changed = true;
                     }
+                    if (cp.capability == null || cp.capability.isEmpty()) {
+                        cp.capability = def.capability;
+                        cp.dedicatedOcr = ModelStore.CAP_OCR.equals(cp.capability);
+                        changed = true;
+                    }
                 } else {
                     String normalized = normalizeThinkingStyle(cp.providerId, cp.modelId, cp.disableThinking, cp.thinkingStyle);
                     if (!normalized.equals(cp.thinkingStyle)) {
@@ -374,6 +381,28 @@ public final class ModelCatalog {
             return 1024;
         }
         return 4096;
+    }
+
+    /** 根据显式标签、dedicatedOcr 与模型 ID 归一化能力类型（multimodal / text / ocr）。 */
+    public static String normalizeCapability(String providerId, String modelId, boolean dedicatedOcr, String explicitCap) {
+        String exp = explicitCap == null ? "" : explicitCap.trim().toLowerCase(Locale.ROOT);
+        if (ModelStore.CAP_OCR.equals(exp)) return ModelStore.CAP_OCR;
+        if (ModelStore.CAP_TEXT.equals(exp)) return ModelStore.CAP_TEXT;
+        if (ModelStore.CAP_MULTIMODAL.equals(exp)) return ModelStore.CAP_MULTIMODAL;
+        if (dedicatedOcr) return ModelStore.CAP_OCR;
+        return inferCapability("", modelId);
+    }
+
+    /** 推断新导入模型的能力类型（优先参考远程拉取时缓存的 input_modalities）。 */
+    public static String inferCapability(String baseUrl, String modelId) {
+        String low = modelId == null ? "" : modelId.trim().toLowerCase(Locale.ROOT);
+        if (low.contains("ocr")) {
+            return ModelStore.CAP_OCR;
+        }
+        if (ModelPricing.isVision(baseUrl, modelId)) {
+            return ModelStore.CAP_MULTIMODAL;
+        }
+        return ModelStore.CAP_TEXT;
     }
 
     private static String readUtf8(InputStream is) throws Exception {

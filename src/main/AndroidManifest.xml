@@ -143,6 +143,11 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/AppTheme" />
+        <activity
+            android:name=".AiChatActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/AppTheme" />
         <receiver
             android:name=".CountdownWidgetProvider"
             android:label="倒数日 (2×2)"

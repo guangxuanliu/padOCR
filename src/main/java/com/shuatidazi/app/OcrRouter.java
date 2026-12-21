@@ -34,6 +34,7 @@ public class OcrRouter {
     public static final String DEFAULT_GLM_OCR_URL = OcrTextUtils.DEFAULT_GLM_OCR_URL;
 
     public static final String KEY_SELECTED_ROUTE = "selected_ocr_route";
+    public static final String KEY_CHAT_ROUTE = "selected_chat_route";
     public static final String KEY_MODELSCOPE_KEY = "modelscope_api_key";
     public static final String KEY_GOOGLE_KEY = "google_api_key";
     public static final String KEY_SILICONFLOW_KEY = "siliconflow_api_key";
@@ -70,6 +71,7 @@ public class OcrRouter {
         public final String shortLabel;
         public final String baseUrl;
         public final boolean dedicatedOcr;
+        public final String capability;
         public final boolean disableThinking;
         public final String thinkingStyle;
         public final int maxTokens;
@@ -86,7 +88,8 @@ public class OcrRouter {
                     + ((item.note != null && !item.note.trim().isEmpty()) ? "（" + item.note.trim() + "）" : "");
             this.shortLabel = item.shortLabel;
             this.baseUrl = provider.baseUrl;
-            this.dedicatedOcr = item.dedicatedOcr;
+            this.capability = ModelCatalog.normalizeCapability(provider.id, item.modelId, item.dedicatedOcr, item.capability);
+            this.dedicatedOcr = ModelStore.CAP_OCR.equals(this.capability);
             this.disableThinking = item.disableThinking;
             this.thinkingStyle = ModelCatalog.normalizeThinkingStyle(
                     provider.id, item.modelId, item.disableThinking, item.thinkingStyle);
@@ -94,6 +97,18 @@ public class OcrRouter {
             this.autoFallbackEligible = item.autoFallback;
             this.paid = item.paid;
             this.probeCandidate = item.probeCandidate;
+        }
+
+        public boolean supportsVision() {
+            return ModelStore.CAP_MULTIMODAL.equals(capability) || ModelStore.CAP_OCR.equals(capability);
+        }
+
+        public boolean supportsChat() {
+            return ModelStore.CAP_MULTIMODAL.equals(capability) || ModelStore.CAP_TEXT.equals(capability);
+        }
+
+        public String capabilityLabel() {
+            return ModelStore.getCapabilityLabel(capability);
         }
     }
 
@@ -201,7 +216,9 @@ public class OcrRouter {
     }
 
     /**
-     * 构建本次调用候选路由列表（集成健康度熔断：冷却中的繁忙模型自动沉底，健康模型优先执行）。
+     * 构建本次 OCR 调用候选路由列表：
+     * - 自动过滤掉「纯文本」模型，仅保留支持识图的多模态与专用 OCR 模型；
+     * - 集成健康度熔断：冷却中或已检出不支持图的模型自动沉底，健康模型优先执行。
      */
     public static List<Route> buildCandidateRoutes(Config cfg, boolean autoFallback) {
         List<Route> raw = new ArrayList<>();
@@ -215,6 +232,12 @@ public class OcrRouter {
                 if (!autoFallback) {
                     return raw;
                 }
+            } else if (!primary.supportsVision()) {
+                // 首选为纯文本模型：开启兜底时自动跳过，未开兜底时保留以给出明确提示
+                if (!autoFallback) {
+                    raw.add(primary);
+                    return raw;
+                }
             } else {
                 raw.add(primary);
                 if (!autoFallback || primary.paid) {
@@ -224,7 +247,7 @@ public class OcrRouter {
         }
 
         for (ModelStore.ModelItem item : cfg.models) {
-            if (!item.autoFallback) continue;
+            if (!item.autoFallback || !item.supportsVision()) continue;
             ModelStore.ProviderConfig p = cfg.getProvider(item.providerId);
             if (!cfg.isProviderReady(p)) continue;
             Route r = new Route(p, item);
@@ -235,11 +258,12 @@ public class OcrRouter {
 
         if (raw.size() <= 1) return raw;
 
-        // 健康度熔断分桶：健康模型置前，处于短时冷却（503/429/超时）的模型沉底兜底
+        // 健康度熔断分桶：健康模型置前，处于短时冷却或已检出不支持图的模型沉底兜底
         List<Route> healthy = new ArrayList<>();
         List<Route> cooled = new ArrayList<>();
         for (Route r : raw) {
-            if (ModelHealthTracker.isInCooldown(r.routeKey, r.providerId)) {
+            if (ModelHealthTracker.isInCooldown(r.routeKey, r.providerId)
+                    || ModelHealthTracker.isVisionUnsupported(r.routeKey)) {
                 cooled.add(r);
             } else {
                 healthy.add(r);
@@ -251,16 +275,75 @@ public class OcrRouter {
         return ordered;
     }
 
-    /** 为「译/释」挑选最合适的可用通用模型（避开专用 OCR 及正在冷却的模型）。 */
+    /**
+     * 构建对话/译释场景的候选路由列表（支持多模态 + 纯文本，自动排除专用 OCR 模型）。
+     * 当 requireVision 为 true（如聊天附带图片）时，仅返回多模态模型。
+     */
+    public static List<Route> buildChatCandidateRoutes(Config cfg, String preferredRouteKey, boolean requireVision) {
+        List<Route> raw = new ArrayList<>();
+        if (cfg == null) return raw;
+
+        if (preferredRouteKey != null && !preferredRouteKey.trim().isEmpty()
+                && !ROUTE_AUTO.equalsIgnoreCase(preferredRouteKey.trim())) {
+            Route pref = findRouteByKey(preferredRouteKey.trim(), cfg);
+            if (pref != null && cfg.isProviderReady(cfg.getProvider(pref.providerId))
+                    && pref.supportsChat()
+                    && (!requireVision || pref.supportsVision())) {
+                raw.add(pref);
+            }
+        }
+
+        for (ModelStore.ModelItem item : cfg.models) {
+            if (!item.supportsChat()) continue;
+            if (requireVision && !item.supportsVision()) continue;
+            ModelStore.ProviderConfig p = cfg.getProvider(item.providerId);
+            if (!cfg.isProviderReady(p)) continue;
+            Route r = new Route(p, item);
+            if (!containsRoute(raw, r)) {
+                raw.add(r);
+            }
+        }
+
+        if (raw.size() <= 1) return raw;
+
+        List<Route> healthy = new ArrayList<>();
+        List<Route> cooled = new ArrayList<>();
+        for (Route r : raw) {
+            if (ModelHealthTracker.isInCooldown(r.routeKey, r.providerId)
+                    || ModelHealthTracker.isSevereBadge(r.routeKey)) {
+                cooled.add(r);
+            } else {
+                healthy.add(r);
+            }
+        }
+        List<Route> ordered = new ArrayList<>(raw.size());
+        ordered.addAll(healthy);
+        ordered.addAll(cooled);
+        return ordered;
+    }
+
+    /** 为「译/释」挑选最合适的可用通用模型（支持多模态与纯文本，避开专用 OCR 及正在冷却的模型）。 */
     public static Route findHealthyGeneralRoute(Config cfg, String excludeRouteKey) {
         if (cfg == null) return null;
-        List<Route> cands = buildCandidateRoutes(cfg, true);
+        List<Route> cands = buildChatCandidateRoutes(cfg, cfg.selectedRouteKey, false);
         for (Route r : cands) {
-            if (r.dedicatedOcr) continue;
             if (excludeRouteKey != null && r.routeKey.equalsIgnoreCase(excludeRouteKey)) continue;
             return r;
         }
         return null;
+    }
+
+    public static String loadChatRoute(Context ctx) {
+        if (ctx == null) return ROUTE_AUTO;
+        String r = AppPrefs.get(ctx).getString(KEY_CHAT_ROUTE, ROUTE_AUTO);
+        return (r == null || r.trim().isEmpty()) ? ROUTE_AUTO : r.trim();
+    }
+
+    public static void saveChatRoute(Context ctx, String routeKey) {
+        if (ctx == null) return;
+        String v = (routeKey == null || routeKey.trim().isEmpty()) ? ROUTE_AUTO : routeKey.trim();
+        AppPrefs.get(ctx).edit().putString(KEY_CHAT_ROUTE, v).apply();
+        LocalDataStore.saveAsync(ctx);
     }
 
     /** 为「手动重识失败后一键切备用」挑选下一个健康的候选模型。 */
@@ -371,8 +454,8 @@ public class OcrRouter {
             CancelCheck cancelCheck,
             StreamCallback callback) throws Exception {
 
-        if (route.dedicatedOcr || (PROVIDER_ZHIPU.equals(route.providerId) && "glm-ocr".equalsIgnoreCase(route.modelId))) {
-            throw new ApiException("「" + route.modelId + "」是专用 OCR 模型，不支持翻译讲解，请在右上角切换为通用模型", false, false);
+        if (!route.supportsChat() || (PROVIDER_ZHIPU.equals(route.providerId) && "glm-ocr".equalsIgnoreCase(route.modelId))) {
+            throw new ApiException("「" + route.modelId + "」是专用 OCR 模型，不支持翻译讲解，请切换为多模态或纯文本模型", false, false);
         }
         String apiKey = cfg.getApiKeyForProvider(route.providerId);
         if (apiKey == null || apiKey.trim().isEmpty()) {
@@ -381,6 +464,55 @@ public class OcrRouter {
         String endpoint = OcrTextUtils.normalizeChatCompletionsUrl(route.baseUrl);
         return OcrClient.callChatCompletionsExplainStream(
                 text, mode, role, endpoint, route, apiKey, activeConnRef, cancelCheck, callback);
+    }
+
+    /** AI 速问多轮流式对话入口。 */
+    public static String chatStream(
+            List<OcrClient.ChatTurn> turns,
+            String systemPrompt,
+            boolean fastMode,
+            Route route,
+            Config cfg,
+            AtomicReference<HttpURLConnection> activeConnRef,
+            CancelCheck cancelCheck,
+            StreamCallback callback) throws Exception {
+
+        if (route == null) {
+            throw new ApiException("请先选择一个可用的对话模型", false, false);
+        }
+        if (!route.supportsChat()) {
+            throw new ApiException("「" + route.shortLabel + "」是专用 OCR 模型，不支持聊天对话，请换用多模态或纯文本模型", false, false);
+        }
+        String apiKey = cfg.getApiKeyForProvider(route.providerId);
+        if (apiKey == null || apiKey.trim().isEmpty()) {
+            throw new ApiException("未配置「" + route.providerName + "」API Key", 401, "", false, true);
+        }
+        String endpoint = OcrTextUtils.normalizeChatCompletionsUrl(route.baseUrl);
+        return OcrClient.callChatCompletionsConversationStream(
+                turns, systemPrompt, fastMode, endpoint, route, apiKey, activeConnRef, cancelCheck, callback);
+    }
+
+    /** 单模型精确测活与诊断（返回真实状态码、耗时与错误分类）。 */
+    public static OcrClient.ProbeResult probeSingleModel(
+            Route route,
+            Config cfg,
+            EncodedImage optionalVisionImage) {
+        if (route == null || cfg == null) {
+            return new OcrClient.ProbeResult(false, 0, 0, "配置无效", "未找到对应模型配置", "", "", false);
+        }
+        String apiKey = cfg.getApiKeyForProvider(route.providerId);
+        if (apiKey == null || apiKey.trim().isEmpty()) {
+            return new OcrClient.ProbeResult(false, 401, 0, "未配置 Key",
+                    "请先在「文字识别设置」中填写「" + route.providerName + "」的 API Key", "", "", false);
+        }
+        String url = (route.baseUrl == null || route.baseUrl.trim().isEmpty())
+                ? ModelStore.getDefaultBaseUrl(route.providerId) : route.baseUrl.trim();
+        if (url.isEmpty()) {
+            return new OcrClient.ProbeResult(false, 0, 0, "缺少地址",
+                    "请先填写「" + route.providerName + "」的接口地址 (Base URL)", "", "", false);
+        }
+        String endpoint = OcrTextUtils.normalizeChatCompletionsUrl(url);
+        return OcrClient.probeModelDetailed(endpoint, route, apiKey, optionalVisionImage);
     }
 
     /** 测试渠道 API Key 与连通性（优先按目录 probeCandidate 选测速模型，无任何硬编码模型名）。 */

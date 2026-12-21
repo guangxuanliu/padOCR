@@ -92,4 +92,14 @@ public class OcrTextUtilsTest {
         assertEquals("√(2) + √(3)", OcrTextUtils.cleanOcrResult("√2 + √3"));
         assertEquals("√2/3", OcrTextUtils.cleanOcrResult("√2/3"));
     }
+
+    @Test
+    public void testVisionUnsupportedErrorDetection() {
+        String err = "{\"error\":{\"message\":\"Model deepseek-chat does not support image inputs\"}}";
+        assertTrue(OcrTextUtils.isVisionUnsupportedError(400, err));
+        assertFalse(OcrTextUtils.isThinkingParamRejectedError(400, err));
+        String friendly = OcrTextUtils.formatFriendlyApiError("自定义", "DeepSeek", 400, err);
+        assertTrue(friendly.contains("不支持图片"));
+        assertTrue(friendly.contains("纯文本"));
+    }
 }

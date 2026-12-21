@@ -31,6 +31,54 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class OcrClient {
     private static final long TRANSIENT_503_BACKOFF_MS = 650L;
 
+    /** 单轮对话消息（供 AI 速问多轮聊天使用，支持纯文本或图文混合）。 */
+    public static final class ChatTurn {
+        public final String role;
+        public final String text;
+        public final EncodedImage image;
+
+        public ChatTurn(String role, String text) {
+            this(role, text, null);
+        }
+
+        public ChatTurn(String role, String text, EncodedImage image) {
+            this.role = role == null ? "user" : role;
+            this.text = text == null ? "" : text;
+            this.image = image;
+        }
+    }
+
+    /** 单模型测活诊断结果。 */
+    public static final class ProbeResult {
+        public final boolean success;
+        public final int httpCode;
+        public final long latencyMs;
+        public final String category;
+        public final String friendlyMessage;
+        public final String replyPreview;
+        public final String rawDetail;
+        public final boolean testedVision;
+
+        public ProbeResult(
+                boolean success,
+                int httpCode,
+                long latencyMs,
+                String category,
+                String friendlyMessage,
+                String replyPreview,
+                String rawDetail,
+                boolean testedVision) {
+            this.success = success;
+            this.httpCode = httpCode;
+            this.latencyMs = latencyMs;
+            this.category = category == null ? "" : category;
+            this.friendlyMessage = friendlyMessage == null ? "" : friendlyMessage;
+            this.replyPreview = replyPreview == null ? "" : replyPreview;
+            this.rawDetail = rawDetail == null ? "" : rawDetail;
+            this.testedVision = testedVision;
+        }
+    }
+
     private OcrClient() {}
 
     /**
@@ -73,10 +121,11 @@ public final class OcrClient {
             OcrRouter.CancelCheck cancelCheck,
             boolean retryTransientOnce) throws Exception {
 
-        String lowId = route.modelId == null ? "" : route.modelId.toLowerCase();
-        if (lowId.contains("gpt-oss")) {
-            throw new Exception("模型 " + route.modelId + " 是纯文本模型，不支持图片输入（OCR）。"
-                    + "请改用视觉模型（如 meta-llama/llama-4-scout-17b-16e-instruct），gpt-oss 仅可用于文本解析/讲解。");
+        if (!route.supportsVision()) {
+            throw new OcrRouter.ApiException(
+                    "模型 " + route.modelId + " 标记为纯文本模型，不支持图片输入（OCR）。"
+                            + "请在模型管理中切换为「多模态」或改用视觉模型进行截屏识图，纯文本模型可用于「AI 速问」和「译/释」。",
+                    400, "", false, false);
         }
 
         String base64Image = Base64.encodeToString(image.bytes, Base64.NO_WRAP);
@@ -114,7 +163,7 @@ public final class OcrClient {
 
         return executeWithSelfHealing(
                 endpoint, route, apiKey, payload, injectedThinkingKey,
-                activeConnRef, cancelCheck, retryTransientOnce, null, false);
+                activeConnRef, cancelCheck, retryTransientOnce, null, false, true);
     }
 
     public static String callChatCompletionsExplainStream(
@@ -145,7 +194,84 @@ public final class OcrClient {
 
         return executeWithSelfHealing(
                 endpoint, route, apiKey, payload, injectedThinkingKey,
-                activeConnRef, cancelCheck, true, callback, true);
+                activeConnRef, cancelCheck, true, callback, true, false);
+    }
+
+    /** 多轮流式对话接口（供 AI 速问使用，支持图文、快答/深思切换、自愈与健康度记录）。 */
+    public static String callChatCompletionsConversationStream(
+            List<ChatTurn> turns,
+            String systemPrompt,
+            boolean fastMode,
+            String endpoint,
+            OcrRouter.Route route,
+            String apiKey,
+            AtomicReference<HttpURLConnection> activeConnRef,
+            OcrRouter.CancelCheck cancelCheck,
+            OcrRouter.StreamCallback callback) throws Exception {
+
+        boolean hasImage = false;
+        if (turns != null) {
+            for (ChatTurn t : turns) {
+                if (t != null && t.image != null && t.image.bytes != null && t.image.bytes.length > 0) {
+                    hasImage = true;
+                    break;
+                }
+            }
+        }
+        if (hasImage && !route.supportsVision()) {
+            throw new OcrRouter.ApiException(
+                    "模型「" + route.shortLabel + "」是纯文本模型，不支持附带图片提问，请切换为多模态模型或移除图片。",
+                    400, "", false, false);
+        }
+
+        JSONObject payload = new JSONObject();
+        payload.put("model", route.modelId);
+        payload.put("max_tokens", Math.max(2048, route.maxTokens > 0 ? route.maxTokens : 4096));
+        payload.put("temperature", 0.4);
+        payload.put("stream", true);
+
+        String injectedThinkingKey = fastMode ? applyThinkingParams(payload, route) : null;
+
+        JSONArray messages = new JSONArray();
+        if (systemPrompt != null && !systemPrompt.trim().isEmpty()) {
+            JSONObject sysMsg = new JSONObject();
+            sysMsg.put("role", "system");
+            sysMsg.put("content", systemPrompt.trim());
+            messages.put(sysMsg);
+        }
+        if (turns != null) {
+            for (ChatTurn t : turns) {
+                if (t == null) continue;
+                boolean turnHasImg = t.image != null && t.image.bytes != null && t.image.bytes.length > 0;
+                if (t.text.trim().isEmpty() && !turnHasImg) continue;
+                JSONObject mObj = new JSONObject();
+                mObj.put("role", t.role);
+                if (turnHasImg && "user".equals(t.role)) {
+                    JSONArray contentArr = new JSONArray();
+                    JSONObject imgPart = new JSONObject();
+                    imgPart.put("type", "image_url");
+                    JSONObject imgUrlObj = new JSONObject();
+                    String b64 = Base64.encodeToString(t.image.bytes, Base64.NO_WRAP);
+                    imgUrlObj.put("url", "data:" + t.image.mimeType + ";base64," + b64);
+                    imgPart.put("image_url", imgUrlObj);
+                    contentArr.put(imgPart);
+
+                    JSONObject txtPart = new JSONObject();
+                    txtPart.put("type", "text");
+                    txtPart.put("text", t.text.trim().isEmpty() ? "请帮我看看这张图" : t.text);
+                    contentArr.put(txtPart);
+                    mObj.put("content", contentArr);
+                } else {
+                    mObj.put("content", t.text);
+                }
+                messages.put(mObj);
+            }
+        }
+        payload.put("messages", messages);
+
+        return executeWithSelfHealing(
+                endpoint, route, apiKey, payload, injectedThinkingKey,
+                activeConnRef, cancelCheck, true, callback, true, hasImage);
     }
 
     private static String executeWithSelfHealing(
@@ -158,17 +284,24 @@ public final class OcrClient {
             OcrRouter.CancelCheck cancelCheck,
             boolean retryTransientOnce,
             OcrRouter.StreamCallback callback,
-            boolean streaming) throws Exception {
+            boolean streaming,
+            boolean visionRequest) throws Exception {
 
         boolean retriedStripThinking = false;
         boolean retriedTransient503 = false;
 
         while (true) {
+            long t0 = System.currentTimeMillis();
             try {
                 String res = streaming
                         ? executeChatCompletionsStream(endpoint, route, apiKey, payload, activeConnRef, cancelCheck, callback)
                         : executeChatCompletionsRequest(endpoint, route, apiKey, payload, activeConnRef, cancelCheck);
-                ModelHealthTracker.recordSuccess(route.routeKey, route.providerId);
+                long latency = System.currentTimeMillis() - t0;
+                if (visionRequest) {
+                    ModelHealthTracker.recordVisionSuccess(route.routeKey, route.providerId, latency);
+                } else {
+                    ModelHealthTracker.recordSuccess(route.routeKey, route.providerId, latency);
+                }
                 return res;
             } catch (OcrRouter.ApiException ae) {
                 if (cancelCheck != null && cancelCheck.isCancelled()) {
@@ -599,7 +732,7 @@ public final class OcrClient {
                 long ms = System.currentTimeMillis() - reqStart;
                 if (code == 200) {
                     readStream(conn.getInputStream());
-                    ModelHealthTracker.recordSuccess(probeRoute.routeKey, probeRoute.providerId);
+                    ModelHealthTracker.recordSuccess(probeRoute.routeKey, probeRoute.providerId, ms);
                     return ms;
                 }
                 String errBody = readStream(conn.getErrorStream());
@@ -624,6 +757,147 @@ public final class OcrClient {
                 conn.disconnect();
             }
         }
+    }
+
+    /**
+     * 单模型详细诊断探针（支持纯文本或带测试图验证识图能力）：
+     * 直接返回真实 HTTP 状态码、耗时、回复预览与错误分类，并同步更新 ModelHealthTracker。
+     */
+    public static ProbeResult probeModelDetailed(
+            String endpoint,
+            OcrRouter.Route probeRoute,
+            String apiKey,
+            EncodedImage optionalVisionImage) {
+
+        boolean testVision = optionalVisionImage != null
+                && optionalVisionImage.bytes != null
+                && optionalVisionImage.bytes.length > 0;
+        long reqStart = System.currentTimeMillis();
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("model", probeRoute.modelId);
+            payload.put("max_tokens", ModelStore.PROVIDER_GOOGLE.equalsIgnoreCase(probeRoute.providerId) ? 32 : 24);
+            payload.put("temperature", 0.0);
+            String injectedThinkingKey = applyThinkingParams(payload, probeRoute);
+
+            JSONArray messages = new JSONArray();
+            JSONObject msg = new JSONObject();
+            msg.put("role", "user");
+            if (testVision) {
+                JSONArray contentArr = new JSONArray();
+                JSONObject imgPart = new JSONObject();
+                imgPart.put("type", "image_url");
+                JSONObject imgUrlObj = new JSONObject();
+                String b64 = Base64.encodeToString(optionalVisionImage.bytes, Base64.NO_WRAP);
+                imgUrlObj.put("url", "data:" + optionalVisionImage.mimeType + ";base64," + b64);
+                imgPart.put("image_url", imgUrlObj);
+                contentArr.put(imgPart);
+
+                JSONObject txtPart = new JSONObject();
+                txtPart.put("type", "text");
+                txtPart.put("text", "请只回复图中的文字或回复OK");
+                contentArr.put(txtPart);
+                msg.put("content", contentArr);
+            } else {
+                msg.put("content", "请只回复OK");
+            }
+            messages.put(msg);
+            payload.put("messages", messages);
+
+            boolean strippedThinking = false;
+            while (true) {
+                HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
+                try {
+                    conn.setRequestMethod("POST");
+                    conn.setConnectTimeout(12000);
+                    conn.setReadTimeout(25000);
+                    conn.setUseCaches(false);
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+                    conn.setRequestProperty("Content-Type", "application/json");
+                    try (OutputStream os = conn.getOutputStream()) {
+                        os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+                    }
+                    int code = conn.getResponseCode();
+                    long ms = System.currentTimeMillis() - reqStart;
+                    if (code == 200) {
+                        String respBody = readStream(conn.getInputStream());
+                        String preview = extractReplyPreview(respBody);
+                        if (testVision) {
+                            ModelHealthTracker.recordVisionSuccess(probeRoute.routeKey, probeRoute.providerId, ms);
+                        } else {
+                            ModelHealthTracker.recordSuccess(probeRoute.routeKey, probeRoute.providerId, ms);
+                        }
+                        String tip = testVision ? "识图与对话均正常" : "文本对话正常";
+                        return new ProbeResult(true, 200, ms, "正常可用", tip, preview, "", testVision);
+                    }
+                    String errBody = readStream(conn.getErrorStream());
+                    if (!strippedThinking
+                            && injectedThinkingKey != null
+                            && payload.has(injectedThinkingKey)
+                            && OcrTextUtils.isThinkingParamRejectedError(code, errBody)) {
+                        strippedThinking = true;
+                        payload.remove(injectedThinkingKey);
+                        ModelHealthTracker.markThinkingParamUnsupported(probeRoute.routeKey);
+                        continue;
+                    }
+                    boolean retryable = OcrTextUtils.isRetryableError(code, errBody);
+                    boolean authErr = (code == 401 || code == 403);
+                    ModelHealthTracker.recordFailure(
+                            probeRoute.routeKey, probeRoute.providerId, code, retryable, authErr, errBody);
+                    String category = classifyProbeErrorCategory(code, errBody);
+                    String friendly = OcrTextUtils.formatFriendlyApiError(
+                            probeRoute.providerName, probeRoute.shortLabel, code, errBody);
+                    String raw = errBody == null ? "" : errBody.trim().replaceAll("\\s+", " ");
+                    if (raw.length() > 300) raw = raw.substring(0, 300) + "…";
+                    return new ProbeResult(false, code, ms, category, friendly, "", raw, testVision);
+                } finally {
+                    conn.disconnect();
+                }
+            }
+        } catch (SocketTimeoutException ste) {
+            long ms = System.currentTimeMillis() - reqStart;
+            ModelHealthTracker.recordFailure(probeRoute.routeKey, probeRoute.providerId, 0, true, false, "timeout");
+            return new ProbeResult(false, 0, ms, "请求超时",
+                    "连接超时，可能是服务端排队拥堵或当前网络受限", "", "SocketTimeoutException", testVision);
+        } catch (Exception ex) {
+            long ms = System.currentTimeMillis() - reqStart;
+            String m = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+            return new ProbeResult(false, 0, ms, "请求异常", m, "", m, testVision);
+        }
+    }
+
+    private static String extractReplyPreview(String respBody) {
+        if (respBody == null || respBody.trim().isEmpty()) return "";
+        try {
+            JSONObject obj = new JSONObject(respBody);
+            JSONArray choices = obj.optJSONArray("choices");
+            if (choices != null && choices.length() > 0) {
+                JSONObject msg = choices.getJSONObject(0).optJSONObject("message");
+                if (msg != null) {
+                    String content = msg.isNull("content") ? "" : msg.optString("content", "").trim();
+                    if (content.isEmpty() && !msg.isNull("reasoning_content")) {
+                        content = msg.optString("reasoning_content", "").trim();
+                    }
+                    content = OcrTextUtils.cleanExplainDisplay(content).replaceAll("\\s+", " ").trim();
+                    if (content.length() > 60) content = content.substring(0, 60) + "…";
+                    return content;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
+    private static String classifyProbeErrorCategory(int code, String errBody) {
+        if (code == 401 || code == 403) return "鉴权/权限失败";
+        if (OcrTextUtils.isNoProviderError(errBody)) return "无推理服务 (no provider)";
+        if (OcrTextUtils.isModelNotFoundError(code, errBody)) return "模型不存在或已下线";
+        if (OcrTextUtils.isVisionUnsupportedError(code, errBody)) return "不支持图片输入";
+        if (code == 429) return "限流/额度暂满 (429)";
+        if (OcrTextUtils.isTransientHighDemandError(code, errBody)) return "高峰繁忙/拥堵";
+        if (code == 400) return "请求参数不兼容 (400)";
+        return "接口错误 (" + code + ")";
     }
 
     private static boolean sleepCancellable(long totalMs, OcrRouter.CancelCheck cancelCheck) {

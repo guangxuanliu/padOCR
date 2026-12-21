@@ -191,6 +191,16 @@ final class VerifyModelDrawer {
                     hLp.leftMargin = UiUtils.dp(ctx, 4);
                     itemRow.addView(tvHealth, hLp);
 
+                    if (!targetRoute.supportsVision()) {
+                        TextView txtTag = UiKit.text(ctx, "文本", 9.5f, UiKit.textSub(ctx), true);
+                        txtTag.setPadding(UiUtils.dp(ctx, 5), UiUtils.dp(ctx, 1), UiUtils.dp(ctx, 5), UiUtils.dp(ctx, 1));
+                        txtTag.setBackground(UiKit.rounded(ctx, UiKit.bgSubtle(ctx), 6, null));
+                        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        tLp.leftMargin = UiUtils.dp(ctx, 4);
+                        itemRow.addView(txtTag, tLp);
+                    }
+
                     if (targetRoute.paid) {
                         TextView paidTag = UiKit.text(ctx, "付费", 9.5f, UiKit.amberText(ctx), true);
                         paidTag.setPadding(UiUtils.dp(ctx, 5), UiUtils.dp(ctx, 1), UiUtils.dp(ctx, 5), UiUtils.dp(ctx, 1));
@@ -257,10 +267,10 @@ final class VerifyModelDrawer {
 
             String badge = ready ? ModelHealthTracker.getStatusBadge(rInfo.routeKey, rInfo.providerId) : "";
             if (!badge.isEmpty()) {
-                boolean dep = ModelHealthTracker.isSuspectedDeprecated(rInfo.routeKey);
+                boolean severe = ModelHealthTracker.isSevereBadge(rInfo.routeKey);
                 tvHealth.setText(badge);
-                tvHealth.setTextColor(Color.parseColor(dep ? UiKit.redText(ctx) : UiKit.amberText(ctx)));
-                tvHealth.setBackground(UiKit.rounded(ctx, dep ? UiKit.redSoftBg(ctx) : UiKit.amberSoftBg(ctx), 6, null));
+                tvHealth.setTextColor(Color.parseColor(severe ? UiKit.redText(ctx) : UiKit.amberText(ctx)));
+                tvHealth.setBackground(UiKit.rounded(ctx, severe ? UiKit.redSoftBg(ctx) : UiKit.amberSoftBg(ctx), 6, null));
                 tvHealth.setVisibility(View.VISIBLE);
             } else {
                 tvHealth.setVisibility(View.GONE);

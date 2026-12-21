@@ -518,6 +518,24 @@ public final class OcrTextUtils {
                 || lower.contains("deprecated");
     }
 
+    /** 判断 400/422 报错是否为纯文本模型拒收图片输入。 */
+    public static boolean isVisionUnsupportedError(int code, String errBody) {
+        if (code != 400 && code != 422 && code != 500) return false;
+        if (errBody == null) return false;
+        String lower = errBody.toLowerCase(Locale.ROOT);
+        return lower.contains("does not support image")
+                || lower.contains("not support image")
+                || lower.contains("image input") && (lower.contains("not support") || lower.contains("unsupported"))
+                || lower.contains("image_url") && (lower.contains("not support") || lower.contains("unsupported") || lower.contains("invalid"))
+                || lower.contains("multimodal") && (lower.contains("not support") || lower.contains("unsupported"))
+                || lower.contains("vision") && (lower.contains("not support") || lower.contains("unsupported"))
+                || lower.contains("cannot process image")
+                || lower.contains("not a multimodal")
+                || errBody.contains("不支持图片")
+                || errBody.contains("不支持图像")
+                || errBody.contains("不支持多模态");
+    }
+
     /**
      * 判断 400 报错是否可能由可选思考参数（enable_thinking / reasoning_effort / thinking）引起。
      * 注意：Google OpenAI 兼容接口拒绝 reasoning_effort 时常只返回泛化的 "Request contains an invalid argument" (INVALID_ARGUMENT)。
@@ -525,6 +543,7 @@ public final class OcrTextUtils {
     public static boolean isThinkingParamRejectedError(int code, String errBody) {
         if (code != 400 && code != 422) return false;
         if (errBody == null) return false;
+        if (isVisionUnsupportedError(code, errBody)) return false;
         String lower = errBody.toLowerCase(Locale.ROOT);
         return lower.contains("enable_thinking")
                 || lower.contains("reasoning_effort")
@@ -554,6 +573,9 @@ public final class OcrTextUtils {
         if (isModelNotFoundError(code, rawBody)) {
             return target + " 模型不存在或已下线 (" + code + ")，请在模型管理中同步/替换";
         }
+        if (isVisionUnsupportedError(code, rawBody)) {
+            return target + " 不支持图片输入，请在模型管理中将其能力改为「纯文本」";
+        }
         if (isTransientHighDemandError(code, rawBody)) {
             return target + " 当前高峰繁忙 (" + code + ")，属服务端临时拥堵，已进入短时冷却，请切换其他模型或稍后重试";
         }
@@ -570,6 +592,7 @@ public final class OcrTextUtils {
     public static boolean isLikelyVisionModelId(String modelId) {
         if (modelId == null) return false;
         String low = modelId.toLowerCase(Locale.ROOT);
+        if (low.contains("gpt-oss")) return false;
         return low.contains("vl")
                 || low.contains("vision")
                 || low.contains("ocr")
@@ -588,6 +611,11 @@ public final class OcrTextUtils {
                 || low.contains("qwen3.5")
                 || low.contains("qwen3.8")
                 || low.contains("qwen4")
+                || low.contains("llama-4-scout")
+                || low.contains("llama-4-maverick")
+                || low.contains("pixtral")
+                || low.contains("llava")
+                || low.contains("minicpm-v")
                 || low.contains("omni");
     }
 

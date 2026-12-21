@@ -108,6 +108,8 @@ public class HomeActivity extends Activity {
         menu.setPadding(UiKit.dp(this, 4), UiKit.dp(this, 4), UiKit.dp(this, 4), UiKit.dp(this, 4));
         menu.addView(menuRow("🔍", "文字识别设置", "API Key 测速 · 快捷 AI 目标 · 译/释角色", OcrSettingsActivity.class));
         menu.addView(divider());
+        menu.addView(menuRow("✨", "AI 速问", "多轮问答 · 翻译润色 · 实测模型连通性", AiChatActivity.class));
+        menu.addView(divider());
         menu.addView(menuRow("💬", "常用语管理", "编辑 · 排序 · Alt+Q 键盘快捷唤出", PhraseManagerActivity.class));
         menu.addView(divider());
         View vocabRow = menuRow("📖", "生词速记本", "英语发音 · 遮挡自测 · 导出 CSV/Markdown", VocabActivity.class);

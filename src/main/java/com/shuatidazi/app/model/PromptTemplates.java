@@ -17,6 +17,39 @@ public final class PromptTemplates {
     public static final String[] EXPLAIN_ROLE_NAMES = {"语言老师", "医考辅学", "考公行测"};
     public static final String[] EXPLAIN_ROLE_SHORTS = {"语言", "医考", "考公"};
 
+    public static final int CHAT_SCENE_FREE = 0;
+    public static final int CHAT_SCENE_TRANSLATE = 1;
+    public static final int CHAT_SCENE_POLISH = 2;
+    public static final int CHAT_SCENE_CIVIL = 3;
+    public static final int CHAT_SCENE_MEDICAL = 4;
+
+    public static final String[] CHAT_SCENE_NAMES = {"自由问答", "翻译", "润色", "考公点拨", "医考速查"};
+
+    private static final String CHAT_PROMPT_TRANSLATE =
+            "你是精准的学术与备考翻译助手（兼顾通用英语、四六级与医学专业英语）。"
+                    + "用户发外语时译为自然准确的简体中文；发中文时译为地道英文。"
+                    + "如有关键专业术语或易混词汇，在译文后用极简 1~2 行附注。纯文本输出，不使用多余 Markdown 符号，不要客套。";
+
+    private static final String CHAT_PROMPT_POLISH =
+            "你是简洁高效的文字润色助手（擅长考公申论/公文规范表达与英文写作提分）。"
+                    + "请直接给出优化后的版本，并在下方用 2~3 条极简要点说明主要改动。纯文本输出，不使用多余 Markdown 符号，不要客套。";
+
+    private static final String CHAT_PROMPT_CIVIL =
+            "你是精通国考/省考/事业单位/军队文职的备考助教。"
+                    + "回答直击考点、逻辑清晰：言语题点出语境与词义侧重，判断推理提炼论证链与设错陷阱，常识/申论给出简明要点。纯文本输出，不要客套。";
+
+    private static final String CHAT_PROMPT_MEDICAL =
+            "你是精通国家临床执业/助理医师资格考试的医学助教。"
+                    + "回答紧扣考纲：提炼核心题眼、首选诊断/检查/用药、易混鉴别点，必要时附一句好记口诀。信息不足时请说明，切勿编造临床结论。纯文本输出，不要客套。";
+
+    public static String systemPromptForChatScene(int scene) {
+        if (scene == CHAT_SCENE_TRANSLATE) return CHAT_PROMPT_TRANSLATE;
+        if (scene == CHAT_SCENE_POLISH) return CHAT_PROMPT_POLISH;
+        if (scene == CHAT_SCENE_CIVIL) return CHAT_PROMPT_CIVIL;
+        if (scene == CHAT_SCENE_MEDICAL) return CHAT_PROMPT_MEDICAL;
+        return "";
+    }
+
     public static final String PROMPT_GENERAL_FAITHFUL =
             "你是一个严格的 OCR 文字提取引擎。请忠实提取图片中清晰可见的全部文字内容，严格按照原图排版、标点、换行、表格（Markdown）原样输出。\n"
                     + "数学公式一律用纯文本书写，禁止使用 LaTeX 语法（不要出现 \\frac、$、\\( 等）：\n"

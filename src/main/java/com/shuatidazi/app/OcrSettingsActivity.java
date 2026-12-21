@@ -366,9 +366,10 @@ public class OcrSettingsActivity extends Activity {
         subs.add("按渠道与模型优先级顺序自动选择");
 
         for (OcrRouter.Route r : OcrRouter.getAllConfiguredRoutes(cfg)) {
+            if (!r.supportsVision()) continue;
             keys.add(r.routeKey);
             titles.add(r.providerName + " · " + r.shortLabel);
-            subs.add(r.modelId);
+            subs.add(r.modelId + " · " + r.capabilityLabel());
         }
 
         LinearLayout card = UiKit.createDialogCard(this, 310);
@@ -847,7 +848,9 @@ public class OcrSettingsActivity extends Activity {
                 shown++;
                 int cls = com.shuatidazi.app.model.ModelPricing.classify(baseUrl, id);
                 String tagText = com.shuatidazi.app.model.ModelPricing.label(cls);
-                TextView row = UiKit.text(act, id + "   [" + tagText + "]", 13f,
+                String cap = com.shuatidazi.app.model.ModelCatalog.inferCapability(baseUrl, id);
+                String capText = ModelStore.getCapabilityLabel(cap);
+                TextView row = UiKit.text(act, id + "   [" + capText + " · " + tagText + "]", 13f,
                         cls == com.shuatidazi.app.model.ModelPricing.PAID ? UiKit.amberText(act) : UiKit.textMain(act), false);
                 row.setPadding(UiKit.dp(act, 10), UiKit.dp(act, 9), UiKit.dp(act, 10), UiKit.dp(act, 9));
                 row.setBackground(UiKit.rounded(act, UiKit.bgSurface(act), 8, UiKit.border(act)));
