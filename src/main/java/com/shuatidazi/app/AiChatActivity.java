@@ -500,7 +500,7 @@ public class AiChatActivity extends Activity {
                             Bitmap scaled = scaleDownBitmap(raw, MAX_CHAT_IMAGE_SIDE);
                             ByteArrayOutputStream baos = new ByteArrayOutputStream();
                             scaled.compress(Bitmap.CompressFormat.JPEG, 86, baos);
-                            enc = new EncodedImage(baos.toByteArray(), "image/jpeg");
+                            enc = new EncodedImage("image/jpeg", baos.toByteArray());
                             thumb = Bitmap.createScaledBitmap(scaled, 96, 96, true);
                             if (raw != scaled && raw != thumb) raw.recycle();
                             if (scaled != thumb) scaled.recycle();

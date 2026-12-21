@@ -871,7 +871,7 @@ public class ModelManagerActivity extends Activity {
             c.drawText("OK", 36f, 26f, p);
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             bmp.compress(Bitmap.CompressFormat.PNG, 90, baos);
-            return new EncodedImage(baos.toByteArray(), "image/png");
+            return new EncodedImage("image/png", baos.toByteArray());
         } finally {
             bmp.recycle();
         }
