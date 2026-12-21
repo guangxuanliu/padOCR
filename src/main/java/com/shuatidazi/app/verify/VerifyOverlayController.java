@@ -247,16 +247,21 @@ public final class VerifyOverlayController {
             }
         };
 
+        rootContainer.setClipChildren(false);
+        rootContainer.setClipToPadding(false);
+
+        int borderPx = Math.max(2, Math.round(ctx.getResources().getDisplayMetrics().density * 1.5f));
         card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setElevation(dp(14));
+        card.setElevation(dp(10));
         card.setFocusable(true);
         card.setFocusableInTouchMode(true);
         card.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
+        card.setPadding(borderPx, borderPx, borderPx, borderPx);
         GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(Color.parseColor(UiKit.bgCard(ctx)));
+        cardBg.setColor(Color.parseColor(overlayBodyBg()));
         cardBg.setCornerRadius(dp(14));
-        cardBg.setStroke(dp(1), Color.parseColor(UiKit.border(ctx)));
+        cardBg.setStroke(borderPx, Color.parseColor(overlayBorderColor()));
         card.setBackground(cardBg);
 
         minimizedPill = buildMinimizedPill();
@@ -274,10 +279,15 @@ public final class VerifyOverlayController {
             return false;
         });
 
-        rootContainer.addView(card, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        rootContainer.addView(minimizedPill, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        cardLp.setMargins(dp(6), dp(4), dp(6), dp(10));
+        rootContainer.addView(card, cardLp);
+
+        FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pillLp.setMargins(dp(4), dp(4), dp(4), dp(6));
+        rootContainer.addView(minimizedPill, pillLp);
 
         refreshVocabButtons();
         return rootContainer;
@@ -301,38 +311,70 @@ public final class VerifyOverlayController {
         return pill;
     }
 
+    private String overlayBodyBg() {
+        return dark ? "#162032" : "#F4F7FB";
+    }
+
+    private String overlayChromeBg() {
+        return dark ? "#0F172A" : "#E8EEF6";
+    }
+
+    private String overlayBorderColor() {
+        return dark ? "#475569" : "#64748B";
+    }
+
+    private String overlayDividerColor() {
+        return dark ? "#283548" : "#CBD5E1";
+    }
+
+    private String overlayNeutralPillBg() {
+        return dark ? "#1E293B" : "#FFFFFF";
+    }
+
+    private String overlayNeutralPillStroke() {
+        return dark ? "#334155" : "#CBD5E1";
+    }
+
+    private View overlayDivider() {
+        View v = new View(ctx);
+        v.setBackgroundColor(Color.parseColor(overlayDividerColor()));
+        v.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+        return v;
+    }
+
     private void buildHeader() {
-        float r = dp(14);
+        float r = Math.max(dp(10), dp(14) - Math.max(2, Math.round(ctx.getResources().getDisplayMetrics().density * 1.5f)));
         header = new LinearLayout(ctx);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(12), dp(7), dp(6), dp(7));
         GradientDrawable headerBg = new GradientDrawable();
-        headerBg.setColor(Color.parseColor(UiKit.bgHeader(ctx)));
+        headerBg.setColor(Color.parseColor(dark ? "#0B1220" : "#1E293B"));
         headerBg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
         header.setBackground(headerBg);
 
         TextView tvDrag = new TextView(ctx);
         tvDrag.setText("⠿");
-        tvDrag.setTextColor(Color.parseColor(UiKit.textMuted(ctx)));
+        tvDrag.setTextColor(Color.parseColor("#94A3B8"));
         tvDrag.setTextSize(15f);
         tvDrag.setPadding(0, 0, dp(6), 0);
         header.addView(tvDrag);
 
-        TextView tvHeaderLabel = UiKit.text(ctx, "识别结果", 13f, UiKit.textSub(ctx), true);
+        TextView tvHeaderLabel = UiKit.text(ctx, "识别结果", 13f, "#F8FAFC", true);
         tvHeaderLabel.setSingleLine(true);
         header.addView(tvHeaderLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         tvModelChip = new TextView(ctx);
         tvModelChip.setText(currentShort + " ▾");
-        tvModelChip.setTextColor(Color.parseColor(UiKit.blueText(ctx)));
+        tvModelChip.setTextColor(Color.parseColor("#93C5FD"));
         tvModelChip.setTextSize(12f);
         tvModelChip.setTypeface(null, Typeface.BOLD);
         tvModelChip.setSingleLine(true);
         tvModelChip.setMaxWidth(dp(145));
         tvModelChip.setEllipsize(TextUtils.TruncateAt.END);
         tvModelChip.setPadding(dp(9), dp(4), dp(9), dp(4));
-        tvModelChip.setBackground(UiKit.rounded(ctx, UiKit.blueSoftBg(ctx), 12, UiKit.blueSoftStroke(ctx)));
+        tvModelChip.setBackground(UiKit.rounded(ctx, dark ? "#172554" : "#293A56", 12, dark ? "#2563EB" : "#47638C"));
         LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         chipLp.rightMargin = dp(2);
@@ -340,7 +382,7 @@ public final class VerifyOverlayController {
 
         TextView btnMinimize = new TextView(ctx);
         btnMinimize.setText("—");
-        btnMinimize.setTextColor(Color.parseColor(UiKit.textSub(ctx)));
+        btnMinimize.setTextColor(Color.parseColor("#CBD5E1"));
         btnMinimize.setTextSize(14f);
         btnMinimize.setTypeface(null, Typeface.BOLD);
         btnMinimize.setGravity(Gravity.CENTER);
@@ -351,7 +393,7 @@ public final class VerifyOverlayController {
 
         TextView btnClose = new TextView(ctx);
         btnClose.setText("✕");
-        btnClose.setTextColor(Color.parseColor(UiKit.textMuted(ctx)));
+        btnClose.setTextColor(Color.parseColor("#CBD5E1"));
         btnClose.setTextSize(15f);
         btnClose.setGravity(Gravity.CENTER);
         btnClose.setPadding(dp(8), dp(4), dp(8), dp(4));
@@ -361,19 +403,18 @@ public final class VerifyOverlayController {
 
         card.addView(header, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        card.addView(UiKit.hairline(ctx, 0));
     }
 
     private void buildSubToolbar() {
         HorizontalScrollView scroll = new HorizontalScrollView(ctx);
         scroll.setHorizontalScrollBarEnabled(false);
-        scroll.setBackgroundColor(Color.parseColor(UiKit.bgSurface(ctx)));
+        scroll.setBackgroundColor(Color.parseColor(overlayChromeBg()));
         LinearLayout bar = new LinearLayout(ctx);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(10), dp(5), dp(10), dp(5));
 
-        Button btnMergeLines = makeSubPill("¶ 合并换行", UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+        Button btnMergeLines = makeSubPill("¶ 合并换行", overlayNeutralPillBg(), UiKit.textBody(ctx), overlayNeutralPillStroke());
         btnMergeLines.setOnClickListener(v -> {
             clearEditorFocus();
             String merged = OcrRouter.mergeLineBreaks(etResult.getText().toString());
@@ -403,7 +444,7 @@ public final class VerifyOverlayController {
         });
         addWithRightMargin(bar, btnSpeak, 6, 26);
 
-        btnHistory = makeSubPill("🕘 历史(" + OcrHistoryStore.count() + ")", UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+        btnHistory = makeSubPill("🕘 历史(" + OcrHistoryStore.count() + ")", overlayNeutralPillBg(), UiKit.textBody(ctx), overlayNeutralPillStroke());
         btnHistory.setOnClickListener(v -> toggleHistoryPopup());
         addWithRightMargin(bar, btnHistory, 6, 26);
 
@@ -417,12 +458,12 @@ public final class VerifyOverlayController {
         englishGroup.setGravity(Gravity.CENTER_VERTICAL);
 
         View enSep = new View(ctx);
-        enSep.setBackgroundColor(Color.parseColor(UiKit.border(ctx)));
+        enSep.setBackgroundColor(Color.parseColor(overlayDividerColor()));
         LinearLayout.LayoutParams esLp = new LinearLayout.LayoutParams(Math.max(1, dp(1)), dp(16));
         esLp.rightMargin = dp(6);
         englishGroup.addView(enSep, esLp);
 
-        btnTapWord = makeSubPill("👆 点词", UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+        btnTapWord = makeSubPill("👆 点词", overlayNeutralPillBg(), UiKit.textBody(ctx), overlayNeutralPillStroke());
         btnTapWord.setOnClickListener(v -> setTapWordMode(!tapWordMode));
         addWithRightMargin(englishGroup, btnTapWord, 6, 26);
 
@@ -449,7 +490,7 @@ public final class VerifyOverlayController {
         scroll.addView(bar);
         card.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        card.addView(UiKit.hairline(ctx, 0));
+        card.addView(overlayDivider());
     }
 
     private void buildBody() {
@@ -647,7 +688,7 @@ public final class VerifyOverlayController {
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(dp(12), dp(6), dp(10), dp(6));
-        topBar.setBackgroundColor(Color.parseColor(UiKit.bgSurface(ctx)));
+        topBar.setBackgroundColor(Color.parseColor(overlayChromeBg()));
 
         tvExplainMode = UiKit.text(ctx, "AI 讲解", 12f, UiKit.greenText(ctx), true);
         topBar.addView(tvExplainMode, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -667,7 +708,7 @@ public final class VerifyOverlayController {
         });
         addWithRightMargin(topBar, btnSaveExplainVocab, 6, 25);
 
-        Button btnCopyExplain = UiKit.pillButton(ctx, "复制解析", UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+        Button btnCopyExplain = UiKit.pillButton(ctx, "复制解析", overlayNeutralPillBg(), UiKit.textBody(ctx), overlayNeutralPillStroke());
         btnCopyExplain.setTextSize(11f);
         btnCopyExplain.setOnClickListener(v -> {
             String txt = tvExplain.getText().toString().trim();
@@ -676,7 +717,7 @@ public final class VerifyOverlayController {
         topBar.addView(btnCopyExplain, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(25)));
         explainPanel.addView(topBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        explainPanel.addView(UiKit.hairline(ctx, 0));
+        explainPanel.addView(overlayDivider());
 
         ScrollView scroll = new ScrollView(ctx);
         tvExplain = new TextView(ctx);
@@ -772,19 +813,20 @@ public final class VerifyOverlayController {
     }
 
     private void buildFooter() {
-        float r = dp(14);
-        card.addView(UiKit.hairline(ctx, 0));
+        float r = Math.max(dp(10), dp(14) - Math.max(2, Math.round(ctx.getResources().getDisplayMetrics().density * 1.5f)));
+        card.addView(overlayDivider());
 
         LinearLayout footer = new LinearLayout(ctx);
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setGravity(Gravity.CENTER_VERTICAL);
         footer.setPadding(dp(12), dp(7), dp(4), dp(7));
         GradientDrawable footerBg = new GradientDrawable();
-        footerBg.setColor(Color.parseColor(UiKit.bgHeader(ctx)));
+        footerBg.setColor(Color.parseColor(overlayChromeBg()));
         footerBg.setCornerRadii(new float[]{0, 0, 0, 0, r, r, r, r});
         footer.setBackground(footerBg);
 
-        tvCount = UiKit.text(ctx, initialText.length() + " 字 · 已复制", 11.5f, UiKit.textMuted(ctx), false);
+        tvCount = UiKit.text(ctx, initialText.length() + " 字 · 已复制", 11.5f,
+                dark ? UiKit.textMuted(ctx) : "#475569", false);
         tvCount.setSingleLine(true);
         footer.addView(tvCount, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -812,8 +854,7 @@ public final class VerifyOverlayController {
         });
         addWithRightMargin(footer, btnExplain, 6, 32);
 
-        btnAiStudio = UiKit.pillButton(ctx, currentAiTarget.label + " ▾",
-                UiKit.bgSubtle(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+        btnAiStudio = UiKit.pillButton(ctx, currentAiTarget.label + " ▾", UiKit.BLUE, "#FFFFFF", null);
         btnAiStudio.setTextSize(12f);
         btnAiStudio.setSingleLine(true);
         btnAiStudio.setOnClickListener(v -> {
@@ -828,7 +869,7 @@ public final class VerifyOverlayController {
         });
         addWithRightMargin(footer, btnAiStudio, 6, 32);
 
-        Button btnShare = UiKit.pillButton(ctx, "分享", UiKit.bgSubtle(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+        Button btnShare = UiKit.pillButton(ctx, "分享", overlayNeutralPillBg(), UiKit.textBody(ctx), overlayNeutralPillStroke());
         btnShare.setTextSize(12f);
         btnShare.setSingleLine(true);
         btnShare.setOnClickListener(v -> {
@@ -844,7 +885,8 @@ public final class VerifyOverlayController {
         });
         addWithRightMargin(footer, btnShare, 6, 32);
 
-        Button btnCopyOnly = UiKit.pillButton(ctx, "复制", UiKit.BLUE, "#FFFFFF", null);
+        Button btnCopyOnly = UiKit.pillButton(ctx, "复制",
+                UiKit.bluePillBg(ctx), UiKit.bluePillText(ctx), UiKit.blueSoftStroke(ctx));
         btnCopyOnly.setTextSize(12f);
         btnCopyOnly.setSingleLine(true);
         btnCopyOnly.setOnClickListener(v -> {
@@ -1091,7 +1133,7 @@ public final class VerifyOverlayController {
         } else {
             tapWordScroll.setVisibility(View.GONE);
             etResult.setVisibility(View.VISIBLE);
-            btnTapWord.setBackground(UiKit.rounded(ctx, UiKit.bgCard(ctx), 18, UiKit.border(ctx)));
+            btnTapWord.setBackground(UiKit.rounded(ctx, overlayNeutralPillBg(), 18, overlayNeutralPillStroke()));
             btnTapWord.setTextColor(Color.parseColor(UiKit.textBody(ctx)));
             btnTapWord.setText("👆 点词");
         }

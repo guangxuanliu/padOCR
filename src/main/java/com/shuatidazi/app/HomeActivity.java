@@ -30,6 +30,7 @@ public class HomeActivity extends Activity {
     private SharedPreferences sp;
     private Switch swAltA;
     private Switch swPhraseDock;
+    private Switch swHideRecents;
     private TextView tvVocabMenuSub;
     private TextView tvReviewMenuSub;
     private boolean syncingUi = false;
@@ -96,6 +97,11 @@ public class HomeActivity extends Activity {
                 "单击展开 · 双击/长按区域截屏 · 闲置自动贴边半隐",
                 sp.getBoolean(MainActivity.KEY_ENABLE_PHRASE_DOCK, true),
                 checked -> onSwitchChanged(MainActivity.KEY_ENABLE_PHRASE_DOCK, checked, true));
+        toggles.addView(UiKit.hairline(this, 0));
+        swHideRecents = UiKit.addSwitchRow(this, toggles, "后台多任务隐藏卡片",
+                "从最近任务列表隐藏，清理后台时不易误杀无障碍与悬浮球",
+                sp.getBoolean(MainActivity.KEY_HIDE_FROM_RECENTS, true),
+                checked -> onHideRecentsChanged(checked));
 
         // 功能入口卡片
         LinearLayout menu = UiKit.card(this);
@@ -159,6 +165,7 @@ public class HomeActivity extends Activity {
             refreshToggleStates();
             Toast.makeText(this, "✅ 已从本地持久化文件自动恢复数据", Toast.LENGTH_LONG).show();
         }
+        UiKit.syncRecentsVisibility(this);
         renderDashboard();
         renderPermissions();
         refreshVocabSummary();
@@ -220,10 +227,18 @@ public class HomeActivity extends Activity {
         }
     }
 
+    private void onHideRecentsChanged(boolean checked) {
+        if (syncingUi) return;
+        sp.edit().putBoolean(MainActivity.KEY_HIDE_FROM_RECENTS, checked).apply();
+        UiKit.syncRecentsVisibility(this);
+        LocalDataStore.saveAsync(this);
+    }
+
     private void refreshToggleStates() {
         syncingUi = true;
         if (swAltA != null) swAltA.setChecked(sp.getBoolean(MainActivity.KEY_ENABLE_ALT_A, true));
         if (swPhraseDock != null) swPhraseDock.setChecked(sp.getBoolean(MainActivity.KEY_ENABLE_PHRASE_DOCK, true));
+        if (swHideRecents != null) swHideRecents.setChecked(sp.getBoolean(MainActivity.KEY_HIDE_FROM_RECENTS, true));
         syncingUi = false;
     }
 

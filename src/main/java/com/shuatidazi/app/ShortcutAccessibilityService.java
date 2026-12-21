@@ -267,6 +267,12 @@ public class ShortcutAccessibilityService extends AccessibilityService {
     }
 
     @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        A11yWatchdog.schedule(getApplicationContext());
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
     public boolean onUnbind(Intent intent) {
         LongScreenshotManager.cancelActive();
         instance = null;

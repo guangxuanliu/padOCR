@@ -177,6 +177,8 @@ public final class VerifyWindowHost {
 
             final FrameLayout root = new FrameLayout(hostActivity);
             root.setBackgroundColor(Color.TRANSPARENT);
+            root.setClipChildren(false);
+            root.setClipToPadding(false);
 
             final FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(initW, initH);
             flp.gravity = Gravity.TOP | Gravity.START;

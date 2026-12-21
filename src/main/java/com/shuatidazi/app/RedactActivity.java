@@ -95,6 +95,7 @@ public class RedactActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         CrashReporter.install(this);
+        UiKit.syncRecentsVisibility(this);
         if (!loadFromIntent(getIntent(), true)) {
             finish();
             return;
@@ -152,6 +153,7 @@ public class RedactActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        UiKit.syncRecentsVisibility(this);
         sessionInBackground = false;
         PhraseDockManager.refreshEditShortcut();
     }

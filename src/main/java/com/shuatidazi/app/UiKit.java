@@ -1,6 +1,7 @@
 package com.shuatidazi.app;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.res.ColorStateList;
@@ -83,9 +84,35 @@ public final class UiKit {
     public static String redSoftBg(Context ctx) { return isDark(ctx) ? "#3B1219" : "#FEF2F2"; }
     public static String redSoftStroke(Context ctx) { return isDark(ctx) ? "#7F1D1D" : "#FECACA"; }
 
-    /** 统一状态栏底色与文字明暗。 */
+    /** 按用户偏好同步当前任务是否在系统多任务列表（最近任务）中隐藏，减少清理后台时误杀无障碍与悬浮球。 */
+    public static void syncRecentsVisibility(Activity act) {
+        if (act == null) return;
+        try {
+            boolean hide = act.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+                    .getBoolean(MainActivity.KEY_HIDE_FROM_RECENTS, true);
+            ActivityManager am = (ActivityManager) act.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) return;
+            int myTaskId = act.getTaskId();
+            java.util.List<ActivityManager.AppTask> tasks = am.getAppTasks();
+            if (tasks == null) return;
+            for (ActivityManager.AppTask task : tasks) {
+                if (task == null) continue;
+                ActivityManager.RecentTaskInfo info = task.getTaskInfo();
+                if (info == null) continue;
+                @SuppressWarnings("deprecation")
+                int tid = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ? info.taskId : info.id;
+                if (tid == myTaskId) {
+                    task.setExcludeFromRecents(hide);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 统一状态栏底色与文字明暗（同时同步后台多任务卡片显示策略）。 */
     public static void applySystemBars(Activity act) {
         if (act == null || act.getWindow() == null) return;
+        syncRecentsVisibility(act);
         Window win = act.getWindow();
         boolean dark = isDark(act);
         try {

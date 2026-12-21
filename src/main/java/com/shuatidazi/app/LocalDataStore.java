@@ -418,6 +418,7 @@ public final class LocalDataStore {
         JSONObject prefs = new JSONObject();
         prefs.put("enableAltA", sp.getBoolean(MainActivity.KEY_ENABLE_ALT_A, true));
         prefs.put("enablePhraseDock", sp.getBoolean(MainActivity.KEY_ENABLE_PHRASE_DOCK, true));
+        prefs.put("hideFromRecents", sp.getBoolean(MainActivity.KEY_HIDE_FROM_RECENTS, true));
         root.put("prefs", prefs);
 
         return root.toString(2);
@@ -716,6 +717,8 @@ public final class LocalDataStore {
                                 prefs.optBoolean("enableAltA", true))
                         .putBoolean(MainActivity.KEY_ENABLE_PHRASE_DOCK,
                                 prefs.optBoolean("enablePhraseDock", true))
+                        .putBoolean(MainActivity.KEY_HIDE_FROM_RECENTS,
+                                prefs.optBoolean("hideFromRecents", true))
                         .apply();
             }
 
