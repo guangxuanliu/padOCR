@@ -171,7 +171,7 @@ public final class OcrTextUtils {
         if (text.isEmpty() || isExplicitNoTextResponse(text)) {
             return "";
         }
-        return normalizePlainSquareRoots(latexToPlain(text));
+        return normalizePlainSquareRoots(convertStackedTextFractions(latexToPlain(text)));
     }
 
     // ---------------- LaTeX → 可读纯文本（分数、根号、上下标等） ----------------
@@ -179,6 +179,16 @@ public final class OcrTextUtils {
     private static final java.util.Map<String, String> LATEX_SYMBOLS = new java.util.HashMap<>();
     private static final Pattern LATEX_CMD = Pattern.compile("\\\\([A-Za-z]+|.)");
     private static final Pattern PLAIN_UNWRAPPED_SQRT = Pattern.compile("√([0-9A-Za-z]+(?:\\.[0-9]+)?)(?![(/])");
+    private static final Pattern ARRAY_FRAC_PATTERN = Pattern.compile(
+            "\\\\begin\\{array\\}\\{[clr|]+\\}\\s*(.+?)\\s*\\\\\\\\\\s*(?:\\\\(?:hline|midrule)\\s*)+(.+?)\\s*\\\\end\\{array\\}",
+            Pattern.DOTALL);
+    private static final Pattern STACKED_BAR_LINE = Pattern.compile(
+            "^\\s*(.*?)([─━—―‒–_＿‾-]{3,})(.*?)\\s*$");
+    private static final Pattern BARE_BAR_LINE = Pattern.compile(
+            "^\\s*[─━—―‒–_＿‾-]{3,}\\s*$");
+    private static final Pattern FORMULA_LIKE = Pattern.compile(
+            "[0-9A-Za-z+−\\-×÷*/=^()√]");
+    private static final String[] FRAC_COMMANDS = {"\\dfrac", "\\tfrac", "\\cfrac", "\\frac"};
 
     static {
         String[][] kv = {
@@ -200,7 +210,11 @@ public final class OcrTextUtils {
                 {"quad", " "}, {"qquad", " "}, {"enspace", " "}, {"thinspace", " "},
                 {",", " "}, {";", " "}, {"!", ""}, {" ", " "},
                 {"left", ""}, {"right", ""}, {"bigl", ""}, {"bigr", ""},
-                {"Bigl", ""}, {"Bigr", ""}, {"big", ""}, {"Big", ""}, {"displaystyle", ""}
+                {"Bigl", ""}, {"Bigr", ""}, {"big", ""}, {"Big", ""},
+                {"biggl", ""}, {"biggr", ""}, {"Biggl", ""}, {"Biggr", ""},
+                {"bigg", ""}, {"Bigg", ""}, {"displaystyle", ""},
+                {"textstyle", ""}, {"scriptstyle", ""}, {"scriptscriptstyle", ""},
+                {"limits", ""}, {"nolimits", ""}, {"hline", ""}, {"midrule", ""}
         };
         for (String[] e : kv) LATEX_SYMBOLS.put(e[0], e[1]);
     }
@@ -226,18 +240,24 @@ public final class OcrTextUtils {
     public static String latexMathToPlain(String text) {
         if (text == null || text.isEmpty()) return "";
         String s = text;
-        // 去掉数学环境定界符
+        // 去掉数学环境定界符及隐形定界符（\left. \right.）
         s = s.replace("\\(", "").replace("\\)", "").replace("\\[", "").replace("\\]", "");
         s = s.replace("$$", "").replace("$", "");
-        // \text{..} / \mathrm{..} / \boxed{..} 等反复剥壳（支持轻量嵌套）
-        for (int i = 0; i < 4; i++) {
+        s = s.replaceAll("\\\\(?:left|right|big[lr]?|Big[lr]?|bigg[lr]?|Bigg[lr]?)\\s*\\.", "");
+        s = s.replaceAll("\\\\(?:hspace|vspace)\\*?\\s*\\{[^{}]*\\}", " ");
+        s = s.replaceAll("\\\\phantom\\s*\\{[^{}]*\\}", "");
+        // \text{..} / \mathrm{..} / \boxed{..} / \overline{..} 等反复剥壳（支持轻量嵌套）
+        for (int i = 0; i < 6; i++) {
             String next = s.replaceAll(
-                    "\\\\(?:text|mathrm|mathbf|mathit|textbf|operatorname|boldsymbol|boxed|color\\s*\\{[^{}]*\\})\\s*\\{([^{}]*)\\}",
+                    "\\\\(?:text|mathrm|mathbf|mathit|textbf|textrm|textit|textsf|texttt|operatorname|boldsymbol|boxed|underline|overline|mathbb|mathcal|mathfrak|mathsf|mathtt|mbox|hbox|rm|bf|it|color\\s*\\{[^{}]*\\})\\s*\\{([^{}]*)\\}",
                     "$1");
             if (next.equals(s)) break;
             s = next;
         }
-        // 先处理根号再处理分数（两者内部互相递归），保证 \frac{\sqrt{2}}{3} → √(2)/3 且 \sqrt{\frac{2}{3}} → √(2/3)
+        // 先将 array / \over 形式的分数规范化为 \frac{..}{..}
+        s = replaceArrayFractions(s);
+        s = replaceOverFractions(s);
+        // 再处理根号与分数（两者内部互相递归），保证 \frac{\sqrt{2}}{3} → √(2)/3 且 \sqrt{\frac{2}{3}} → √(2/3)
         s = replaceSqrtAndFractions(s);
         // 符号；未知命令仅去掉反斜杠保留命令名
         java.util.regex.Matcher cm = LATEX_CMD.matcher(s);
@@ -254,6 +274,203 @@ public final class OcrTextUtils {
         s = replaceSuperscripts(s);
         s = replaceSubscripts(s);
         return s.replaceAll(" {2,}", " ").trim();
+    }
+
+    /** 将 2 行单列分数矩阵 \begin{array}{c} NUM \\ \hline DEN \end{array} 转为 \frac{NUM}{DEN}。 */
+    private static String replaceArrayFractions(String src) {
+        if (src == null || !src.contains("\\begin{array}")) return src == null ? "" : src;
+        java.util.regex.Matcher m = ARRAY_FRAC_PATTERN.matcher(src);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            String num = m.group(1).trim();
+            String den = m.group(2).trim();
+            if (!num.isEmpty() && !den.isEmpty()
+                    && num.indexOf('&') < 0 && den.indexOf('&') < 0
+                    && !num.contains("\\\\") && !den.contains("\\\\")) {
+                String rep = "\\frac{" + num + "}{" + den + "}";
+                m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(rep));
+            } else {
+                m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(m.group(0)));
+            }
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    /** 将 TeX \over 分数（{a+b \over c+d} 或单行未加花括号的 a+b \over c+d）规范化为 \frac{..}{..}。 */
+    private static String replaceOverFractions(String src) {
+        if (src == null || !src.contains("\\over")) return src == null ? "" : src;
+        String s = src;
+        for (int guard = 0; guard < 16; guard++) {
+            int overIdx = findStandaloneOver(s, 0);
+            if (overIdx < 0) break;
+
+            // 先尝试查找包裹该 \over 的最近一对未转义 { ... }
+            int openBrace = -1;
+            int depth = 0;
+            for (int i = overIdx - 1; i >= 0; i--) {
+                char c = s.charAt(i);
+                if (c == '}' && !isEscaped(s, i)) {
+                    depth++;
+                } else if (c == '{' && !isEscaped(s, i)) {
+                    if (depth == 0) {
+                        openBrace = i;
+                        break;
+                    }
+                    depth--;
+                }
+            }
+            int closeBrace = -1;
+            if (openBrace >= 0) {
+                depth = 0;
+                for (int i = overIdx + 5; i < s.length(); i++) {
+                    char c = s.charAt(i);
+                    if (c == '{' && !isEscaped(s, i)) {
+                        depth++;
+                    } else if (c == '}' && !isEscaped(s, i)) {
+                        if (depth == 0) {
+                            closeBrace = i;
+                            break;
+                        }
+                        depth--;
+                    }
+                }
+            }
+
+            if (openBrace >= 0 && closeBrace > overIdx + 5) {
+                String num = s.substring(openBrace + 1, overIdx).trim();
+                String den = s.substring(overIdx + 5, closeBrace).trim();
+                if (!num.isEmpty() && !den.isEmpty()) {
+                    s = s.substring(0, openBrace) + "\\frac{" + num + "}{" + den + "}" + s.substring(closeBrace + 1);
+                    continue;
+                }
+            }
+
+            // 未加花括号的单行 \over：按最近的 = / 换行 / 标点边界切分
+            int left = overIdx;
+            while (left > 0) {
+                char c = s.charAt(left - 1);
+                if (c == '=' || c == '\n' || c == ';' || c == '；' || c == ',' || c == '，' || c == '。') break;
+                left--;
+            }
+            int right = overIdx + 5;
+            while (right < s.length()) {
+                char c = s.charAt(right);
+                if (c == '=' || c == '\n' || c == ';' || c == '；' || c == ',' || c == '，' || c == '。') break;
+                right++;
+            }
+            String num = s.substring(left, overIdx).trim();
+            String den = s.substring(overIdx + 5, right).trim();
+            if (!num.isEmpty() && !den.isEmpty()) {
+                s = s.substring(0, left) + (left > 0 ? " " : "") + "\\frac{" + num + "}{" + den + "}" + s.substring(right);
+            } else {
+                break;
+            }
+        }
+        return s;
+    }
+
+    private static int findStandaloneOver(String s, int fromIndex) {
+        int idx = fromIndex;
+        while (idx < s.length()) {
+            int pos = s.indexOf("\\over", idx);
+            if (pos < 0) return -1;
+            int after = pos + 5;
+            if (after >= s.length() || !isAsciiLetter(s.charAt(after))) {
+                return pos;
+            }
+            idx = after;
+        }
+        return -1;
+    }
+
+    /**
+     * 恢复被识别成 3 行纯文本上下结构的分数：
+     * 第 i-1 行为分子、第 i 行为横线（可带前置 "增长率 =" 与后置 "× 100%"）、第 i+1 行为分母。
+     * 严格排除 Markdown 表格、标题、引用、列表、句末标点与独立分割线。
+     */
+    public static String convertStackedTextFractions(String text) {
+        if (text == null || text.isEmpty() || text.indexOf('\n') < 0) {
+            return text == null ? "" : text;
+        }
+        String[] lines = text.split("\n", -1);
+        if (lines.length < 3) return text;
+
+        java.util.List<String> out = new java.util.ArrayList<>(lines.length);
+        boolean prevConsumedAsDenom = false;
+        for (int i = 0; i < lines.length; i++) {
+            String cur = lines[i];
+            if (i > 0 && i + 1 < lines.length && !prevConsumedAsDenom) {
+                java.util.regex.Matcher m = STACKED_BAR_LINE.matcher(cur);
+                if (m.matches()) {
+                    String prefix = m.group(1).trim();
+                    String bar = m.group(2);
+                    String suffix = m.group(3).trim();
+                    if (isUniformBar(bar)
+                            && isValidPrefixForBar(prefix)
+                            && isValidSuffixForBar(suffix)) {
+                        String num = lines[i - 1].trim();
+                        String den = lines[i + 1].trim();
+                        boolean asciiBar = (bar.charAt(0) == '-');
+                        if (isValidStackedSide(num) && isValidStackedSide(den)
+                                && (!asciiBar || (FORMULA_LIKE.matcher(num).find() && FORMULA_LIKE.matcher(den).find()))) {
+                            String nn = isSimpleFractionOperand(num) ? num : "(" + num + ")";
+                            String dd = isSimpleFractionOperand(den) ? den : "(" + den + ")";
+                            String combined = (prefix.isEmpty() ? "" : prefix + " ")
+                                    + nn + "/" + dd
+                                    + (suffix.isEmpty() ? "" : " " + suffix);
+                            out.set(out.size() - 1, combined);
+                            i++; // 跳过已合并的分母行
+                            prevConsumedAsDenom = true;
+                            continue;
+                        }
+                    }
+                }
+            }
+            out.add(cur);
+            prevConsumedAsDenom = false;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < out.size(); i++) {
+            if (i > 0) sb.append('\n');
+            sb.append(out.get(i));
+        }
+        return sb.toString();
+    }
+
+    private static boolean isUniformBar(String bar) {
+        if (bar == null || bar.length() < 3) return false;
+        char first = bar.charAt(0);
+        for (int i = 1; i < bar.length(); i++) {
+            if (bar.charAt(i) != first) return false;
+        }
+        return true;
+    }
+
+    private static boolean isValidPrefixForBar(String prefix) {
+        if (prefix.isEmpty()) return true;
+        if (prefix.indexOf('|') >= 0) return false;
+        char last = prefix.charAt(prefix.length() - 1);
+        return "=≈≠<>≤≥+-×÷*/·:：(（[【".indexOf(last) >= 0;
+    }
+
+    private static boolean isValidSuffixForBar(String suffix) {
+        if (suffix.isEmpty()) return true;
+        if (suffix.indexOf('|') >= 0) return false;
+        char first = suffix.charAt(0);
+        return "=≈≠<>≤≥+-×÷*/·%％)）]】,，。；;、".indexOf(first) >= 0;
+    }
+
+    private static boolean isValidStackedSide(String s) {
+        if (s == null || s.isEmpty() || s.length() > 120) return false;
+        if (s.indexOf('|') >= 0) return false;
+        if (BARE_BAR_LINE.matcher(s).matches()) return false;
+        if (s.startsWith("#") || s.startsWith(">") || s.startsWith("- ")
+                || s.startsWith("* ") || s.startsWith("• ") || s.startsWith("· ")) {
+            return false;
+        }
+        char last = s.charAt(s.length() - 1);
+        return "。！？；：!?;:".indexOf(last) < 0;
     }
 
     /** 对明确不含歧义的独立纯文本根号（如 √2 + √3）补齐括号为 √(2) + √(3)；紧接 '(' 或 '/' 时不动。 */
@@ -275,20 +492,24 @@ public final class OcrTextUtils {
 
     private static String replaceFractions(String src) {
         String s = src;
+        int cursor = 0;
         for (int guard = 0; guard < 50; guard++) {
-            int idx = indexOfFracCommand(s);
-            if (idx < 0) break;
-            int cmdEnd = s.indexOf('{', idx);
-            if (cmdEnd < 0) break;
-            int[] num = readBraceGroup(s, cmdEnd);
-            if (num == null) break;
-            int denStart = num[1];
-            while (denStart < s.length() && s.charAt(denStart) == ' ') denStart++;
-            if (denStart >= s.length() || s.charAt(denStart) != '{') break;
-            int[] den = readBraceGroup(s, denStart);
-            if (den == null) break;
-            String n = s.substring(num[0] + 1, num[1] - 1).trim();
-            String d = s.substring(den[0] + 1, den[1] - 1).trim();
+            int[] found = indexOfFracCommand(s, cursor);
+            if (found == null) break;
+            int idx = found[0];
+            int cmdLen = found[1];
+            int[] num = readLatexArg(s, idx + cmdLen);
+            if (num == null) {
+                cursor = idx + cmdLen;
+                continue;
+            }
+            int[] den = readLatexArg(s, num[2]);
+            if (den == null) {
+                cursor = idx + cmdLen;
+                continue;
+            }
+            String n = s.substring(num[0], num[1]).replaceAll("\\s*\\n\\s*", " ").trim();
+            String d = s.substring(den[0], den[1]).replaceAll("\\s*\\n\\s*", " ").trim();
             // 若分子分母里还有嵌套 \sqrt / \frac，先递归处理
             n = replaceSqrtAndFractions(n);
             d = replaceSqrtAndFractions(d);
@@ -302,30 +523,73 @@ public final class OcrTextUtils {
                 frac = nn + "/" + dd;
                 if (idx > 0) {
                     char p = s.charAt(idx - 1);
-                    if (Character.isLetterOrDigit(p) || p == ')') frac = "(" + frac + ")";
+                    if (isAsciiAlnum(p) || p == ')') frac = "(" + frac + ")";
                 }
             }
-            s = s.substring(0, idx) + frac + s.substring(den[1]);
+            s = s.substring(0, idx) + frac + s.substring(den[2]);
+            cursor = idx + frac.length();
         }
         return s;
     }
 
-    private static int indexOfFracCommand(String s) {
-        int best = -1;
-        for (String cmd : new String[]{"\\dfrac", "\\tfrac", "\\frac"}) {
-            int i = s.indexOf(cmd);
-            if (i >= 0 && (best < 0 || i < best)) best = i;
+    /** 返回 {命令起始下标, 命令长度}，确保命令后不紧跟英文字母。 */
+    private static int[] indexOfFracCommand(String s, int fromIndex) {
+        int bestIdx = -1;
+        int bestLen = 0;
+        for (String cmd : FRAC_COMMANDS) {
+            int search = Math.max(0, fromIndex);
+            while (search < s.length()) {
+                int i = s.indexOf(cmd, search);
+                if (i < 0) break;
+                int after = i + cmd.length();
+                if (after >= s.length() || !isAsciiLetter(s.charAt(after))) {
+                    if (bestIdx < 0 || i < bestIdx) {
+                        bestIdx = i;
+                        bestLen = cmd.length();
+                    }
+                    break;
+                }
+                search = after;
+            }
         }
-        return best;
+        return bestIdx >= 0 ? new int[]{bestIdx, bestLen} : null;
     }
 
-    /** 返回 {左括号下标, 右括号之后下标}，括号不匹配返回 null。 */
+    /** 读取 LaTeX 参数，返回 {内容起始, 内容结束, 参数后下标}；支持花括号组、单命令及简写单字符（如 \frac12）。 */
+    private static int[] readLatexArg(String s, int start) {
+        int p = start;
+        while (p < s.length() && Character.isWhitespace(s.charAt(p))) p++;
+        if (p >= s.length()) return null;
+        if (s.charAt(p) == '{' && !isEscaped(s, p)) {
+            int[] g = readBraceGroup(s, p);
+            if (g == null) return null;
+            return new int[]{g[0] + 1, g[1] - 1, g[1]};
+        }
+        if (s.charAt(p) == '\\') {
+            int q = p + 1;
+            if (q < s.length() && isAsciiLetter(s.charAt(q))) {
+                while (q < s.length() && isAsciiLetter(s.charAt(q))) q++;
+            } else if (q < s.length()) {
+                q++;
+            }
+            return new int[]{p, q, q};
+        }
+        return new int[]{p, p + 1, p + 1};
+    }
+
+    private static boolean isEscaped(String s, int idx) {
+        int bs = 0;
+        for (int i = idx - 1; i >= 0 && s.charAt(i) == '\\'; i--) bs++;
+        return (bs & 1) == 1;
+    }
+
+    /** 返回 {左括号下标, 右括号之后下标}，跳过转义花括号；括号不匹配返回 null。 */
     private static int[] readBraceGroup(String s, int open) {
         int depth = 0;
         for (int i = open; i < s.length(); i++) {
             char c = s.charAt(i);
-            if (c == '{') depth++;
-            else if (c == '}') {
+            if (c == '{' && !isEscaped(s, i)) depth++;
+            else if (c == '}' && !isEscaped(s, i)) {
                 depth--;
                 if (depth == 0) return new int[]{open, i + 1};
             }
@@ -338,7 +602,7 @@ public final class OcrTextUtils {
     }
 
     private static boolean isSimpleToken(String t) {
-        return !t.isEmpty() && t.matches("[\\w.·%°]+");
+        return !t.isEmpty() && t.matches("[\\p{L}\\p{N}_.·%°]+");
     }
 
     /**

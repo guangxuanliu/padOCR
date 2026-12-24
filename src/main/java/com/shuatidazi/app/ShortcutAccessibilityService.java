@@ -297,13 +297,15 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         boolean isEscOrBack = (keyCode == KeyEvent.KEYCODE_ESCAPE || keyCode == KeyEvent.KEYCODE_BACK);
         if (isEscOrBack && (com.shuatidazi.app.verify.VerifyWindowHost.isShowing()
                 || LongScreenshotManager.isActive()
-                || PhraseDockManager.isKeyboardPickActive())) {
+                || PhraseDockManager.isKeyboardPickActive()
+                || PinOverlayManager.hasEscapablePin())) {
             android.util.Log.d("ShuatiEsc", "key=" + KeyEvent.keyCodeToString(keyCode)
                     + " action=" + action + " repeat=" + event.getRepeatCount()
                     + " src=0x" + Integer.toHexString(event.getSource())
                     + " verify{" + com.shuatidazi.app.verify.VerifyWindowHost.debugState() + "}"
                     + " longShot=" + LongScreenshotManager.isActive()
-                    + " dockPick=" + PhraseDockManager.isKeyboardPickActive());
+                    + " dockPick=" + PhraseDockManager.isKeyboardPickActive()
+                    + " pin{" + PinOverlayManager.debugState() + "}");
         }
 
         // 长截图模式下的快捷键：与普通截图保持一致（Esc/返回 取消、Enter 提取、R 处理、P 贴图、N/Shift+S 命名保存、C/S 保存复制、Z/Ctrl+Z 撤回）
@@ -583,11 +585,12 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         Toast.makeText(this, "已净化为纯文本，请直接粘贴", Toast.LENGTH_SHORT).show();
     }
 
-    /** 识别中提示 / 识别结果窗口显示时，Esc 由此处理（二者均不抢焦点或可能拿不到按键）。 */
+    /** 识别中提示 / 识别结果窗口 / 置顶贴图显示时，Esc 由此处理（兜底防止窗口失焦时透传到下层应用）。 */
     private static boolean handleEscapeForOcrUi() {
         try {
             if (com.shuatidazi.app.verify.VerifyWindowHost.handleEscape()) return true;
-            return UiKit.cancelActiveLoadingHud();
+            if (UiKit.cancelActiveLoadingHud()) return true;
+            return PinOverlayManager.handleEscape();
         } catch (Throwable t) {
             return false;
         }

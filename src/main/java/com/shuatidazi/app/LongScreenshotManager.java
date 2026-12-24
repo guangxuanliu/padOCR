@@ -55,15 +55,22 @@ public class LongScreenshotManager {
     private static final int DIR_DOWN = 1;
     private static final int DIR_UP = -1;
     private static final int MAX_UNDO_STEPS = 8;
+    private static final int MAX_CHECKPOINTS = 12;
 
-    // Android 13+ 无障碍截屏最小间隔已降至 333ms；自动探测并按需回退到 430ms / 1050ms 兼容 Android 11/12
-    private static final long FAST_CAPTURE_INTERVAL_MS = 350L;
-    private static final long MEDIUM_CAPTURE_INTERVAL_MS = 430L;
+    private static final int RESULT_UNCHANGED = 0;
+    private static final int RESULT_UPDATED = 1;
+    private static final int RESULT_UNALIGNED_MOVED = 2;
+    private static final int RESULT_UNALIGNED_STILL = 3;
+
+    // Android 13+ 无障碍截屏最小间隔已降至 333ms；自动探测并按需逐级回退到 450ms / 600ms / 1050ms 兼容 Android 11/12
+    private static final long FAST_CAPTURE_INTERVAL_MS = 360L;
+    private static final long MEDIUM_CAPTURE_INTERVAL_MS = 450L;
+    private static final long HIGH_CAPTURE_INTERVAL_MS = 600L;
     private static final long LEGACY_CAPTURE_INTERVAL_MS = 1050L;
     private static final long IDLE_POLL_INTERVAL_MS = 650L;
-    private static final long STARTUP_SETTLE_MS = 180L;
+    private static final long STARTUP_SETTLE_MS = 240L;
     private static final long SCROLL_TRAILING_SETTLE_MS = 180L;
-    private static final long OVERLAP_BAR_RESTORE_DELAY_MS = 420L;
+    private static final long OVERLAP_BAR_RESTORE_DELAY_MS = 550L;
     private static final int MAX_TOTAL_HEIGHT = 16000;
 
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -95,11 +102,15 @@ public class LongScreenshotManager {
     private final Object stitchLock = new Object();
     private final List<Bitmap> strips = new ArrayList<>();
     private final Deque<UndoStep> undoStack = new ArrayDeque<>();
+    private final List<StitchEngine.Checkpoint> downCheckpoints = new ArrayList<>();
+    private final List<StitchEngine.Checkpoint> upCheckpoints = new ArrayList<>();
     private Bitmap topFrame;
     private StitchEngine.FrameFeature topFeature;
     private Bitmap bottomFrame;
     private StitchEngine.FrameFeature bottomFeature;
     private int totalHeight = 0;
+    private int addedTopHeight = 0;
+    private int addedBottomHeight = 0;
     private int frameWidth = 0;
     private int frameHeight = 0;
     private int stitchedCount = 1;
@@ -107,6 +118,7 @@ public class LongScreenshotManager {
     private boolean passedBlankBridge = false;
     private int blankBridgeBgLuma = -1;
     private int[] lastUnalignedLumaGrid = null;
+    private int consecutiveUnalignedFrames = 0;
 
     private final Object scrollHintLock = new Object();
     private int pendingScrollDeltaY = 0;
@@ -276,6 +288,8 @@ public class LongScreenshotManager {
             this.topFeature = firstFeature;
             this.bottomFrame = firstCopy;
             this.bottomFeature = firstFeature;
+            this.downCheckpoints.add(new StitchEngine.Checkpoint(0, firstFeature));
+            this.upCheckpoints.add(new StitchEngine.Checkpoint(0, firstFeature));
             this.stitchedCount = 1;
         }
     }
@@ -698,6 +712,7 @@ public class LongScreenshotManager {
                 if (!barHiddenForOverlapCapture && controlBar != null) {
                     barHiddenForOverlapCapture = true;
                     controlBar.setVisibility(View.INVISIBLE);
+                    controlBar.invalidate();
                     freshlyHidBar = true;
                 }
             }
@@ -707,9 +722,6 @@ public class LongScreenshotManager {
         }
 
         captureInFlight = true;
-        final long prevReqTime = lastCaptureRequestTimeMs;
-        final long reqTime = now;
-        lastCaptureRequestTimeMs = reqTime;
         final boolean hiddenDuringShot = overlapsCrop && !probeOnly;
 
         Runnable doShot = () -> {
@@ -720,6 +732,9 @@ public class LongScreenshotManager {
                 captureInFlight = false;
                 return;
             }
+            final long prevReqTime = lastCaptureRequestTimeMs;
+            final long reqTime = SystemClock.uptimeMillis();
+            lastCaptureRequestTimeMs = reqTime;
             ShortcutAccessibilityService.captureScreenForLongShot(
                     cropRectPx,
                     safeStitchExecutor,
@@ -740,12 +755,13 @@ public class LongScreenshotManager {
                                 return;
                             }
                             int scrollDeltaYHint = consumePendingScrollDeltaY();
-                            boolean frameChanged = processNewFrame(cropped, scrollDeltaYHint);
+                            int res = processNewFrame(cropped, scrollDeltaYHint);
                             if (hiddenDuringShot) {
                                 long nowMs = SystemClock.uptimeMillis();
-                                boolean stillScrolling = frameChanged
+                                boolean stillScrolling = (res == RESULT_UPDATED)
+                                        || (res == RESULT_UNALIGNED_MOVED)
                                         || pendingConfirmedScroll
-                                        || (nowMs - lastScrollEventTimeMs < 350L);
+                                        || (nowMs - lastScrollEventTimeMs < Math.max(550L, captureIntervalMs + 180L));
                                 scheduleBarRestore(stillScrolling ? OVERLAP_BAR_RESTORE_DELAY_MS : 0L);
                             }
                         }
@@ -756,6 +772,8 @@ public class LongScreenshotManager {
                                 long curInterval = captureIntervalMs;
                                 if (curInterval < MEDIUM_CAPTURE_INTERVAL_MS) {
                                     captureIntervalMs = MEDIUM_CAPTURE_INTERVAL_MS;
+                                } else if (curInterval < HIGH_CAPTURE_INTERVAL_MS) {
+                                    captureIntervalMs = HIGH_CAPTURE_INTERVAL_MS;
                                 } else if (curInterval < LEGACY_CAPTURE_INTERVAL_MS) {
                                     captureIntervalMs = LEGACY_CAPTURE_INTERVAL_MS;
                                 }
@@ -780,7 +798,7 @@ public class LongScreenshotManager {
         };
 
         if (freshlyHidBar) {
-            mainHandler.postDelayed(doShot, 60L);
+            mainHandler.postDelayed(doShot, 80L);
         } else {
             doShot.run();
         }
@@ -864,10 +882,12 @@ public class LongScreenshotManager {
         final StitchEngine.FrameFeature prevEdgeFeature;
         final int prevDirection;
         final int prevStitchedCount;
+        final int prevAddedTopHeight;
+        final int prevAddedBottomHeight;
 
         UndoStep(boolean isRollback, boolean isBottomEdge, int deltaHeight, int addedStripHeight,
                  Bitmap restoredEdge, Bitmap prevEdgeFrame, StitchEngine.FrameFeature prevEdgeFeature,
-                 int prevDirection, int prevStitchedCount) {
+                 int prevDirection, int prevStitchedCount, int prevAddedTopHeight, int prevAddedBottomHeight) {
             this.isRollback = isRollback;
             this.isBottomEdge = isBottomEdge;
             this.deltaHeight = deltaHeight;
@@ -877,6 +897,31 @@ public class LongScreenshotManager {
             this.prevEdgeFeature = prevEdgeFeature;
             this.prevDirection = prevDirection;
             this.prevStitchedCount = prevStitchedCount;
+            this.prevAddedTopHeight = prevAddedTopHeight;
+            this.prevAddedBottomHeight = prevAddedBottomHeight;
+        }
+    }
+
+    private void recordCheckpoint(List<StitchEngine.Checkpoint> list, int addedH, StitchEngine.FrameFeature feat) {
+        if (feat == null || addedH < 0) return;
+        int minGap = Math.max(100, frameHeight / 4);
+        if (!list.isEmpty()) {
+            StitchEngine.Checkpoint last = list.get(list.size() - 1);
+            if (addedH <= last.addedHeight) return;
+            if (addedH - last.addedHeight < minGap) return;
+        }
+        list.add(new StitchEngine.Checkpoint(addedH, feat));
+        while (list.size() > MAX_CHECKPOINTS) {
+            // 保留起点检查点（下标 0）
+            list.remove(1);
+        }
+    }
+
+    private static void pruneCheckpoints(List<StitchEngine.Checkpoint> list, int maxAddedHeight) {
+        for (int i = list.size() - 1; i >= 0; i--) {
+            if (list.get(i).addedHeight > maxAddedHeight) {
+                list.remove(i);
+            }
         }
     }
 
@@ -963,25 +1008,298 @@ public class LongScreenshotManager {
             step.prevEdgeFrame = null;
             lastDirection = step.prevDirection;
             stitchedCount = step.prevStitchedCount;
+            addedTopHeight = step.prevAddedTopHeight;
+            addedBottomHeight = step.prevAddedBottomHeight;
             passedBlankBridge = false;
             blankBridgeBgLuma = -1;
             lastUnalignedLumaGrid = null;
+            consecutiveUnalignedFrames = 0;
             if (totalHeight <= frameHeight) {
                 totalHeight = frameHeight;
+                addedTopHeight = 0;
+                addedBottomHeight = 0;
                 lastDirection = DIR_NONE;
             }
+            pruneCheckpoints(downCheckpoints, addedBottomHeight);
+            pruneCheckpoints(upCheckpoints, addedTopHeight);
 
             updateUndoButtonState(!undoStack.isEmpty());
             updateStatus("↩️ 已撤回上一步 · " + stitchedCount + "段 (" + frameWidth + "×" + totalHeight + ")", "#93C5FD");
         }
     }
 
-    private boolean processNewFrame(Bitmap nextFrame, int scrollDeltaYHint) {
+    private int applyExtendDown(Bitmap nextFrame, StitchEngine.FrameFeature nextFeature,
+                                StitchEngine.StitchMatch chosen) {
+        int dy = chosen.dy;
+        if (totalHeight + dy > MAX_TOTAL_HEIGHT) {
+            dy = MAX_TOTAL_HEIGHT - totalHeight;
+        }
+        if (dy <= 0) {
+            nextFrame.recycle();
+            updateStatus("⚠️ 已达最大长度(" + MAX_TOTAL_HEIGHT + "px)，请点击完成", "#FBBF24");
+            return RESULT_UPDATED;
+        }
+        int prevDir = lastDirection;
+        int prevCount = stitchedCount;
+        int prevTopH = addedTopHeight;
+        int prevBotH = addedBottomHeight;
+
+        int matchStartPrev = chosen.matchStartNext + dy;
+        int matchEndPrev = chosen.matchEndNext + dy;
+
+        // 自动擦除停留在已验证滚动区内的静态鼠标光标
+        StitchEngine.eraseStaticCursorDown(
+                strips, frameWidth, frameHeight, totalHeight,
+                bottomFrame, nextFrame, dy, matchStartPrev, matchEndPrev);
+
+        // 强制剔除底部未随页面滚动的固定白带/底栏，并在已验证重叠区内找最干净的空白行作为接缝
+        int seamTrim = 0;
+        Bitmap savedTail = null;
+        if (!strips.isEmpty() && dy == chosen.dy) {
+            int minTrim = Math.max(4, frameHeight - 1 - matchEndPrev);
+            int maxTrim = Math.min(totalHeight - 16,
+                    Math.min(frameHeight - dy - 1, Math.min(minTrim + 120, frameHeight - matchStartPrev - 6)));
+            if (maxTrim >= minTrim && minTrim < frameHeight - dy - 4) {
+                seamTrim = StitchEngine.findBestBlankRowTrimInRange(
+                        bottomFeature.rowVariance, frameHeight, minTrim, maxTrim, true);
+            }
+            if (seamTrim > 0 && seamTrim < totalHeight - 8 && (frameHeight - dy - seamTrim) >= 0) {
+                savedTail = extractStripsFromBottom(seamTrim);
+                trimStripsFromBottom(seamTrim);
+            } else {
+                seamTrim = 0;
+            }
+        }
+
+        int srcY = frameHeight - dy - seamTrim;
+        int stripH = dy + seamTrim;
+        Bitmap newStrip = Bitmap.createBitmap(nextFrame, 0, srcY, frameWidth, stripH);
+        strips.add(newStrip);
+        totalHeight += dy;
+        addedBottomHeight += dy;
+        stitchedCount++;
+        lastDirection = DIR_DOWN;
+        passedBlankBridge = false;
+        blankBridgeBgLuma = -1;
+        lastUnalignedLumaGrid = null;
+        consecutiveUnalignedFrames = 0;
+
+        Bitmap prevBottom = bottomFrame;
+        StitchEngine.FrameFeature prevBottomFeat = bottomFeature;
+        bottomFrame = nextFrame;
+        bottomFeature = nextFeature;
+        recordCheckpoint(downCheckpoints, addedBottomHeight, bottomFeature);
+
+        pushUndoStep(new UndoStep(
+                false, true, dy, stripH,
+                savedTail, prevBottom, prevBottomFeat, prevDir, prevCount, prevTopH, prevBotH));
+        updateStatus("✅ 已拼接↓ " + stitchedCount + "段 (" + frameWidth + "×" + totalHeight + ") · 滚超可往回滚", "#86EFAC");
+        return RESULT_UPDATED;
+    }
+
+    private int applyExtendUp(Bitmap nextFrame, StitchEngine.FrameFeature nextFeature,
+                              StitchEngine.StitchMatch chosen) {
+        int dy = chosen.dy;
+        if (totalHeight + dy > MAX_TOTAL_HEIGHT) {
+            dy = MAX_TOTAL_HEIGHT - totalHeight;
+        }
+        if (dy <= 0) {
+            nextFrame.recycle();
+            updateStatus("⚠️ 已达最大长度(" + MAX_TOTAL_HEIGHT + "px)，请点击完成", "#FBBF24");
+            return RESULT_UPDATED;
+        }
+        int prevDir = lastDirection;
+        int prevCount = stitchedCount;
+        int prevTopH = addedTopHeight;
+        int prevBotH = addedBottomHeight;
+
+        int matchStartTop = chosen.matchStartNext;
+        int matchEndTop = chosen.matchEndNext;
+
+        // 向上拼接：强制剔除顶部未随页面滚动的固定顶栏，并在已验证重叠区内找空白行作为接缝
+        int seamTrim = 0;
+        Bitmap savedHead = null;
+        if (!strips.isEmpty() && dy == chosen.dy) {
+            int minTrim = Math.max(4, matchStartTop);
+            int maxTrim = Math.min(totalHeight - 16, Math.min(minTrim + 120, matchEndTop - 6));
+            if (maxTrim >= minTrim && minTrim < frameHeight - dy - 4) {
+                seamTrim = StitchEngine.findBestBlankRowTrimInRange(
+                        topFeature.rowVariance, frameHeight, minTrim, maxTrim, false);
+            }
+            if (seamTrim > 0 && seamTrim < totalHeight - 8 && (dy + seamTrim) <= frameHeight) {
+                savedHead = extractStripsFromTop(seamTrim);
+                trimStripsFromTop(seamTrim);
+            } else {
+                seamTrim = 0;
+            }
+        }
+
+        int stripH = dy + seamTrim;
+        Bitmap newTopStrip = Bitmap.createBitmap(nextFrame, 0, 0, frameWidth, stripH);
+        strips.add(0, newTopStrip);
+        totalHeight += dy;
+        addedTopHeight += dy;
+        stitchedCount++;
+        lastDirection = DIR_UP;
+        passedBlankBridge = false;
+        blankBridgeBgLuma = -1;
+        lastUnalignedLumaGrid = null;
+        consecutiveUnalignedFrames = 0;
+
+        Bitmap prevTop = topFrame;
+        StitchEngine.FrameFeature prevTopFeat = topFeature;
+        topFrame = nextFrame;
+        topFeature = nextFeature;
+        recordCheckpoint(upCheckpoints, addedTopHeight, topFeature);
+
+        pushUndoStep(new UndoStep(
+                false, false, dy, stripH,
+                savedHead, prevTop, prevTopFeat, prevDir, prevCount, prevTopH, prevBotH));
+        updateStatus("✅ 已拼接↑ " + stitchedCount + "段 (" + frameWidth + "×" + totalHeight + ") · 滚超可往回滚", "#86EFAC");
+        return RESULT_UPDATED;
+    }
+
+    private int applyRollbackBottom(Bitmap nextFrame, StitchEngine.FrameFeature nextFeature,
+                                    int backDy, String statusMsg) {
+        Bitmap removedTail = extractStripsFromBottom(backDy);
+        trimStripsFromBottom(backDy);
+        int prevDir = lastDirection;
+        int prevCount = stitchedCount;
+        int prevTopH = addedTopHeight;
+        int prevBotH = addedBottomHeight;
+        Bitmap prevBottom = bottomFrame;
+        StitchEngine.FrameFeature prevBottomFeat = bottomFeature;
+
+        addedBottomHeight = Math.max(0, addedBottomHeight - backDy);
+        totalHeight = frameHeight + addedTopHeight + addedBottomHeight;
+        if (addedBottomHeight == 0 && addedTopHeight == 0) {
+            totalHeight = frameHeight;
+            stitchedCount = 1;
+            lastDirection = DIR_NONE;
+        } else {
+            stitchedCount = Math.max(1, stitchedCount - 1);
+        }
+        pruneCheckpoints(downCheckpoints, addedBottomHeight);
+        passedBlankBridge = false;
+        blankBridgeBgLuma = -1;
+        lastUnalignedLumaGrid = null;
+        consecutiveUnalignedFrames = 0;
+        bottomFrame = nextFrame;
+        bottomFeature = nextFeature;
+
+        pushUndoStep(new UndoStep(
+                true, true, -backDy, 0,
+                removedTail, prevBottom, prevBottomFeat, prevDir, prevCount, prevTopH, prevBotH));
+        updateStatus(statusMsg, "#93C5FD");
+        return RESULT_UPDATED;
+    }
+
+    private int applyRollbackTop(Bitmap nextFrame, StitchEngine.FrameFeature nextFeature,
+                                 int backDy, String statusMsg) {
+        Bitmap removedHead = extractStripsFromTop(backDy);
+        trimStripsFromTop(backDy);
+        int prevDir = lastDirection;
+        int prevCount = stitchedCount;
+        int prevTopH = addedTopHeight;
+        int prevBotH = addedBottomHeight;
+        Bitmap prevTop = topFrame;
+        StitchEngine.FrameFeature prevTopFeat = topFeature;
+
+        addedTopHeight = Math.max(0, addedTopHeight - backDy);
+        totalHeight = frameHeight + addedTopHeight + addedBottomHeight;
+        if (addedTopHeight == 0 && addedBottomHeight == 0) {
+            totalHeight = frameHeight;
+            stitchedCount = 1;
+            lastDirection = DIR_NONE;
+        } else {
+            stitchedCount = Math.max(1, stitchedCount - 1);
+        }
+        pruneCheckpoints(upCheckpoints, addedTopHeight);
+        passedBlankBridge = false;
+        blankBridgeBgLuma = -1;
+        lastUnalignedLumaGrid = null;
+        consecutiveUnalignedFrames = 0;
+        topFrame = nextFrame;
+        topFeature = nextFeature;
+
+        pushUndoStep(new UndoStep(
+                true, false, -backDy, 0,
+                removedHead, prevTop, prevTopFeat, prevDir, prevCount, prevTopH, prevBotH));
+        updateStatus(statusMsg, "#93C5FD");
+        return RESULT_UPDATED;
+    }
+
+    private int tryBlankBridgeOrSkip(Bitmap nextFrame, StitchEngine.FrameFeature nextFeature, int scrollDeltaYHint) {
+        if (scrollDeltaYHint < 0) return -1;
+        StitchEngine.BlankBridgeResult bridge = StitchEngine.tryBlankBridgeDown(
+                bottomFeature, nextFeature, scrollDeltaYHint, passedBlankBridge, blankBridgeBgLuma);
+        if (bridge == null) return -1;
+        if (bridge.isPureBlankPassThrough) {
+            passedBlankBridge = true;
+            blankBridgeBgLuma = bridge.bgLuma;
+            lastUnalignedLumaGrid = null;
+            consecutiveUnalignedFrames = 0;
+            nextFrame.recycle();
+            updateStatus("📜 正在经过空白区，继续向下滚动即可自动续接...", "#93C5FD");
+            return RESULT_UPDATED;
+        }
+        if (bridge.match != null) {
+            int bDy = bridge.match.dy;
+            if (totalHeight + bDy > MAX_TOTAL_HEIGHT) {
+                bDy = MAX_TOTAL_HEIGHT - totalHeight;
+            }
+            if (bDy <= 0) {
+                nextFrame.recycle();
+                updateStatus("⚠️ 已达最大长度(" + MAX_TOTAL_HEIGHT + "px)，请点击完成", "#FBBF24");
+                return RESULT_UPDATED;
+            }
+            int prevDir = lastDirection;
+            int prevCount = stitchedCount;
+            int prevTopH = addedTopHeight;
+            int prevBotH = addedBottomHeight;
+            int seamTrim = 0;
+            Bitmap savedTail = null;
+            if (!strips.isEmpty() && bDy == bridge.match.dy && bridge.staticBot > 0
+                    && bridge.staticBot < totalHeight - 8
+                    && (frameHeight - bDy - bridge.staticBot) >= 0) {
+                seamTrim = bridge.staticBot;
+                savedTail = extractStripsFromBottom(seamTrim);
+                trimStripsFromBottom(seamTrim);
+            }
+            int srcY = frameHeight - bDy - seamTrim;
+            int stripH = bDy + seamTrim;
+            Bitmap newStrip = Bitmap.createBitmap(nextFrame, 0, srcY, frameWidth, stripH);
+            strips.add(newStrip);
+            totalHeight += bDy;
+            addedBottomHeight += bDy;
+            stitchedCount++;
+            lastDirection = DIR_DOWN;
+            passedBlankBridge = false;
+            blankBridgeBgLuma = -1;
+            lastUnalignedLumaGrid = null;
+            consecutiveUnalignedFrames = 0;
+
+            Bitmap prevBottom = bottomFrame;
+            StitchEngine.FrameFeature prevBottomFeat = bottomFeature;
+            bottomFrame = nextFrame;
+            bottomFeature = nextFeature;
+            recordCheckpoint(downCheckpoints, addedBottomHeight, bottomFeature);
+
+            pushUndoStep(new UndoStep(
+                    false, true, bDy, stripH,
+                    savedTail, prevBottom, prevBottomFeat, prevDir, prevCount, prevTopH, prevBotH));
+            updateStatus("✅ 已跨空白区拼接↓ " + stitchedCount + "段 (" + frameWidth + "×" + totalHeight + ") · 滚超可往回滚", "#86EFAC");
+            return RESULT_UPDATED;
+        }
+        return -1;
+    }
+
+    private int processNewFrame(Bitmap nextFrame, int scrollDeltaYHint) {
         boolean frameChanged = false;
         try {
             if (!active || finishing) {
                 nextFrame.recycle();
-                return false;
+                return RESULT_UNCHANGED;
             }
             synchronized (stitchLock) {
                 if (bottomFrame == null || bottomFrame.isRecycled()
@@ -991,323 +1309,112 @@ public class LongScreenshotManager {
                         || nextFrame.getWidth() != frameWidth
                         || nextFrame.getHeight() != frameHeight) {
                     nextFrame.recycle();
-                    return false;
+                    return RESULT_UNCHANGED;
                 }
 
                 StitchEngine.FrameFeature nextFeature = StitchEngine.extractFrameFeature(nextFrame);
+                StitchEngine.FrameFeature refFeature = (addedTopHeight > 0) ? topFeature : bottomFeature;
                 float madBottom = StitchEngine.computeFrameMad(bottomFeature.lumaGrid, nextFeature.lumaGrid, frameHeight);
                 float madTop = (topFeature == bottomFeature)
                         ? madBottom
                         : StitchEngine.computeFrameMad(topFeature.lumaGrid, nextFeature.lumaGrid, frameHeight);
-                boolean unchanged = (lastDirection == DIR_UP)
-                        ? (madTop < 1.5f)
-                        : (madBottom < 1.5f);
-                if (unchanged) {
+                float madRef = (addedTopHeight > 0) ? madTop : madBottom;
+                if (madRef < 1.5f || StitchEngine.isEffectivelyUnchanged(refFeature, nextFeature)) {
                     consecutiveUnchangedFrames++;
                     nextFrame.recycle();
-                    return false;
+                    return RESULT_UNCHANGED;
                 }
                 frameChanged = true;
-                lastUnalignedLumaGrid = null;
                 consecutiveUnchangedFrames = 0;
 
-                // 若向下滚超后直接一路滚回最顶部，自动裁剪掉多截出的底部内容
-                int extraHeight = totalHeight - frameHeight;
-                if (extraHeight > 0 && lastDirection == DIR_DOWN && madTop < 1.5f) {
-                    Bitmap removedTail = extractStripsFromBottom(extraHeight);
-                    trimStripsFromBottom(extraHeight);
-                    int prevDir = lastDirection;
-                    int prevCount = stitchedCount;
-                    Bitmap prevBottom = bottomFrame;
-                    StitchEngine.FrameFeature prevBottomFeat = bottomFeature;
-
-                    totalHeight = frameHeight;
-                    stitchedCount = 1;
-                    lastDirection = DIR_NONE;
-                    passedBlankBridge = false;
-                    blankBridgeBgLuma = -1;
-                    bottomFrame = nextFrame;
-                    bottomFeature = nextFeature;
-
-                    pushUndoStep(new UndoStep(
-                            true, true, -extraHeight, 0,
-                            removedTail, prevBottom, prevBottomFeat, prevDir, prevCount));
-                    updateStatus("✂️ 已回到起点并裁剪 " + extraHeight + "px (" + frameWidth + "×" + totalHeight + ")", "#93C5FD");
-                    return true;
-                }
-                if (extraHeight > 0 && lastDirection == DIR_UP && madBottom < 1.5f) {
-                    Bitmap removedHead = extractStripsFromTop(extraHeight);
-                    trimStripsFromTop(extraHeight);
-                    int prevDir = lastDirection;
-                    int prevCount = stitchedCount;
-                    Bitmap prevTop = topFrame;
-                    StitchEngine.FrameFeature prevTopFeat = topFeature;
-
-                    totalHeight = frameHeight;
-                    stitchedCount = 1;
-                    lastDirection = DIR_NONE;
-                    passedBlankBridge = false;
-                    blankBridgeBgLuma = -1;
-                    topFrame = nextFrame;
-                    topFeature = nextFeature;
-
-                    pushUndoStep(new UndoStep(
-                            true, false, -extraHeight, 0,
-                            removedHead, prevTop, prevTopFeat, prevDir, prevCount));
-                    updateStatus("✂️ 已回到起点并裁剪 " + extraHeight + "px (" + frameWidth + "×" + totalHeight + ")", "#93C5FD");
-                    return true;
-                }
-
-                // 1. 检测正常延伸（向下优先快路径：向下连续滚动且高置信度匹配时跳过无意义的向上搜索）
-                StitchEngine.StitchMatch downMatch = StitchEngine.findVerticalScrollOffset(bottomFeature, nextFeature);
-                StitchEngine.StitchMatch upMatch = (extraHeight > 0 && lastDirection == DIR_DOWN
-                        && downMatch != null && downMatch.score < 6.0f)
-                        ? null
-                        : StitchEngine.findVerticalScrollOffset(nextFeature, topFeature);
-
-                // 2. 若已拼接超过单屏，检测是否「滚超后往回滚」，自动收缩裁掉多截的部分
-                StitchEngine.StitchMatch rollbackBottom = (extraHeight > 0 && lastDirection != DIR_UP && downMatch == null)
-                        ? StitchEngine.findVerticalScrollOffset(nextFeature, bottomFeature)
-                        : null;
-                StitchEngine.StitchMatch rollbackTop = (extraHeight > 0 && lastDirection == DIR_UP && upMatch == null)
-                        ? StitchEngine.findVerticalScrollOffset(topFeature, nextFeature)
-                        : null;
-
-                // 优先处理向下滚超后往回滚（最常见痛点）
-                if (rollbackBottom != null && rollbackBottom.dy <= extraHeight) {
-                    int backDy = rollbackBottom.dy;
-                    Bitmap removedTail = extractStripsFromBottom(backDy);
-                    trimStripsFromBottom(backDy);
-                    int prevDir = lastDirection;
-                    int prevCount = stitchedCount;
-                    Bitmap prevBottom = bottomFrame;
-                    StitchEngine.FrameFeature prevBottomFeat = bottomFeature;
-
-                    totalHeight -= backDy;
-                    if (totalHeight <= frameHeight) {
-                        totalHeight = frameHeight;
-                        stitchedCount = 1;
-                        lastDirection = DIR_NONE;
-                    } else {
-                        stitchedCount = Math.max(1, stitchedCount - 1);
+                if (addedBottomHeight > 0) {
+                    // Case A：已锁定向下拼接会话，任何回滚均仅裁剪底部，绝不误删顶部
+                    if (madTop < 1.5f || StitchEngine.isEffectivelyUnchanged(topFeature, nextFeature)) {
+                        int backDy = addedBottomHeight;
+                        return applyRollbackBottom(nextFrame, nextFeature, backDy,
+                                "✂️ 已回到起点并裁剪底部 " + backDy + "px (" + frameWidth + "×" + frameHeight + ")");
                     }
-                    passedBlankBridge = false;
-                    blankBridgeBgLuma = -1;
-                    bottomFrame = nextFrame;
-                    bottomFeature = nextFeature;
-
-                    pushUndoStep(new UndoStep(
-                            true, true, -backDy, 0,
-                            removedTail, prevBottom, prevBottomFeat, prevDir, prevCount));
-                    updateStatus("✂️ 检测到回滚，已自动裁剪 " + backDy + "px (" + frameWidth + "×" + totalHeight + ")", "#93C5FD");
-                    return true;
-                }
-
-                // 处理向上滚超后往回滚
-                if (rollbackTop != null && rollbackTop.dy <= extraHeight) {
-                    int backDy = rollbackTop.dy;
-                    Bitmap removedHead = extractStripsFromTop(backDy);
-                    trimStripsFromTop(backDy);
-                    int prevDir = lastDirection;
-                    int prevCount = stitchedCount;
-                    Bitmap prevTop = topFrame;
-                    StitchEngine.FrameFeature prevTopFeat = topFeature;
-
-                    totalHeight -= backDy;
-                    if (totalHeight <= frameHeight) {
-                        totalHeight = frameHeight;
-                        stitchedCount = 1;
-                        lastDirection = DIR_NONE;
-                    } else {
-                        stitchedCount = Math.max(1, stitchedCount - 1);
+                    StitchEngine.StitchMatch downMatch = StitchEngine.findVerticalScrollOffset(
+                            bottomFeature, nextFeature, Math.max(0, scrollDeltaYHint));
+                    if (downMatch != null) {
+                        return applyExtendDown(nextFrame, nextFeature, downMatch);
                     }
-                    passedBlankBridge = false;
-                    blankBridgeBgLuma = -1;
-                    topFrame = nextFrame;
-                    topFeature = nextFeature;
-
-                    pushUndoStep(new UndoStep(
-                            true, false, -backDy, 0,
-                            removedHead, prevTop, prevTopFeat, prevDir, prevCount));
-                    updateStatus("✂️ 检测到回滚，已自动裁剪 " + backDy + "px (" + frameWidth + "×" + totalHeight + ")", "#93C5FD");
-                    return true;
-                }
-
-                if (downMatch == null && upMatch == null) {
-                    // 3. 兜底处理「中间空白区域过长」导致的无文字重叠场景
-                    if (lastDirection != DIR_UP && scrollDeltaYHint >= 0) {
-                        StitchEngine.BlankBridgeResult bridge = StitchEngine.tryBlankBridgeDown(
-                                bottomFeature, nextFeature, scrollDeltaYHint, passedBlankBridge, blankBridgeBgLuma);
-                        if (bridge != null) {
-                            if (bridge.isPureBlankPassThrough) {
-                                passedBlankBridge = true;
-                                blankBridgeBgLuma = bridge.bgLuma;
-                                nextFrame.recycle();
-                                updateStatus("📜 正在经过空白区，继续向下滚动即可自动续接...", "#93C5FD");
-                                return true;
-                            }
-                            if (bridge.match != null) {
-                                int bDy = bridge.match.dy;
-                                if (totalHeight + bDy > MAX_TOTAL_HEIGHT) {
-                                    bDy = MAX_TOTAL_HEIGHT - totalHeight;
-                                }
-                                if (bDy <= 0) {
-                                    nextFrame.recycle();
-                                    updateStatus("⚠️ 已达最大长度(" + MAX_TOTAL_HEIGHT + "px)，请点击完成", "#FBBF24");
-                                    return true;
-                                }
-                                int prevDir = lastDirection;
-                                int prevCount = stitchedCount;
-                                int seamTrim = 0;
-                                Bitmap savedTail = null;
-                                if (!strips.isEmpty() && bDy == bridge.match.dy && bridge.staticBot > 0
-                                        && bridge.staticBot < totalHeight - 8
-                                        && (frameHeight - bDy - bridge.staticBot) >= 0) {
-                                    seamTrim = bridge.staticBot;
-                                    savedTail = extractStripsFromBottom(seamTrim);
-                                    trimStripsFromBottom(seamTrim);
-                                }
-                                int srcY = frameHeight - bDy - seamTrim;
-                                int stripH = bDy + seamTrim;
-                                Bitmap newStrip = Bitmap.createBitmap(nextFrame, 0, srcY, frameWidth, stripH);
-                                strips.add(newStrip);
-                                totalHeight += bDy;
-                                stitchedCount++;
-                                lastDirection = DIR_DOWN;
-                                passedBlankBridge = false;
-                                blankBridgeBgLuma = -1;
-
-                                Bitmap prevBottom = bottomFrame;
-                                StitchEngine.FrameFeature prevBottomFeat = bottomFeature;
-                                bottomFrame = nextFrame;
-                                bottomFeature = nextFeature;
-
-                                pushUndoStep(new UndoStep(
-                                        false, true, bDy, stripH,
-                                        savedTail, prevBottom, prevBottomFeat, prevDir, prevCount));
-                                updateStatus("✅ 已跨空白区拼接↓ " + stitchedCount + "段 (" + frameWidth + "×" + totalHeight + ") · 滚超可往回滚", "#86EFAC");
-                                return true;
-                            }
-                        }
+                    StitchEngine.StitchMatch rollbackBottom = StitchEngine.findVerticalScrollOffset(nextFeature, bottomFeature);
+                    if (rollbackBottom != null && rollbackBottom.dy <= addedBottomHeight) {
+                        return applyRollbackBottom(nextFrame, nextFeature, rollbackBottom.dy,
+                                "✂️ 检测到回滚，已裁剪底部 " + rollbackBottom.dy + "px (" + frameWidth + "×" + (totalHeight - rollbackBottom.dy) + ")");
                     }
-
-                    lastUnalignedLumaGrid = nextFeature.lumaGrid;
-                    nextFrame.recycle();
-                    updateStatus("⚠️ 未对齐重叠区（请稍慢上下滚动，或略回滚一点）", "#FBBF24");
-                    return false;
-                }
-
-                passedBlankBridge = false;
-                blankBridgeBgLuma = -1;
-
-                boolean goDown = (downMatch != null) && (upMatch == null || downMatch.score <= upMatch.score);
-                StitchEngine.StitchMatch chosen = goDown ? downMatch : upMatch;
-                int dy = chosen.dy;
-                if (totalHeight + dy > MAX_TOTAL_HEIGHT) {
-                    dy = MAX_TOTAL_HEIGHT - totalHeight;
-                }
-                if (dy <= 0) {
-                    nextFrame.recycle();
-                    updateStatus("⚠️ 已达最大长度(" + MAX_TOTAL_HEIGHT + "px)，请点击完成", "#FBBF24");
-                    return true;
-                }
-
-                int prevDir = lastDirection;
-                int prevCount = stitchedCount;
-
-                if (goDown) {
-                    int matchStartPrev = chosen.matchStartNext + dy;
-                    int matchEndPrev = chosen.matchEndNext + dy;
-
-                    // 自动擦除停留在已验证滚动区内的静态鼠标光标
-                    StitchEngine.eraseStaticCursorDown(
-                            strips, frameWidth, frameHeight, totalHeight,
-                            bottomFrame, nextFrame, dy, matchStartPrev, matchEndPrev);
-
-                    // 强制剔除底部未随页面滚动的固定白带/底栏，并在已验证重叠区内找最干净的空白行作为接缝
-                    int seamTrim = 0;
-                    Bitmap savedTail = null;
-                    if (!strips.isEmpty() && dy == chosen.dy) {
-                        int minTrim = Math.max(4, frameHeight - 1 - matchEndPrev);
-                        int maxTrim = Math.min(totalHeight - 16,
-                                Math.min(frameHeight - dy - 1, Math.min(minTrim + 120, frameHeight - matchStartPrev - 6)));
-                        if (maxTrim >= minTrim && minTrim < frameHeight - dy - 4) {
-                            seamTrim = StitchEngine.findBestBlankRowTrimInRange(
-                                    bottomFeature.rowVariance, frameHeight, minTrim, maxTrim, true);
-                        }
-                        if (seamTrim > 0 && seamTrim < totalHeight - 8 && (frameHeight - dy - seamTrim) >= 0) {
-                            savedTail = extractStripsFromBottom(seamTrim);
-                            trimStripsFromBottom(seamTrim);
-                        } else {
-                            seamTrim = 0;
-                        }
+                    int newAdded = StitchEngine.findCheckpointRollbackNewAddedHeight(
+                            downCheckpoints, addedBottomHeight, nextFeature, true);
+                    if (newAdded >= 0 && newAdded < addedBottomHeight) {
+                        int backDy = addedBottomHeight - newAdded;
+                        return applyRollbackBottom(nextFrame, nextFeature, backDy,
+                                "✂️ 已回滚对齐，裁剪底部 " + backDy + "px (" + frameWidth + "×" + (totalHeight - backDy) + ")");
                     }
-
-                    int srcY = frameHeight - dy - seamTrim;
-                    int stripH = dy + seamTrim;
-                    Bitmap newStrip = Bitmap.createBitmap(nextFrame, 0, srcY, frameWidth, stripH);
-                    strips.add(newStrip);
-                    totalHeight += dy;
-                    stitchedCount++;
-                    lastDirection = DIR_DOWN;
-
-                    Bitmap prevBottom = bottomFrame;
-                    StitchEngine.FrameFeature prevBottomFeat = bottomFeature;
-                    bottomFrame = nextFrame;
-                    bottomFeature = nextFeature;
-
-                    pushUndoStep(new UndoStep(
-                            false, true, dy, stripH,
-                            savedTail, prevBottom, prevBottomFeat, prevDir, prevCount));
+                    int bridged = tryBlankBridgeOrSkip(nextFrame, nextFeature, scrollDeltaYHint);
+                    if (bridged >= 0) return bridged;
+                } else if (addedTopHeight > 0) {
+                    // Case B：已锁定向上拼接会话，任何回滚均仅裁剪顶部，绝不误删底部
+                    if (madBottom < 1.5f || StitchEngine.isEffectivelyUnchanged(bottomFeature, nextFeature)) {
+                        int backDy = addedTopHeight;
+                        return applyRollbackTop(nextFrame, nextFeature, backDy,
+                                "✂️ 已回到起点并裁剪顶部 " + backDy + "px (" + frameWidth + "×" + frameHeight + ")");
+                    }
+                    StitchEngine.StitchMatch upMatch = StitchEngine.findVerticalScrollOffset(nextFeature, topFeature);
+                    if (upMatch != null) {
+                        return applyExtendUp(nextFrame, nextFeature, upMatch);
+                    }
+                    StitchEngine.StitchMatch rollbackTop = StitchEngine.findVerticalScrollOffset(topFeature, nextFeature);
+                    if (rollbackTop != null && rollbackTop.dy <= addedTopHeight) {
+                        return applyRollbackTop(nextFrame, nextFeature, rollbackTop.dy,
+                                "✂️ 检测到回滚，已裁剪顶部 " + rollbackTop.dy + "px (" + frameWidth + "×" + (totalHeight - rollbackTop.dy) + ")");
+                    }
+                    int newAdded = StitchEngine.findCheckpointRollbackNewAddedHeight(
+                            upCheckpoints, addedTopHeight, nextFeature, false);
+                    if (newAdded >= 0 && newAdded < addedTopHeight) {
+                        int backDy = addedTopHeight - newAdded;
+                        return applyRollbackTop(nextFrame, nextFeature, backDy,
+                                "✂️ 已回滚对齐，裁剪顶部 " + backDy + "px (" + frameWidth + "×" + (totalHeight - backDy) + ")");
+                    }
                 } else {
-                    int matchStartTop = chosen.matchStartNext;
-                    int matchEndTop = chosen.matchEndNext;
-
-                    // 向上拼接：强制剔除顶部未随页面滚动的固定顶栏，并在已验证重叠区内找空白行作为接缝
-                    int seamTrim = 0;
-                    Bitmap savedHead = null;
-                    if (!strips.isEmpty() && dy == chosen.dy) {
-                        int minTrim = Math.max(4, matchStartTop);
-                        int maxTrim = Math.min(totalHeight - 16, Math.min(minTrim + 120, matchEndTop - 6));
-                        if (maxTrim >= minTrim && minTrim < frameHeight - dy - 4) {
-                            seamTrim = StitchEngine.findBestBlankRowTrimInRange(
-                                    topFeature.rowVariance, frameHeight, minTrim, maxTrim, false);
-                        }
-                        if (seamTrim > 0 && seamTrim < totalHeight - 8 && (dy + seamTrim) <= frameHeight) {
-                            savedHead = extractStripsFromTop(seamTrim);
-                            trimStripsFromTop(seamTrim);
-                        } else {
-                            seamTrim = 0;
-                        }
+                    // Case C：初始单屏阶段，优先匹配向下滚动，仅在无向下匹配且向上位移足够大时锁定向上
+                    StitchEngine.StitchMatch downMatch = StitchEngine.findVerticalScrollOffset(
+                            bottomFeature, nextFeature, Math.max(0, scrollDeltaYHint));
+                    if (downMatch != null) {
+                        return applyExtendDown(nextFrame, nextFeature, downMatch);
                     }
-
-                    int stripH = dy + seamTrim;
-                    Bitmap newTopStrip = Bitmap.createBitmap(nextFrame, 0, 0, frameWidth, stripH);
-                    strips.add(0, newTopStrip);
-                    totalHeight += dy;
-                    stitchedCount++;
-                    lastDirection = DIR_UP;
-
-                    Bitmap prevTop = topFrame;
-                    StitchEngine.FrameFeature prevTopFeat = topFeature;
-                    topFrame = nextFrame;
-                    topFeature = nextFeature;
-
-                    pushUndoStep(new UndoStep(
-                            false, false, dy, stripH,
-                            savedHead, prevTop, prevTopFeat, prevDir, prevCount));
+                    StitchEngine.StitchMatch upMatch = StitchEngine.findVerticalScrollOffset(nextFeature, topFeature);
+                    if (upMatch != null && upMatch.dy >= Math.max(24, frameHeight / 25)) {
+                        return applyExtendUp(nextFrame, nextFeature, upMatch);
+                    }
+                    int bridged = tryBlankBridgeOrSkip(nextFrame, nextFeature, scrollDeltaYHint);
+                    if (bridged >= 0) return bridged;
                 }
 
-                final int count = stitchedCount;
-                final int hNow = totalHeight;
-                final int wNow = frameWidth;
-                String dirTag = goDown ? "↓" : "↑";
-                updateStatus("✅ 已拼接" + dirTag + " " + count + "段 (" + wNow + "×" + hNow + ") · 滚超可往回滚", "#86EFAC");
-                return true;
+                // 极小滚动（尚未达到最小拼接位移）：静默等待用户再滚一点，避免误报
+                if (StitchEngine.isTinyUnstitchedShift(refFeature, nextFeature, Math.max(14, frameHeight / 100))) {
+                    nextFrame.recycle();
+                    return RESULT_UNCHANGED;
+                }
+                if (lastUnalignedLumaGrid != null
+                        && StitchEngine.computeFrameMad(lastUnalignedLumaGrid, nextFeature.lumaGrid, frameHeight) < 1.5f) {
+                    nextFrame.recycle();
+                    return RESULT_UNALIGNED_STILL;
+                }
+
+                lastUnalignedLumaGrid = nextFeature.lumaGrid;
+                consecutiveUnalignedFrames++;
+                if (consecutiveUnalignedFrames == 1 && (SystemClock.uptimeMillis() - lastScrollEventTimeMs < 300L)) {
+                    updateStatus("📜 正在对齐重叠区...", "#93C5FD");
+                } else {
+                    updateStatus("⚠️ 未对齐重叠区，请稍往回滚一点", "#FBBF24");
+                }
+                nextFrame.recycle();
+                return RESULT_UNALIGNED_MOVED;
             }
         } catch (Throwable t) {
             if (!nextFrame.isRecycled()) nextFrame.recycle();
-            return frameChanged;
+            return frameChanged ? RESULT_UNALIGNED_MOVED : RESULT_UNCHANGED;
         } finally {
             captureInFlight = false;
         }
@@ -1604,6 +1711,8 @@ public class LongScreenshotManager {
             bottomFrame = null;
             bottomFeature = null;
             lastUnalignedLumaGrid = null;
+            downCheckpoints.clear();
+            upCheckpoints.clear();
         }
     }
 

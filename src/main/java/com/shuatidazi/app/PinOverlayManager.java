@@ -15,6 +15,7 @@ import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.GestureDetector;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
@@ -88,6 +89,9 @@ public final class PinOverlayManager {
             for (PinWindow pw : new ArrayList<>(activePins)) {
                 pw.setTempHidden(hidden);
             }
+            if (!hidden) {
+                focusTopEscapablePin();
+            }
         };
         if (Looper.myLooper() == Looper.getMainLooper()) {
             task.run();
@@ -95,6 +99,85 @@ public final class PinOverlayManager {
             mainHandler.post(task);
         }
         return hidden && hadAny;
+    }
+
+    /** 允许贴图拖出屏幕边缘，但至少保留 peek 像素在可见区域内方便拖回。 */
+    static int[] computeClampedPosition(int x, int y, int w, int h, int screenW, int screenH, int statusH, int peek) {
+        int p = Math.max(1, peek);
+        int effPeekX = Math.min(p, Math.max(1, w));
+        int effPeekY = Math.min(p, Math.max(1, h));
+        int minX = -w + effPeekX;
+        int maxX = screenW - effPeekX;
+        if (minX > maxX) {
+            minX = 0;
+            maxX = Math.max(0, screenW - w);
+        }
+        int minY = statusH - h + effPeekY;
+        int maxY = screenH - effPeekY;
+        if (minY > maxY) {
+            minY = statusH;
+            maxY = Math.max(statusH, screenH - h);
+        }
+        return new int[]{
+                Math.max(minX, Math.min(maxX, x)),
+                Math.max(minY, Math.min(maxY, y))
+        };
+    }
+
+    public static boolean hasEscapablePin() {
+        for (int i = activePins.size() - 1; i >= 0; i--) {
+            PinWindow pw = activePins.get(i);
+            if (!pw.closed && !pw.folded && !pw.locked && !pw.tempHidden) return true;
+        }
+        return false;
+    }
+
+    /** 供无障碍服务调用：关闭最顶层可关闭（未折叠、未穿透锁定、未临时隐藏）的贴图。 */
+    public static boolean handleEscape() {
+        for (int i = activePins.size() - 1; i >= 0; i--) {
+            PinWindow pw = activePins.get(i);
+            if (!pw.closed && !pw.folded && !pw.locked && !pw.tempHidden) {
+                pw.close();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static String debugState() {
+        return "count=" + activePins.size() + ", escapable=" + hasEscapablePin();
+    }
+
+    private static void releaseFocusAll(PinWindow except) {
+        for (PinWindow pw : activePins) {
+            if (pw != except && !pw.closed) {
+                pw.setFocusable(false);
+            }
+        }
+    }
+
+    private static void promoteToTop(PinWindow pw) {
+        if (pw == null || pw.closed) return;
+        int idx = activePins.indexOf(pw);
+        if (idx >= 0 && idx < activePins.size() - 1) {
+            activePins.remove(idx);
+            activePins.add(pw);
+        }
+        releaseFocusAll(pw);
+    }
+
+    private static void focusTopEscapablePin() {
+        for (int i = activePins.size() - 1; i >= 0; i--) {
+            PinWindow pw = activePins.get(i);
+            if (!pw.closed && !pw.folded && !pw.locked && !pw.tempHidden) {
+                releaseFocusAll(pw);
+                pw.setFocusable(true);
+                if (pw.root != null) {
+                    pw.root.requestFocus();
+                }
+                return;
+            }
+        }
     }
 
     public static boolean hasLockedPins() {
@@ -160,6 +243,7 @@ public final class PinOverlayManager {
             activePins.get(0).close();
         }
 
+        releaseFocusAll(null);
         PinWindow pw = new PinWindow(themed, wm, winType, bmp);
         if (pw.show()) {
             activePins.add(pw);
@@ -229,7 +313,92 @@ public final class PinOverlayManager {
                 targetW = Math.max(minW, Math.round(targetH * aspectRatio));
             }
 
-            root = new FrameLayout(ctx);
+            root = new FrameLayout(ctx) {
+                private int consumedKeyCode = 0;
+                private Object backInvokedCallback = null;
+
+                @Override
+                public boolean dispatchKeyEventPreIme(KeyEvent event) {
+                    if (handleWindowEscapeKey(event)) return true;
+                    return super.dispatchKeyEventPreIme(event);
+                }
+
+                @Override
+                public boolean dispatchKeyEvent(KeyEvent event) {
+                    if (handleWindowEscapeKey(event)) return true;
+                    return super.dispatchKeyEvent(event);
+                }
+
+                @Override
+                public boolean dispatchTouchEvent(MotionEvent ev) {
+                    if (ev != null && ev.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
+                        setFocusable(false);
+                    } else if (ev != null && !closed && !folded && !locked && !tempHidden) {
+                        int act = ev.getActionMasked();
+                        if (act == MotionEvent.ACTION_DOWN) {
+                            promoteToTop(PinWindow.this);
+                        } else if (act == MotionEvent.ACTION_UP && !isFocusable()) {
+                            post(() -> {
+                                if (!closed && !folded && !locked && !tempHidden && !busy && !isFocusable()) {
+                                    setFocusable(true);
+                                    requestFocus();
+                                }
+                            });
+                        }
+                    }
+                    return super.dispatchTouchEvent(ev);
+                }
+
+                @Override
+                protected void onAttachedToWindow() {
+                    super.onAttachedToWindow();
+                    if (!closed && !folded && !locked && !tempHidden && isFocusable()) {
+                        requestFocus();
+                        post(() -> {
+                            if (!closed && !folded && !locked && !tempHidden && isFocusable()) {
+                                requestFocus();
+                            }
+                        });
+                    }
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        backInvokedCallback = Api33BackCompat.register(this, PinWindow.this::handleBackInvoked);
+                    }
+                }
+
+                @Override
+                protected void onDetachedFromWindow() {
+                    if (Build.VERSION.SDK_INT >= 33 && backInvokedCallback != null) {
+                        Api33BackCompat.unregister(this, backInvokedCallback);
+                        backInvokedCallback = null;
+                    }
+                    super.onDetachedFromWindow();
+                }
+
+                private boolean handleWindowEscapeKey(KeyEvent event) {
+                    if (event == null || closed || folded || locked || tempHidden) return false;
+                    int kc = event.getKeyCode();
+                    if (kc != KeyEvent.KEYCODE_ESCAPE && kc != KeyEvent.KEYCODE_BACK) return false;
+                    int act = event.getAction();
+                    if (act == KeyEvent.ACTION_DOWN) {
+                        if (event.getRepeatCount() == 0) {
+                            consumedKeyCode = kc;
+                            close();
+                        }
+                        return true;
+                    }
+                    if (act == KeyEvent.ACTION_UP) {
+                        if (consumedKeyCode == kc) {
+                            consumedKeyCode = 0;
+                        } else {
+                            close();
+                        }
+                        return true;
+                    }
+                    return true;
+                }
+            };
+            root.setFocusable(true);
+            root.setFocusableInTouchMode(true);
             int pad = MainActivity.dp(ctx, 2);
             root.setPadding(pad, pad, pad, pad);
             borderBg = new GradientDrawable();
@@ -329,11 +498,12 @@ public final class PinOverlayManager {
                     targetW + pad * 2,
                     targetH + pad * 2,
                     winType,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                            | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                     PixelFormat.TRANSLUCENT);
             lp.gravity = Gravity.TOP | Gravity.START;
+            lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN;
             int offset = (activePins.size() % 5) * MainActivity.dp(ctx, 24);
             lp.x = MainActivity.clamp((screenW - lp.width) / 2 + offset, 0, Math.max(0, screenW - lp.width));
             lp.y = MainActivity.clamp(statusH + MainActivity.dp(ctx, 48) + offset, statusH, Math.max(statusH, screenH - lp.height));
@@ -364,12 +534,35 @@ public final class PinOverlayManager {
             return tv;
         }
 
+        private void setFocusable(boolean focusable) {
+            if (lp == null) return;
+            boolean cur = (lp.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0;
+            if (cur == focusable) return;
+            if (focusable) {
+                lp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+            } else {
+                lp.flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+            }
+            updateLayoutSafe();
+        }
+
+        private boolean isFocusable() {
+            return lp != null && (lp.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0;
+        }
+
+        private void handleBackInvoked() {
+            if (!closed && !folded && !locked && !tempHidden) {
+                close();
+            }
+        }
+
         private void setTempHidden(boolean hide) {
             if (closed || root == null || lp == null || tempHidden == hide) return;
             tempHidden = hide;
             if (hide) {
                 root.setVisibility(View.GONE);
-                lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
                 updateLayoutSafe();
                 if (unlockBadgeView != null && unlockLp != null) {
                     unlockBadgeView.setVisibility(View.GONE);
@@ -399,6 +592,7 @@ public final class PinOverlayManager {
         private void foldToEdge() {
             if (closed || folded || locked || lp == null || root == null) return;
             folded = true;
+            setFocusable(false);
             savedX = lp.x;
             savedY = lp.y;
             savedW = lp.width;
@@ -436,9 +630,15 @@ public final class PinOverlayManager {
             DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
             lp.width = savedW;
             lp.height = savedH;
-            lp.x = MainActivity.clamp(savedX, 0, Math.max(0, dm.widthPixels - savedW));
-            lp.y = MainActivity.clamp(savedY, statusH, Math.max(statusH, dm.heightPixels - savedH));
+            int[] clamped = computeClampedPosition(
+                    savedX, savedY, savedW, savedH,
+                    dm.widthPixels, dm.heightPixels, statusH, MainActivity.dp(ctx, 44));
+            lp.x = clamped[0];
+            lp.y = clamped[1];
             updateLayoutSafe();
+            promoteToTop(this);
+            setFocusable(true);
+            root.requestFocus();
         }
 
         private void attachFoldedTouchHandler() {
@@ -499,7 +699,8 @@ public final class PinOverlayManager {
             if (folded) expandFromEdge();
             locked = enable;
             if (enable) {
-                lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
                 miniBar.setVisibility(View.GONE);
                 root.setAlpha(Math.min(ALPHA_LEVELS[alphaIdx], 0.58f));
                 borderBg.setStroke(MainActivity.dp(ctx, 2), Color.parseColor("#14B8A6"));
@@ -513,6 +714,9 @@ public final class PinOverlayManager {
                 borderBg.setStroke(MainActivity.dp(ctx, 2), Color.parseColor("#3B82F6"));
                 removeUnlockCornerBadge();
                 updateLayoutSafe();
+                promoteToTop(this);
+                setFocusable(true);
+                root.requestFocus();
             }
             PhraseDockManager.refreshPinUnlockBar();
         }
@@ -649,6 +853,7 @@ public final class PinOverlayManager {
                         return;
                     }
                     try {
+                        setFocusable(false);
                         Intent intent = new Intent(ctx.getApplicationContext(),
                                 toOcr ? MainActivity.class : RedactActivity.class);
                         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -679,6 +884,7 @@ public final class PinOverlayManager {
                 Toast.makeText(ctx, "❌ 读取贴图失败", Toast.LENGTH_SHORT).show();
                 return;
             }
+            setFocusable(false);
             SaveAsActivity.launch(ctx, copy);
         }
 
@@ -759,10 +965,12 @@ public final class PinOverlayManager {
                             }
                             if (dragging) {
                                 DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
-                                int maxX = Math.max(0, dm.widthPixels - lp.width);
-                                int maxY = Math.max(statusH, dm.heightPixels - lp.height);
-                                lp.x = MainActivity.clamp(startX + Math.round(dx), 0, maxX);
-                                lp.y = MainActivity.clamp(startY + Math.round(dy), statusH, maxY);
+                                int[] clamped = computeClampedPosition(
+                                        startX + Math.round(dx), startY + Math.round(dy),
+                                        lp.width, lp.height,
+                                        dm.widthPixels, dm.heightPixels, statusH, MainActivity.dp(ctx, 44));
+                                lp.x = clamped[0];
+                                lp.y = clamped[1];
                                 updateLayoutSafe();
                             }
                             return true;
@@ -800,8 +1008,12 @@ public final class PinOverlayManager {
             int cy = lp.y + oldH / 2;
             lp.width = newW;
             lp.height = newH;
-            lp.x = MainActivity.clamp(cx - newW / 2, 0, Math.max(0, dm.widthPixels - newW));
-            lp.y = MainActivity.clamp(cy - newH / 2, statusH, Math.max(statusH, dm.heightPixels - newH));
+            int[] clamped = computeClampedPosition(
+                    cx - newW / 2, cy - newH / 2,
+                    newW, newH,
+                    dm.widthPixels, dm.heightPixels, statusH, MainActivity.dp(ctx, 44));
+            lp.x = clamped[0];
+            lp.y = clamped[1];
             updateLayoutSafe();
         }
 
@@ -816,6 +1028,8 @@ public final class PinOverlayManager {
 
         void close() {
             if (closed) return;
+            boolean wasFocused = isFocusable();
+            setFocusable(false);
             closed = true;
             activePins.remove(this);
             removeUnlockCornerBadge();
@@ -832,6 +1046,36 @@ public final class PinOverlayManager {
             }
             bitmap = null;
             PhraseDockManager.refreshPinUnlockBar();
+            if (wasFocused) {
+                focusTopEscapablePin();
+            }
+        }
+    }
+
+    /** Android 13+ (API 33+) 预测返回/系统返回回调，防止 focusable 贴图浮窗上的返回/Esc 被系统吞掉或透传。 */
+    @android.annotation.TargetApi(33)
+    private static final class Api33BackCompat {
+        static Object register(View view, final Runnable onBack) {
+            try {
+                android.window.OnBackInvokedDispatcher dispatcher = view.findOnBackInvokedDispatcher();
+                if (dispatcher == null) return null;
+                android.window.OnBackInvokedCallback cb = onBack::run;
+                dispatcher.registerOnBackInvokedCallback(
+                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+                return cb;
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+
+        static void unregister(View view, Object token) {
+            try {
+                android.window.OnBackInvokedDispatcher dispatcher = view.findOnBackInvokedDispatcher();
+                if (dispatcher != null && token instanceof android.window.OnBackInvokedCallback) {
+                    dispatcher.unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback) token);
+                }
+            } catch (Throwable ignored) {
+            }
         }
     }
 }

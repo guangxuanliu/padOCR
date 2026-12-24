@@ -344,6 +344,22 @@ public class MainActivity extends Activity {
         });
     }
 
+    static int[] computeOcrTargetSize(int w, int h) {
+        if (w <= 0 || h <= 0) return new int[]{Math.max(1, w), Math.max(1, h)};
+        final int maxSide = 4096;
+        final long maxArea = 4_200_000L;
+        if (w <= 2560 && h <= 2560 && (long) w * h <= maxArea) {
+            return new int[]{w, h};
+        }
+        float sideRatio = Math.min((float) maxSide / w, (float) maxSide / h);
+        float areaRatio = (float) Math.sqrt((double) maxArea / ((double) w * h));
+        float ratio = Math.min(1f, Math.min(sideRatio, areaRatio));
+        return new int[]{
+                Math.max(1, Math.round(w * ratio)),
+                Math.max(1, Math.round(h * ratio))
+        };
+    }
+
     private EncodedImage loadAndCompressImage(Uri imageUri, String localPath) throws Exception {
         Bitmap raw;
         try {
@@ -359,13 +375,12 @@ public class MainActivity extends Activity {
         }
         if (raw == null) throw new Exception("无法读取截屏图片");
 
-        int maxSide = 1920;
         int w = raw.getWidth();
         int h = raw.getHeight();
+        int[] target = computeOcrTargetSize(w, h);
         Bitmap scaled = raw;
-        if (w > maxSide || h > maxSide) {
-            float ratio = Math.min((float) maxSide / w, (float) maxSide / h);
-            scaled = Bitmap.createScaledBitmap(raw, Math.round(w * ratio), Math.round(h * ratio), true);
+        if (target[0] != w || target[1] != h) {
+            scaled = Bitmap.createScaledBitmap(raw, target[0], target[1], true);
             if (scaled != raw) raw.recycle();
         }
 
@@ -387,13 +402,13 @@ public class MainActivity extends Activity {
         ByteArrayOutputStream pngOut = new ByteArrayOutputStream();
         padded.compress(Bitmap.CompressFormat.PNG, 100, pngOut);
         byte[] pngBytes = pngOut.toByteArray();
-        if (pngBytes.length <= 1500 * 1024) {
+        if (pngBytes.length <= 2000 * 1024) {
             padded.recycle();
             return new EncodedImage("image/png", pngBytes);
         }
 
         ByteArrayOutputStream jpgOut = new ByteArrayOutputStream();
-        padded.compress(Bitmap.CompressFormat.JPEG, 92, jpgOut);
+        padded.compress(Bitmap.CompressFormat.JPEG, 95, jpgOut);
         padded.recycle();
         return new EncodedImage("image/jpeg", jpgOut.toByteArray());
     }

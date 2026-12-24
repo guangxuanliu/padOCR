@@ -102,4 +102,43 @@ public class OcrTextUtilsTest {
         assertTrue(friendly.contains("不支持图片"));
         assertTrue(friendly.contains("纯文本"));
     }
+
+    @Test
+    public void testLongMultilineAndAlternativeLatexFractions() {
+        assertEquals("(a + b + c)/(d + e)",
+                OcrTextUtils.latexToPlain("\\frac{a + b\n+ c}\n{d + e}"));
+        assertEquals("1/(2/(3/4))",
+                OcrTextUtils.latexToPlain("\\cfrac{1}{\\cfrac{2}{\\frac{3}{4}}}"));
+        assertEquals("(a + b + c)/(d + e)",
+                OcrTextUtils.latexToPlain("{a + b + c \\over d + e}"));
+        assertEquals("(a + b)/(c + d)",
+                OcrTextUtils.latexToPlain("\\begin{array}{c} a + b \\\\ \\hline c + d \\end{array}"));
+        assertEquals("(2023年总收入 - 2022年总收入)/2022年总收入 × 100%",
+                OcrTextUtils.latexToPlain("\\frac{2023\\text{年总收入} - 2022\\text{年总收入}}{2022\\text{年总收入}} \\times 100\\%"));
+        assertEquals("1/2", OcrTextUtils.latexToPlain("\\frac12"));
+        assertEquals("1/2", OcrTextUtils.latexToPlain("\\frac 1 2"));
+        assertEquals("增长率为(a+b)/c", OcrTextUtils.latexToPlain("增长率为\\frac{a+b}{c}"));
+        assertEquals("a/b + c/d", OcrTextUtils.latexToPlain("\\frac{a}{b} + \\frac{c}{d}"));
+        assertEquals("1/2 + frac{3}", OcrTextUtils.latexToPlain("\\frac{1}{2} + \\frac{3}"));
+    }
+
+    @Test
+    public void testStackedTextFractionsAndNegativeCases() {
+        assertEquals("(a + b + c)/(d + e)",
+                OcrTextUtils.cleanOcrResult("a + b + c\n─────────\nd + e"));
+        assertEquals("增长率 = (2023年 - 2022年)/2022年 × 100%",
+                OcrTextUtils.cleanOcrResult("2023年 - 2022年\n增长率 = —————— × 100%\n2022年"));
+        assertEquals("(x + 1)/(x - 1)",
+                OcrTextUtils.cleanOcrResult("x + 1\n-----\nx - 1"));
+
+        // 负向保护：Markdown 表格、带空行的分割线、句末标点段落均不得误改
+        String mdTable = "| A | B |\n|---|---|\n| 1 | 2 |";
+        assertEquals(mdTable, OcrTextUtils.cleanOcrResult(mdTable));
+
+        String mdRule = "第一段内容。\n\n---\n\n第二段内容。";
+        assertEquals(mdRule, OcrTextUtils.cleanOcrResult(mdRule));
+
+        String prose = "第一句总结。\n---\n第二句开始。";
+        assertEquals(prose, OcrTextUtils.cleanOcrResult(prose));
+    }
 }
