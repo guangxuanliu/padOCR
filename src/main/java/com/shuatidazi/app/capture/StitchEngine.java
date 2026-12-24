@@ -115,12 +115,16 @@ public final class StitchEngine {
 
     public static class FrameFeature {
         public final int height;
-        public final int[] lumaGrid;     // height * SAMPLE_COLS (0..255)
-        public final int[] bandProfile;  // height * BANDS (0..255)
-        public final int[] rowVariance;  // height: 每行水平相邻亮度差均值
-        public final int[] rowMeanLuma;  // height: 每行平均亮度 (0..255)
-        public final int[] rowContrast;  // height: 每行 maxLuma - minLuma (0..255)
-        public final boolean[] contentRow; // height: 是否包含真实文字/图形/分隔线特征
+        public final int[] lumaGrid;            // height * SAMPLE_COLS (0..255)
+        public final int[] bandProfile;         // height * BANDS (0..255)
+        public final int[] rowVariance;         // height: 每行水平相邻亮度差均值
+        public final int[] rowMeanLuma;         // height: 每行平均亮度 (0..255)
+        public final int[] rowContrast;         // height: 每行 maxLuma - minLuma (0..255)
+        public final int[] rowBgLuma;           // height: 每行主背景亮度 (0..255)
+        public final boolean[] rowHasDominantBg;// height: 是否存在占主导的纯色背景 (>=40/96 列接近 rowBgLuma)
+        public final int[] rowHorizTransitions; // height: 相邻列亮度跳变 >= 20 的次数
+        public final boolean[] texturedRow;     // height: 是否含真实横向文字/图形纹理 (>=4 次跳变)
+        public final boolean[] contentRow;      // height: 是否包含真实文字/图形/分隔线特征
 
         public FrameFeature(int height, int[] lumaGrid, int[] bandProfile, int[] rowVariance) {
             this.height = height;
@@ -129,21 +133,67 @@ public final class StitchEngine {
             this.rowVariance = rowVariance;
             this.rowMeanLuma = new int[height];
             this.rowContrast = new int[height];
+            this.rowBgLuma = new int[height];
+            this.rowHasDominantBg = new boolean[height];
+            this.rowHorizTransitions = new int[height];
+            this.texturedRow = new boolean[height];
             this.contentRow = new boolean[height];
 
+            int[] hist = new int[16];
             for (int y = 0; y < height; y++) {
                 int off = y * SAMPLE_COLS;
                 int sum = 0;
                 int minL = 255;
                 int maxL = 0;
+                int prevL = -1;
+                int trans = 0;
+                Arrays.fill(hist, 0);
                 for (int c = 0; c < SAMPLE_COLS; c++) {
                     int lum = lumaGrid[off + c];
                     sum += lum;
                     if (lum < minL) minL = lum;
                     if (lum > maxL) maxL = lum;
+                    if (prevL >= 0 && Math.abs(lum - prevL) >= 20) trans++;
+                    prevL = lum;
+                    hist[Math.max(0, Math.min(15, lum >> 4))]++;
                 }
                 rowMeanLuma[y] = sum / SAMPLE_COLS;
                 rowContrast[y] = maxL - minL;
+                rowHorizTransitions[y] = trans;
+                texturedRow[y] = (trans >= 4);
+
+                int bestBin = 0;
+                int bestCount = -1;
+                for (int b = 0; b < 16; b++) {
+                    if (hist[b] > bestCount) {
+                        bestCount = hist[b];
+                        bestBin = b;
+                    }
+                }
+                int bgSum = 0;
+                int bgCount = 0;
+                for (int c = 0; c < SAMPLE_COLS; c++) {
+                    int lum = lumaGrid[off + c];
+                    int bin = Math.max(0, Math.min(15, lum >> 4));
+                    if (Math.abs(bin - bestBin) <= 1) {
+                        bgSum += lum;
+                        bgCount++;
+                    }
+                }
+                rowBgLuma[y] = (bgCount > 0) ? (bgSum / bgCount) : rowMeanLuma[y];
+                int tightBgCount = 0;
+                int leftBgCount = 0;
+                int rightBgCount = 0;
+                int halfCols = SAMPLE_COLS / 2;
+                int rowBg = rowBgLuma[y];
+                for (int c = 0; c < SAMPLE_COLS; c++) {
+                    if (Math.abs(lumaGrid[off + c] - rowBg) <= 18) {
+                        tightBgCount++;
+                        if (c < halfCols) leftBgCount++;
+                        else rightBgCount++;
+                    }
+                }
+                rowHasDominantBg[y] = (tightBgCount >= 46 && leftBgCount >= 15 && rightBgCount >= 15);
             }
             boolean[] hasHoriz = new boolean[height];
             for (int y = 0; y < height; y++) {
@@ -294,6 +344,62 @@ public final class StitchEngine {
     }
 
     /**
+     * 悬浮控件与系统栏遮挡掩码：
+     * - [topIgnoreRows, h - bottomIgnoreRows)：剔除状态栏、刘海与底部手势小白条；
+     * - [rectTopRow, rectBotRow) × [rectLeftCol, rectRightCol)：剔除不隐藏的悬浮工具栏矩形。
+     */
+    public static final class OverlayMask {
+        public static final OverlayMask NONE = new OverlayMask(0, 0, -1, -1, -1, -1);
+        public final int topIgnoreRows;
+        public final int bottomIgnoreRows;
+        public final int rectLeftCol;
+        public final int rectRightCol;
+        public final int rectTopRow;
+        public final int rectBotRow;
+
+        public OverlayMask(int topIgnoreRows, int bottomIgnoreRows,
+                           int rectLeftCol, int rectRightCol, int rectTopRow, int rectBotRow) {
+            this.topIgnoreRows = Math.max(0, topIgnoreRows);
+            this.bottomIgnoreRows = Math.max(0, bottomIgnoreRows);
+            this.rectLeftCol = rectLeftCol;
+            this.rectRightCol = rectRightCol;
+            this.rectTopRow = rectTopRow;
+            this.rectBotRow = rectBotRow;
+        }
+
+        public static OverlayMask fromLocalOverlay(
+                int frameW, int frameH, int topIgnoreRows, int bottomIgnoreRows,
+                int barLocalL, int barLocalT, int barLocalR, int barLocalB) {
+            if (frameW <= 0 || frameH <= 0 || barLocalR <= barLocalL || barLocalB <= barLocalT) {
+                return new OverlayMask(topIgnoreRows, bottomIgnoreRows, -1, -1, -1, -1);
+            }
+            int xStart = Math.round(frameW * 0.02f);
+            int xEnd = Math.max(xStart + 1, Math.round(frameW * 0.94f));
+            int span = Math.max(1, xEnd - xStart);
+            int colL = (int) Math.floor(((float) (barLocalL - xStart) * SAMPLE_COLS) / span);
+            int colR = (int) Math.ceil(((float) (barLocalR - xStart) * SAMPLE_COLS) / span);
+            colL = Math.max(0, Math.min(SAMPLE_COLS, colL));
+            colR = Math.max(colL, Math.min(SAMPLE_COLS, colR));
+            int rowT = Math.max(0, Math.min(frameH, barLocalT));
+            int rowB = Math.max(rowT, Math.min(frameH, barLocalB));
+            if (colL >= colR || rowT >= rowB) {
+                return new OverlayMask(topIgnoreRows, bottomIgnoreRows, -1, -1, -1, -1);
+            }
+            return new OverlayMask(topIgnoreRows, bottomIgnoreRows, colL, colR, rowT, rowB);
+        }
+
+        public boolean hasRect() {
+            return rectLeftCol < rectRightCol && rectTopRow < rectBotRow;
+        }
+
+        public boolean isOccluded(int row, int col) {
+            return rectLeftCol < rectRightCol
+                    && row >= rectTopRow && row < rectBotRow
+                    && col >= rectLeftCol && col < rectRightCol;
+        }
+    }
+
+    /**
      * 两帧间检测到的静态边界掩码：
      * - [effTop, effBot)：剥离顶部/底部固定栏后的有效滚动行区间；
      * - activeCol[c]：剔除带纹理的固定侧边栏后的有效滚动列；
@@ -322,11 +428,21 @@ public final class StitchEngine {
         }
 
         public static StaticBounds fullFrame(int h) {
+            return withVerticalMargins(h, 0, 0);
+        }
+
+        public static StaticBounds withVerticalMargins(int h, int topIgnore, int bottomIgnore) {
+            int effTop = Math.max(0, Math.min(h, topIgnore));
+            int effBot = Math.max(effTop, h - Math.max(0, bottomIgnore));
+            if (effBot - effTop < 60 && h >= 60) {
+                effTop = 0;
+                effBot = h;
+            }
             boolean[] cols = new boolean[SAMPLE_COLS];
             Arrays.fill(cols, true);
             boolean[] bands = new boolean[BANDS];
             Arrays.fill(bands, true);
-            return new StaticBounds(h, 0, h, cols, SAMPLE_COLS, bands);
+            return new StaticBounds(h, effTop, effBot, cols, SAMPLE_COLS, bands);
         }
     }
 
@@ -341,28 +457,38 @@ public final class StitchEngine {
         }
     }
 
-    private static boolean isStaticRow(FrameFeature prev, FrameFeature next, int y) {
+    private static boolean isStaticRow(FrameFeature prev, FrameFeature next, int y, OverlayMask mask) {
         int off = y * SAMPLE_COLS;
         int same = 0;
+        int avail = 0;
         for (int c = 0; c < SAMPLE_COLS; c++) {
+            if (mask.isOccluded(y, c)) continue;
+            avail++;
             if (Math.abs(prev.lumaGrid[off + c] - next.lumaGrid[off + c]) <= 8) {
                 same++;
             }
         }
-        return same * 100 >= SAMPLE_COLS * 88;
+        return avail >= 16 && same * 100 >= avail * 88;
     }
 
     public static StaticBounds detectStaticBounds(FrameFeature prev, FrameFeature next) {
+        return detectStaticBounds(prev, next, OverlayMask.NONE);
+    }
+
+    public static StaticBounds detectStaticBounds(FrameFeature prev, FrameFeature next, OverlayMask rawMask) {
         if (prev == null || next == null || prev.height != next.height || prev.height <= 0) {
             return StaticBounds.fullFrame(prev == null ? 0 : prev.height);
         }
+        OverlayMask mask = (rawMask == null) ? OverlayMask.NONE : rawMask;
         int h = prev.height;
         int maxStaticY = (h * 35) / 100;
+        int baseTop = Math.min(h / 2, mask.topIgnoreRows);
+        int baseBot = Math.min(h / 2, mask.bottomIgnoreRows);
 
-        int staticTop = 0;
+        int staticTop = baseTop;
         int badRun = 0;
-        for (int y = 0; y < maxStaticY; y++) {
-            if (isStaticRow(prev, next, y)) {
+        for (int y = baseTop; y < maxStaticY; y++) {
+            if (isStaticRow(prev, next, y, mask)) {
                 badRun = 0;
                 if (prev.contentRow[y] || prev.rowContrast[y] >= 18 || prev.rowVariance[y] >= 3) {
                     staticTop = y + 1;
@@ -373,10 +499,10 @@ public final class StitchEngine {
             }
         }
 
-        int staticBot = 0;
+        int staticBot = baseBot;
         badRun = 0;
-        for (int y = h - 1; y >= h - maxStaticY; y--) {
-            if (isStaticRow(prev, next, y)) {
+        for (int y = h - 1 - baseBot; y >= h - maxStaticY; y--) {
+            if (isStaticRow(prev, next, y, mask)) {
                 badRun = 0;
                 if (prev.contentRow[y] || prev.rowContrast[y] >= 18 || prev.rowVariance[y] >= 3) {
                     staticBot = h - y;
@@ -389,8 +515,12 @@ public final class StitchEngine {
 
         int effH = (h - staticBot) - staticTop;
         if (effH < Math.max(60, h / 4)) {
-            staticTop = 0;
-            staticBot = 0;
+            staticTop = baseTop;
+            staticBot = baseBot;
+            if ((h - staticBot) - staticTop < 60) {
+                staticTop = 0;
+                staticBot = 0;
+            }
         }
         int effTop = staticTop;
         int effBot = h - staticBot;
@@ -404,28 +534,32 @@ public final class StitchEngine {
         int[] minL = new int[SAMPLE_COLS];
         int[] maxL = new int[SAMPLE_COLS];
         int[] diffSum = new int[SAMPLE_COLS];
+        int[] colRows = new int[SAMPLE_COLS];
         Arrays.fill(minL, 255);
-        int rows = 0;
+        int anyRows = 0;
         for (int y = effTop; y < effBot; y += rowStep) {
             int off = y * SAMPLE_COLS;
+            anyRows++;
             for (int c = 0; c < SAMPLE_COLS; c++) {
+                if (mask.isOccluded(y, c)) continue;
                 int a = prev.lumaGrid[off + c];
                 int b = next.lumaGrid[off + c];
                 if (a < minL[c]) minL[c] = a;
                 if (a > maxL[c]) maxL[c] = a;
                 diffSum[c] += Math.abs(a - b);
+                colRows[c]++;
             }
-            rows++;
         }
 
-        if (rows > 0) {
+        if (anyRows > 0) {
             boolean[] isTexturedStatic = new boolean[SAMPLE_COLS];
             boolean[] isChanging = new boolean[SAMPLE_COLS];
             int texturedStaticCols = 0;
             int changingCols = 0;
             for (int c = 0; c < SAMPLE_COLS; c++) {
+                if (colRows[c] < 4) continue;
                 int colVertRange = maxL[c] - minL[c];
-                float colSameMad = (float) diffSum[c] / rows;
+                float colSameMad = (float) diffSum[c] / colRows[c];
                 if (colVertRange >= 24 && colSameMad <= 4.5f) {
                     isTexturedStatic[c] = true;
                     texturedStaticCols++;
@@ -508,30 +642,48 @@ public final class StitchEngine {
     }
 
     /**
-     * 判断两帧是否在视觉上等价未滚动（忽略状态栏时间跳动、闪烁光标、鼠标指针、局部滚动条变化）。
+     * 判断两帧是否在视觉上等价未滚动（忽略状态栏时间跳动、闪烁光标、鼠标指针、局部滚动条变化及遮挡掩码）。
      */
     public static boolean isEffectivelyUnchanged(FrameFeature prev, FrameFeature next) {
+        return isEffectivelyUnchanged(prev, next, OverlayMask.NONE);
+    }
+
+    public static boolean isEffectivelyUnchanged(FrameFeature prev, FrameFeature next, OverlayMask rawMask) {
         if (prev == null || next == null || prev.height != next.height || prev.height <= 0) {
             return false;
         }
+        OverlayMask mask = (rawMask == null) ? OverlayMask.NONE : rawMask;
         int h = prev.height;
-        int rowStep = Math.max(1, h / 120);
+        int yStart = Math.max(0, Math.min(h, mask.topIgnoreRows));
+        int yEnd = Math.max(yStart, h - Math.max(0, mask.bottomIgnoreRows));
+        if (yEnd - yStart < 24) {
+            yStart = 0;
+            yEnd = h;
+        }
+        int rowStep = Math.max(1, (yEnd - yStart) / 120);
         int totalRows = 0;
         int sameRows = 0;
         int contentRows = 0;
         int sameContentRows = 0;
-        for (int y = 0; y < h; y += rowStep) {
+        for (int y = yStart; y < yEnd; y += rowStep) {
             int off = y * SAMPLE_COLS;
             int goodCols = 0;
+            int availCols = 0;
             for (int c = 0; c < SAMPLE_COLS; c++) {
+                if (mask.isOccluded(y, c)) continue;
+                availCols++;
                 if (Math.abs(prev.lumaGrid[off + c] - next.lumaGrid[off + c]) <= 10) {
                     goodCols++;
                 }
             }
-            boolean rowSame = (goodCols * 100 >= SAMPLE_COLS * 92);
+            if (availCols < 16) continue;
+            boolean rowSame = (goodCols * 100 >= availCols * 92);
             totalRows++;
             if (rowSame) sameRows++;
-            if (prev.contentRow[y] || next.contentRow[y]) {
+            boolean isContent = mask.hasRect()
+                    ? (hasUnoccludedContent(prev, y, mask) || hasUnoccludedContent(next, y, mask))
+                    : (prev.contentRow[y] || next.contentRow[y]);
+            if (isContent) {
                 contentRows++;
                 if (rowSame) sameContentRows++;
             }
@@ -539,6 +691,31 @@ public final class StitchEngine {
         return totalRows > 0
                 && sameRows * 100 >= totalRows * 90
                 && (contentRows == 0 || sameContentRows * 100 >= contentRows * 88);
+    }
+
+    private static boolean hasUnoccludedContent(FrameFeature f, int y, OverlayMask mask) {
+        int off = y * SAMPLE_COLS;
+        int minL = 255;
+        int maxL = 0;
+        int prevL = -1;
+        int varSum = 0;
+        int adjCount = 0;
+        for (int c = 0; c < SAMPLE_COLS; c++) {
+            if (mask.isOccluded(y, c)) {
+                prevL = -1;
+                continue;
+            }
+            int lum = f.lumaGrid[off + c];
+            if (lum < minL) minL = lum;
+            if (lum > maxL) maxL = lum;
+            if (prevL >= 0) {
+                varSum += Math.abs(lum - prevL);
+                adjCount++;
+            }
+            prevL = lum;
+        }
+        if (maxL - minL >= 24) return true;
+        return adjCount > 0 && (varSum / adjCount) >= 3;
     }
 
     private static int subPixelError(FrameFeature prev, FrameFeature next, int py, int ny, int c) {
@@ -557,14 +734,85 @@ public final class StitchEngine {
         return (b < lo) ? (lo - b) : ((b > hi) ? (b - hi) : 0);
     }
 
-    private static boolean isActiveContentRow(FrameFeature prev, int py, FrameFeature next, int ny, StaticBounds sb) {
-        if (sb.activeColCount == SAMPLE_COLS) {
-            return prev.contentRow[py] || next.contentRow[ny];
-        }
-        return hasActiveColumnContent(prev, py, sb.activeCol) || hasActiveColumnContent(next, ny, sb.activeCol);
+    private static int sameColVerticalDiff(FrameFeature src, int sy, int targetLum, int c) {
+        int off = sy * SAMPLE_COLS + c;
+        int v0 = src.lumaGrid[off];
+        int vUp = (sy > 0) ? src.lumaGrid[off - SAMPLE_COLS] : v0;
+        int vDn = (sy + 1 < src.height) ? src.lumaGrid[off + SAMPLE_COLS] : v0;
+        int lo = Math.min(v0, Math.min(vUp, vDn));
+        int hi = Math.max(v0, Math.max(vUp, vDn));
+        return (targetLum < lo) ? (lo - targetLum) : ((targetLum > hi) ? (targetLum - hi) : 0);
     }
 
-    private static boolean hasActiveColumnContent(FrameFeature f, int y, boolean[] activeCol) {
+    private static int verticalConflictDiff(FrameFeature prev, FrameFeature next, int py, int ny, int c) {
+        int a = prev.lumaGrid[py * SAMPLE_COLS + c];
+        int b = next.lumaGrid[ny * SAMPLE_COLS + c];
+        return Math.max(
+                sameColVerticalDiff(prev, py, b, c),
+                sameColVerticalDiff(next, ny, a, c));
+    }
+
+    private static boolean isStationaryOverlayPixel(
+            FrameFeature fAtScreenY, FrameFeature otherAtScreenY, int screenY, int c) {
+        int idx = screenY * SAMPLE_COLS + c;
+        int lum = fAtScreenY.lumaGrid[idx];
+        int otherLum = otherAtScreenY.lumaGrid[idx];
+        if (fAtScreenY.rowHasDominantBg[screenY]) {
+            if (Math.abs(lum - fAtScreenY.rowBgLuma[screenY]) < 24) return false;
+            if (Math.abs(lum - otherLum) > 18) return false;
+            boolean upSame = (screenY > 0)
+                    && Math.abs(fAtScreenY.lumaGrid[idx - SAMPLE_COLS]
+                            - otherAtScreenY.lumaGrid[idx - SAMPLE_COLS]) <= 20;
+            boolean dnSame = (screenY + 1 < fAtScreenY.height)
+                    && Math.abs(fAtScreenY.lumaGrid[idx + SAMPLE_COLS]
+                            - otherAtScreenY.lumaGrid[idx + SAMPLE_COLS]) <= 20;
+            return upSame || dnSame;
+        } else {
+            if (Math.abs(lum - otherLum) > 12) return false;
+            boolean upSame = (screenY > 0)
+                    && Math.abs(fAtScreenY.lumaGrid[idx - SAMPLE_COLS]
+                            - otherAtScreenY.lumaGrid[idx - SAMPLE_COLS]) <= 12;
+            boolean dnSame = (screenY + 1 < fAtScreenY.height)
+                    && Math.abs(fAtScreenY.lumaGrid[idx + SAMPLE_COLS]
+                            - otherAtScreenY.lumaGrid[idx + SAMPLE_COLS]) <= 12;
+            return upSame || dnSame;
+        }
+    }
+
+    private static boolean hasActiveUnoccludedTexture(
+            FrameFeature prev, int py, FrameFeature next, int ny, StaticBounds sb, OverlayMask mask) {
+        if (countRowTransitions(prev, py, sb.activeCol, mask) >= 4) return true;
+        return countRowTransitions(next, ny, sb.activeCol, mask) >= 4;
+    }
+
+    private static int countRowTransitions(FrameFeature f, int y, boolean[] activeCol, OverlayMask mask) {
+        int off = y * SAMPLE_COLS;
+        int prevL = -1;
+        int trans = 0;
+        for (int c = 0; c < SAMPLE_COLS; c++) {
+            if (!activeCol[c] || mask.isOccluded(y, c)) {
+                prevL = -1;
+                continue;
+            }
+            int lum = f.lumaGrid[off + c];
+            if (prevL >= 0 && Math.abs(lum - prevL) >= 20) {
+                trans++;
+            }
+            prevL = lum;
+        }
+        return trans;
+    }
+
+    private static boolean isActiveContentRow(
+            FrameFeature prev, int py, FrameFeature next, int ny, StaticBounds sb, OverlayMask mask) {
+        if (sb.activeColCount == SAMPLE_COLS && !mask.hasRect()) {
+            return prev.contentRow[py] || next.contentRow[ny];
+        }
+        return hasActiveColumnContent(prev, py, sb.activeCol, mask)
+                || hasActiveColumnContent(next, ny, sb.activeCol, mask);
+    }
+
+    private static boolean hasActiveColumnContent(FrameFeature f, int y, boolean[] activeCol, OverlayMask mask) {
         int off = y * SAMPLE_COLS;
         int minL = 255;
         int maxL = 0;
@@ -572,7 +820,10 @@ public final class StitchEngine {
         int varSum = 0;
         int adjCount = 0;
         for (int c = 0; c < SAMPLE_COLS; c++) {
-            if (!activeCol[c]) continue;
+            if (!activeCol[c] || mask.isOccluded(y, c)) {
+                prevL = -1;
+                continue;
+            }
             int lum = f.lumaGrid[off + c];
             if (lum < minL) minL = lum;
             if (lum > maxL) maxL = lum;
@@ -591,23 +842,30 @@ public final class StitchEngine {
      * 用于静默等待用户再滚动一点，避免误报「未对齐重叠区」。
      */
     public static boolean isTinyUnstitchedShift(FrameFeature prev, FrameFeature next, int maxTinyDy) {
+        return isTinyUnstitchedShift(prev, next, maxTinyDy, OverlayMask.NONE);
+    }
+
+    public static boolean isTinyUnstitchedShift(
+            FrameFeature prev, FrameFeature next, int maxTinyDy, OverlayMask rawMask) {
         if (prev == null || next == null || prev.height != next.height || maxTinyDy < 1) {
             return false;
         }
-        StaticBounds sb = detectStaticBounds(prev, next);
+        OverlayMask mask = (rawMask == null) ? OverlayMask.NONE : rawMask;
+        StaticBounds sb = detectStaticBounds(prev, next, mask);
         int effH = sb.effBot - sb.effTop;
         if (effH < 24) return false;
         int limit = Math.min(maxTinyDy, effH - 16);
         for (int dy = 1; dy <= limit; dy++) {
-            if (matchesTinyShiftOneWay(prev, next, sb, dy)
-                    || matchesTinyShiftOneWay(next, prev, sb, dy)) {
+            if (matchesTinyShiftOneWay(prev, next, sb, mask, dy)
+                    || matchesTinyShiftOneWay(next, prev, sb, mask, dy)) {
                 return true;
             }
         }
         return false;
     }
 
-    private static boolean matchesTinyShiftOneWay(FrameFeature prev, FrameFeature next, StaticBounds sb, int dy) {
+    private static boolean matchesTinyShiftOneWay(
+            FrameFeature prev, FrameFeature next, StaticBounds sb, OverlayMask mask, int dy) {
         int overlap = sb.effBot - sb.effTop - dy;
         if (overlap < 16) return false;
         int step = Math.max(1, overlap / 100);
@@ -615,16 +873,18 @@ public final class StitchEngine {
         int goodContentRows = 0;
         for (int y = sb.effTop; y < sb.effBot - dy; y += step) {
             int py = y + dy;
-            if (!isActiveContentRow(prev, py, next, y, sb)) continue;
+            if (!isActiveContentRow(prev, py, next, y, sb, mask)) continue;
             contentRows++;
             int goodCols = 0;
+            int availCols = 0;
             for (int c = 0; c < SAMPLE_COLS; c++) {
-                if (!sb.activeCol[c]) continue;
+                if (!sb.activeCol[c] || mask.isOccluded(y, c) || mask.isOccluded(py, c)) continue;
+                availCols++;
                 if (subPixelError(prev, next, py, y, c) <= 14) {
                     goodCols++;
                 }
             }
-            if (goodCols * 100 >= sb.activeColCount * 84) {
+            if (availCols >= 16 && goodCols * 100 >= availCols * 84) {
                 goodContentRows++;
             }
         }
@@ -632,30 +892,38 @@ public final class StitchEngine {
     }
 
     public static StitchMatch findVerticalScrollOffset(FrameFeature prev, FrameFeature next) {
-        return findVerticalScrollOffset(prev, next, 0);
+        return findVerticalScrollOffset(prev, next, 0, OverlayMask.NONE);
     }
 
     public static StitchMatch findVerticalScrollOffset(FrameFeature prev, FrameFeature next, int scrollDeltaYHint) {
+        return findVerticalScrollOffset(prev, next, scrollDeltaYHint, OverlayMask.NONE);
+    }
+
+    public static StitchMatch findVerticalScrollOffset(
+            FrameFeature prev, FrameFeature next, int scrollDeltaYHint, OverlayMask rawMask) {
         if (prev == null || next == null || prev.height != next.height || prev.height <= 0) {
             return null;
         }
-        StaticBounds sb = detectStaticBounds(prev, next);
-        StitchMatch match = findVerticalScrollOffsetWithBounds(prev, next, sb, scrollDeltaYHint);
+        OverlayMask mask = (rawMask == null) ? OverlayMask.NONE : rawMask;
+        StaticBounds sb = detectStaticBounds(prev, next, mask);
+        StitchMatch match = findVerticalScrollOffsetWithBounds(prev, next, sb, mask, scrollDeltaYHint);
         if (match == null && sb.hasStaticMask()) {
-            match = findVerticalScrollOffsetWithBounds(prev, next, StaticBounds.fullFrame(prev.height), scrollDeltaYHint);
+            StaticBounds fallback = StaticBounds.withVerticalMargins(
+                    prev.height, mask.topIgnoreRows, mask.bottomIgnoreRows);
+            match = findVerticalScrollOffsetWithBounds(prev, next, fallback, mask, scrollDeltaYHint);
         }
         return match;
     }
 
     private static StitchMatch findVerticalScrollOffsetWithBounds(
-            FrameFeature prev, FrameFeature next, StaticBounds sb, int scrollDeltaYHint) {
+            FrameFeature prev, FrameFeature next, StaticBounds sb, OverlayMask mask, int scrollDeltaYHint) {
         int effH = sb.effBot - sb.effTop;
         int minDy = Math.max(6, Math.min(14, effH / 100));
         int minEffOverlap = Math.max(32, Math.min(64, effH / 16));
         int maxDy = effH - minEffOverlap;
         if (maxDy <= minDy) return null;
 
-        // 1. 全覆盖内容加权多带粗搜索（避开固定顶/底栏与侧边栏）
+        // 1. 全覆盖内容加权多带粗搜索（避开固定顶/底栏、侧边栏与悬浮工具栏）
         final int topK = 20;
         int[] bestDys = new int[topK];
         float[] bestScores = new float[topK];
@@ -665,7 +933,7 @@ public final class StitchEngine {
         }
 
         for (int dy = minDy; dy <= maxDy; dy += 2) {
-            float score = evaluateBandOffsetRobust(prev, next, dy, sb);
+            float score = evaluateBandOffsetRobust(prev, next, dy, sb, mask);
             if (score >= bestScores[topK - 1]) continue;
 
             int replaceIdx = -1;
@@ -701,7 +969,7 @@ public final class StitchEngine {
             }
         }
 
-        // 2. 逐像素 + 逐行 2D 严格内点精配（同时支持 0.5px 亚像素容差与离群点容忍）
+        // 2. 逐像素 + 逐行 2D 严格内点精配（支持 0.5px 亚像素容差、内容冲突拒绝与 2D 纹理熵校验）
         List<StitchMatch> candidates = new ArrayList<>(topK + 1);
         StitchMatch best = null;
         for (int i = 0; i < topK; i++) {
@@ -711,7 +979,7 @@ public final class StitchEngine {
             int hi = Math.min(maxDy, center + 3);
             StitchMatch localBest = null;
             for (int dy = lo; dy <= hi; dy++) {
-                StitchMatch m = evaluate2DOffsetStrict(prev, next, dy, sb);
+                StitchMatch m = evaluate2DOffsetStrict(prev, next, dy, sb, mask);
                 if (m != null && (localBest == null || m.score < localBest.score)) {
                     localBest = m;
                 }
@@ -728,7 +996,7 @@ public final class StitchEngine {
             int hi = Math.min(maxDy, scrollDeltaYHint + 3);
             StitchMatch hintBest = null;
             for (int dy = lo; dy <= hi; dy++) {
-                StitchMatch m = evaluate2DOffsetStrict(prev, next, dy, sb);
+                StitchMatch m = evaluate2DOffsetStrict(prev, next, dy, sb, mask);
                 if (m != null && (hintBest == null || m.score < hintBest.score)) {
                     hintBest = m;
                 }
@@ -759,24 +1027,31 @@ public final class StitchEngine {
      */
     public static int findCheckpointRollbackNewAddedHeight(
             List<Checkpoint> checkpoints, int currentAddedHeight, FrameFeature next, boolean isDownDirection) {
+        return findCheckpointRollbackNewAddedHeight(
+                checkpoints, currentAddedHeight, next, isDownDirection, OverlayMask.NONE);
+    }
+
+    public static int findCheckpointRollbackNewAddedHeight(
+            List<Checkpoint> checkpoints, int currentAddedHeight, FrameFeature next,
+            boolean isDownDirection, OverlayMask mask) {
         if (checkpoints == null || checkpoints.isEmpty() || next == null || currentAddedHeight <= 0) {
             return -1;
         }
         for (int i = checkpoints.size() - 1; i >= 0; i--) {
             Checkpoint cp = checkpoints.get(i);
             if (cp == null || cp.feature == null || cp.addedHeight >= currentAddedHeight) continue;
-            if (isEffectivelyUnchanged(cp.feature, next)) {
+            if (isEffectivelyUnchanged(cp.feature, next, mask)) {
                 return cp.addedHeight;
             }
             if (isDownDirection) {
-                StitchMatch fwd = findVerticalScrollOffset(cp.feature, next);
+                StitchMatch fwd = findVerticalScrollOffset(cp.feature, next, 0, mask);
                 if (fwd != null) {
                     int candidate = cp.addedHeight + fwd.dy;
                     if (candidate >= 0 && candidate < currentAddedHeight) {
                         return candidate;
                     }
                 }
-                StitchMatch bwd = findVerticalScrollOffset(next, cp.feature);
+                StitchMatch bwd = findVerticalScrollOffset(next, cp.feature, 0, mask);
                 if (bwd != null) {
                     int candidate = cp.addedHeight - bwd.dy;
                     if (candidate >= 0 && candidate < currentAddedHeight) {
@@ -784,14 +1059,14 @@ public final class StitchEngine {
                     }
                 }
             } else {
-                StitchMatch fwd = findVerticalScrollOffset(next, cp.feature);
+                StitchMatch fwd = findVerticalScrollOffset(next, cp.feature, 0, mask);
                 if (fwd != null) {
                     int candidate = cp.addedHeight + fwd.dy;
                     if (candidate >= 0 && candidate < currentAddedHeight) {
                         return candidate;
                     }
                 }
-                StitchMatch bwd = findVerticalScrollOffset(cp.feature, next);
+                StitchMatch bwd = findVerticalScrollOffset(cp.feature, next, 0, mask);
                 if (bwd != null) {
                     int candidate = cp.addedHeight - bwd.dy;
                     if (candidate >= 0 && candidate < currentAddedHeight) {
@@ -809,14 +1084,22 @@ public final class StitchEngine {
      * 2. 重点考核内容行对齐度，纯空白互相对齐直接重罚，避免空白区假零分挤出真实偏移。
      */
     public static float evaluateBandOffsetRobust(FrameFeature prev, FrameFeature next, int dy) {
-        return evaluateBandOffsetRobust(prev, next, dy, StaticBounds.fullFrame(prev.height));
+        return evaluateBandOffsetRobust(prev, next, dy, StaticBounds.fullFrame(prev.height), OverlayMask.NONE);
     }
 
     public static float evaluateBandOffsetRobust(FrameFeature prev, FrameFeature next, int dy, StaticBounds sb) {
+        return evaluateBandOffsetRobust(prev, next, dy, sb, OverlayMask.NONE);
+    }
+
+    public static float evaluateBandOffsetRobust(
+            FrameFeature prev, FrameFeature next, int dy, StaticBounds sb, OverlayMask rawMask) {
         int effTop = sb.effTop;
         int effBot = sb.effBot;
         int overlap = effBot - effTop - dy;
         if (overlap <= 0) return 999f;
+
+        OverlayMask mask = (rawMask == null) ? OverlayMask.NONE : rawMask;
+        boolean hasMaskRect = mask.hasRect();
 
         long clippedDiffSum = 0;
         int matchedRows = 0;
@@ -831,24 +1114,32 @@ public final class StitchEngine {
         boolean[] prevContent = prev.contentRow;
         boolean[] nextContent = next.contentRow;
         boolean[] activeBand = sb.activeBand;
-        boolean colMasked = (sb.activeColCount < SAMPLE_COLS);
-
-        int activeBands = 0;
-        for (int b = 0; b < BANDS; b++) {
-            if (activeBand[b]) activeBands++;
-        }
-        if (activeBands <= 0) return 999f;
+        boolean colMasked = (sb.activeColCount < SAMPLE_COLS) || hasMaskRect;
+        int colsPerBand = SAMPLE_COLS / BANDS;
 
         for (int y = effTop; y < effBot - dy; y += 2) {
-            int offP = (y + dy) * BANDS;
+            int py = y + dy;
+            int offP = py * BANDS;
             int offN = y * BANDS;
+            boolean rowTouchesRect = hasMaskRect
+                    && ((y >= mask.rectTopRow && y < mask.rectBotRow)
+                    || (py >= mask.rectTopRow && py < mask.rectBotRow));
             int rowDiff = 0;
+            int usedBands = 0;
             int minBP = 255, maxBP = 0, minBN = 255, maxBN = 0;
             for (int b = 0; b < BANDS; b++) {
                 if (!activeBand[b]) continue;
+                if (rowTouchesRect) {
+                    int bStart = b * colsPerBand;
+                    int bEnd = bStart + colsPerBand;
+                    if (bEnd > mask.rectLeftCol && bStart < mask.rectRightCol) {
+                        continue;
+                    }
+                }
                 int vp = prevBand[offP + b];
                 int vn = nextBand[offN + b];
                 rowDiff += Math.abs(vp - vn);
+                usedBands++;
                 if (colMasked) {
                     if (vp < minBP) minBP = vp;
                     if (vp > maxBP) maxBP = vp;
@@ -856,14 +1147,15 @@ public final class StitchEngine {
                     if (vn > maxBN) maxBN = vn;
                 }
             }
-            int rowMad = rowDiff / activeBands;
+            if (usedBands <= 0) continue;
+            int rowMad = rowDiff / usedBands;
             clippedDiffSum += Math.min(30, rowMad);
             if (rowMad <= 6) matchedRows++;
             totalRows++;
 
             boolean isContent = colMasked
                     ? ((maxBP - minBP >= 14) || (maxBN - minBN >= 14))
-                    : (prevContent[y + dy] || nextContent[y]);
+                    : (prevContent[py] || nextContent[y]);
             if (isContent) {
                 contentRows++;
                 contentDiffSum += Math.min(35, rowMad);
@@ -916,74 +1208,122 @@ public final class StitchEngine {
 
     /**
      * 严格 2D 无损内点验证：
-     * 1. 逐行找出连续一致的滚动重叠区间 [matchStartNext, matchEndNext]（自动排除固定顶/底栏与侧边栏）；
-     * 2. 支持 0.5px 垂直亚像素容差与局部离群点容忍（抗鼠标指针/闪烁光标/悬浮按钮）；
-     * 3. 同时计算全局 NCC 与内容行 NCC：大面积留白 + 少量文字时不被空白稀释方差。
+     * 1. 逐行找出连续一致的滚动重叠区间 [matchStartNext, matchEndNext]（排除固定栏、侧边栏与悬浮工具栏）；
+     * 2. 前景内容矛盾检测（拒绝同页脚不同页码 "2 | 套卷1" vs "4 | 套卷1"），同时豁免静止光标/滚动条；
+     * 3. 缺口桥接要求两侧均含真实横向纹理 (>=2 行)，严防底部手势小白条把空白边缘错误桥接进重叠区；
+     * 4. 2D 纹理熵校验（拒绝纯水平分隔线、PDF 灰分页缝、空表格竖线）。
      */
     public static StitchMatch evaluate2DOffsetStrict(FrameFeature prev, FrameFeature next, int dy) {
-        return evaluate2DOffsetStrict(prev, next, dy, StaticBounds.fullFrame(prev.height));
+        return evaluate2DOffsetStrict(prev, next, dy, StaticBounds.fullFrame(prev.height), OverlayMask.NONE);
     }
 
     public static StitchMatch evaluate2DOffsetStrict(FrameFeature prev, FrameFeature next, int dy, StaticBounds sb) {
+        return evaluate2DOffsetStrict(prev, next, dy, sb, OverlayMask.NONE);
+    }
+
+    public static StitchMatch evaluate2DOffsetStrict(
+            FrameFeature prev, FrameFeature next, int dy, StaticBounds sb, OverlayMask rawMask) {
         int effTop = sb.effTop;
         int effBot = sb.effBot;
         int effOverlap = effBot - effTop - dy;
         if (effOverlap < 32) return null;
 
-        int activeColCount = sb.activeColCount;
+        OverlayMask mask = (rawMask == null) ? OverlayMask.NONE : rawMask;
         boolean[] activeCol = sb.activeCol;
         boolean[] inlier = new boolean[effOverlap];
+        boolean[] rowHasTexture = new boolean[effOverlap];
+        int[] conflictColsOnRow = new int[effOverlap];
+        boolean[] conflictGrid = new boolean[effOverlap * SAMPLE_COLS];
+
         for (int i = 0; i < effOverlap; i++) {
             int ny = effTop + i;
             int py = ny + dy;
+            int offP = py * SAMPLE_COLS;
+            int offN = ny * SAMPLE_COLS;
+            int availCols = 0;
             int goodCols = 0;
             int clippedSum = 0;
+            int conflictCols = 0;
             for (int c = 0; c < SAMPLE_COLS; c++) {
-                if (!activeCol[c]) continue;
+                if (!activeCol[c] || mask.isOccluded(ny, c) || mask.isOccluded(py, c)) continue;
+                availCols++;
                 int dSub = subPixelError(prev, next, py, ny, c);
                 if (dSub <= 14) goodCols++;
                 clippedSum += Math.min(40, dSub);
-            }
-            inlier[i] = (goodCols * 100 >= activeColCount * 84) && (clippedSum <= activeColCount * 9);
-        }
 
-        // 查找最长连续内点段（容忍鼠标指针/光标/小徽章造成的连续缺口）
-        int maxBadGap = Math.max(6, Math.min(14, effOverlap / 18));
-        int bestStart = -1, bestEnd = -1, bestLen = 0;
-        int curStart = -1, lastGood = -1, badGap = 0;
-        for (int i = 0; i < effOverlap; i++) {
-            if (inlier[i]) {
-                if (curStart < 0) curStart = i;
-                lastGood = i;
-                badGap = 0;
-            } else if (curStart >= 0) {
-                badGap++;
-                if (badGap > maxBadGap) {
-                    int len = lastGood - curStart + 1;
-                    if (len > bestLen) {
-                        bestLen = len;
-                        bestStart = effTop + curStart;
-                        bestEnd = effTop + lastGood;
+                if (dSub >= 52
+                        && subPixelError(next, prev, ny, py, c) >= 52
+                        && verticalConflictDiff(prev, next, py, ny, c) >= 52) {
+                    boolean statAtP = isStationaryOverlayPixel(prev, next, py, c);
+                    boolean statAtN = isStationaryOverlayPixel(next, prev, ny, c);
+                    if (!statAtP && !statAtN) {
+                        conflictCols++;
+                        conflictGrid[i * SAMPLE_COLS + c] = true;
                     }
-                    curStart = -1;
-                    lastGood = -1;
-                    badGap = 0;
                 }
             }
-        }
-        if (curStart >= 0) {
-            int len = lastGood - curStart + 1;
-            if (len > bestLen) {
-                bestLen = len;
-                bestStart = effTop + curStart;
-                bestEnd = effTop + lastGood;
-            }
+            conflictColsOnRow[i] = conflictCols;
+            rowHasTexture[i] = hasActiveUnoccludedTexture(prev, py, next, ny, sb, mask);
+            inlier[i] = (availCols >= 16)
+                    && (goodCols * 100 >= availCols * 84)
+                    && (clippedSum <= availCols * 9)
+                    && (conflictCols <= Math.max(3, availCols / 16));
         }
 
+        // 先收集连续 inlier 段及纹理行数；仅在两侧均含 >=2 行真实纹理且缺口 <= maxBadGap 时才合并
+        int maxBadGap = Math.max(6, Math.min(14, effOverlap / 18));
+        List<int[]> segs = new ArrayList<>();
+        int sStart = -1;
+        int sTex = 0;
+        for (int i = 0; i < effOverlap; i++) {
+            if (inlier[i]) {
+                if (sStart < 0) {
+                    sStart = i;
+                    sTex = 0;
+                }
+                if (rowHasTexture[i]) sTex++;
+            } else if (sStart >= 0) {
+                segs.add(new int[]{sStart, i - 1, sTex});
+                sStart = -1;
+            }
+        }
+        if (sStart >= 0) {
+            segs.add(new int[]{sStart, effOverlap - 1, sTex});
+        }
+
+        int bestStartIdx = -1, bestEndIdx = -1, bestLen = 0;
+        int idx = 0;
+        while (idx < segs.size()) {
+            int[] first = segs.get(idx);
+            int curStart = first[0];
+            int curEnd = first[1];
+            int curTex = first[2];
+            while (idx + 1 < segs.size()) {
+                int[] nxt = segs.get(idx + 1);
+                int gap = nxt[0] - curEnd - 1;
+                if (gap <= maxBadGap && curTex >= 2 && nxt[2] >= 2) {
+                    curEnd = nxt[1];
+                    curTex += nxt[2];
+                    idx++;
+                } else {
+                    break;
+                }
+            }
+            int len = curEnd - curStart + 1;
+            if (len > bestLen) {
+                bestLen = len;
+                bestStartIdx = curStart;
+                bestEndIdx = curEnd;
+            }
+            idx++;
+        }
+
+        int bestStart = effTop + bestStartIdx;
+        int bestEnd = effTop + bestEndIdx;
         int minRun = (effOverlap < 72)
                 ? Math.max(26, effOverlap - 12)
                 : Math.max(40, effOverlap / 4);
-        if (bestLen < minRun || bestStart < 0) return null;
+        if (bestLen < minRun || bestStartIdx < 0) return null;
 
         long sumSubDiff = 0;
         long sumA = 0, sumB = 0;
@@ -998,14 +1338,27 @@ public final class StitchEngine {
         int contentTotalPixels = 0;
         int contentRows = 0;
 
+        int texturedRows = 0;
+        int conflictRows = 0;
+        int totalConflictCols = 0;
+        int[] colConflictCount = new int[SAMPLE_COLS];
+
         for (int ny = bestStart; ny <= bestEnd; ny++) {
+            int i = ny - effTop;
             int py = ny + dy;
             int offP = py * SAMPLE_COLS;
             int offN = ny * SAMPLE_COLS;
-            boolean isContentRow = isActiveContentRow(prev, py, next, ny, sb);
+            if (rowHasTexture[i]) texturedRows++;
+            if (conflictColsOnRow[i] >= 2) conflictRows++;
+            totalConflictCols += conflictColsOnRow[i];
+
+            boolean isContentRow = isActiveContentRow(prev, py, next, ny, sb, mask);
             if (isContentRow) contentRows++;
             for (int c = 0; c < SAMPLE_COLS; c++) {
-                if (!activeCol[c]) continue;
+                if (!activeCol[c] || mask.isOccluded(ny, c) || mask.isOccluded(py, c)) continue;
+                if (conflictGrid[i * SAMPLE_COLS + c]) {
+                    colConflictCount[c]++;
+                }
                 int a = prev.lumaGrid[offP + c];
                 int b = next.lumaGrid[offN + c];
                 int dSub = subPixelError(prev, next, py, ny, c);
@@ -1030,9 +1383,44 @@ public final class StitchEngine {
             }
         }
 
+        int maxColConflicts = 0;
+        for (int c = 0; c < SAMPLE_COLS; c++) {
+            if (colConflictCount[c] > maxColConflicts) {
+                maxColConflicts = colConflictCount[c];
+            }
+        }
+
+        int verticallyDistinctRows = 0;
+        for (int ny = bestStart + 2; ny <= bestEnd; ny++) {
+            int i = ny - effTop;
+            if (!rowHasTexture[i]) continue;
+            int offCur = ny * SAMPLE_COLS;
+            int offPrev2 = (ny - 2) * SAMPLE_COLS;
+            int diffCols = 0;
+            for (int c = 0; c < SAMPLE_COLS; c++) {
+                if (!activeCol[c] || mask.isOccluded(ny, c) || mask.isOccluded(ny - 2, c)) continue;
+                if (Math.abs(next.lumaGrid[offCur + c] - next.lumaGrid[offPrev2 + c]) >= 20) {
+                    diffCols++;
+                    if (diffCols >= 2) break;
+                }
+            }
+            if (diffCols >= 2) verticallyDistinctRows++;
+        }
+
         boolean smallOverlap = (effOverlap < 80 || bestLen < 60);
         int minContentRows = smallOverlap ? 6 : 5;
         if (totalPixels == 0 || contentRows < minContentRows || contentTotalPixels == 0) return null;
+
+        // 2D 结构熵与前景冲突防跨页误匹配（拒绝空分隔线、灰缝、空表竖线、不同页码的同模板页脚）
+        if (texturedRows < (smallOverlap ? 6 : 5)) return null;
+        if (verticallyDistinctRows < (smallOverlap ? 4 : 3)) return null;
+        int maxAllowedConflictRows = (texturedRows < 48) ? 0 : Math.max(1, bestLen / 90);
+        int maxAllowedConflictCols = (texturedRows < 48) ? 2 : Math.max(3, texturedRows / 5);
+        if (conflictRows > maxAllowedConflictRows
+                || totalConflictCols > maxAllowedConflictCols
+                || (texturedRows < 80 && maxColConflicts >= 3)) {
+            return null;
+        }
 
         float subMad = (float) sumSubDiff / totalPixels;
         float subExactRatio = (float) subExactPixels / totalPixels;
@@ -1235,6 +1623,34 @@ public final class StitchEngine {
                 bestVar = localVar;
                 bestTrim = s;
                 if (bestVar == 0) break;
+            }
+        }
+        return bestTrim;
+    }
+
+    /**
+     * 在已验证重叠区的 [minTrim, maxTrim] 范围内寻找综合最干净且两帧完全一致的接缝行，
+     * 避免把底部手势条、悬浮指示器或半行文字切入接缝。
+     */
+    public static int findBestCleanSeamTrim(
+            FrameFeature prev, FrameFeature next, int dy, int minTrim, int maxTrim, boolean fromBottom) {
+        if (prev == null || next == null || maxTrim < minTrim) return minTrim;
+        int h = prev.height;
+        int bestTrim = minTrim;
+        int bestCost = Integer.MAX_VALUE;
+        for (int s = minTrim; s <= maxTrim; s++) {
+            int y = fromBottom ? (h - s) : s;
+            int otherY = fromBottom ? (y - dy) : (y + dy);
+            if (y <= 1 || y >= h - 1 || otherY < 0 || otherY >= next.height) continue;
+            int cost = prev.rowVariance[y - 1]
+                    + prev.rowVariance[y] * 2
+                    + prev.rowVariance[y + 1]
+                    + (prev.rowContrast[y] >> 2)
+                    + computeRowMad(prev, y, next, otherY) * 4;
+            if (cost < bestCost) {
+                bestCost = cost;
+                bestTrim = s;
+                if (bestCost == 0) break;
             }
         }
         return bestTrim;

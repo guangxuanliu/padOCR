@@ -1,6 +1,8 @@
 package com.shuatidazi.app;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.accessibilityservice.GestureDescription;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -8,6 +10,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.ColorSpace;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.hardware.HardwareBuffer;
@@ -46,6 +49,189 @@ public class ShortcutAccessibilityService extends AccessibilityService {
     public interface LongShotCallback {
         void onCaptured(Bitmap bmp);
         void onFailed(int errorCode);
+    }
+
+    public interface ScrollGestureCallback {
+        void onCompleted();
+        void onCancelled();
+    }
+
+    public static boolean canPerformGestures() {
+        ShortcutAccessibilityService svc = instance;
+        if (svc == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false;
+        try {
+            AccessibilityServiceInfo info = svc.getServiceInfo();
+            return info != null
+                    && (info.getCapabilities() & AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES) != 0;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    public static boolean performControlledScrollGesture(
+            final float x,
+            final float startY,
+            final float endY,
+            final long dragDurationMs,
+            final long holdDurationMs,
+            final ScrollGestureCallback callback) {
+        final ShortcutAccessibilityService svc = instance;
+        if (svc == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false;
+        if (x < 1f || startY < 1f || endY < 1f || Math.abs(startY - endY) < 12f) return false;
+
+        final long dragMs = Math.max(140L, dragDurationMs);
+        final long holdMs = Math.max(60L, holdDurationMs);
+        try {
+            Path dragPath = new Path();
+            dragPath.moveTo(x, startY);
+            dragPath.lineTo(x, endY);
+            final GestureDescription.StrokeDescription dragStroke =
+                    new GestureDescription.StrokeDescription(dragPath, 0L, dragMs, true);
+            GestureDescription dragGesture = new GestureDescription.Builder()
+                    .addStroke(dragStroke)
+                    .build();
+
+            boolean dispatched = svc.dispatchGesture(dragGesture, new GestureResultCallback() {
+                @Override
+                public void onCompleted(GestureDescription gestureDescription) {
+                    try {
+                        float holdEndY = (endY < startY) ? Math.max(1f, endY - 1f) : (endY + 1f);
+                        Path holdPath = new Path();
+                        holdPath.moveTo(x, endY);
+                        holdPath.lineTo(x, holdEndY);
+                        GestureDescription.StrokeDescription holdStroke =
+                                dragStroke.continueStroke(holdPath, 0L, holdMs, false);
+                        GestureDescription holdGesture = new GestureDescription.Builder()
+                                .addStroke(holdStroke)
+                                .build();
+                        boolean ok = svc.dispatchGesture(holdGesture, new GestureResultCallback() {
+                            @Override
+                            public void onCompleted(GestureDescription gd) {
+                                if (callback != null) callback.onCompleted();
+                            }
+
+                            @Override
+                            public void onCancelled(GestureDescription gd) {
+                                if (callback != null) callback.onCancelled();
+                            }
+                        }, svc.mainHandler);
+                        if (!ok && callback != null) {
+                            callback.onCompleted();
+                        }
+                    } catch (Throwable t) {
+                        if (callback != null) callback.onCompleted();
+                    }
+                }
+
+                @Override
+                public void onCancelled(GestureDescription gestureDescription) {
+                    if (callback != null) callback.onCancelled();
+                }
+            }, svc.mainHandler);
+            if (dispatched) return true;
+        } catch (Throwable ignored) {
+            // Fallback below if OEM ROM rejects willContinue=true
+        }
+
+        try {
+            Path singlePath = new Path();
+            singlePath.moveTo(x, startY);
+            singlePath.lineTo(x, endY);
+            GestureDescription.StrokeDescription singleStroke =
+                    new GestureDescription.StrokeDescription(singlePath, 0L, dragMs + holdMs + 120L, false);
+            GestureDescription singleGesture = new GestureDescription.Builder()
+                    .addStroke(singleStroke)
+                    .build();
+            return svc.dispatchGesture(singleGesture, new GestureResultCallback() {
+                @Override
+                public void onCompleted(GestureDescription gd) {
+                    if (callback != null) callback.onCompleted();
+                }
+
+                @Override
+                public void onCancelled(GestureDescription gd) {
+                    if (callback != null) callback.onCancelled();
+                }
+            }, svc.mainHandler);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    public static boolean performNodeScrollForward(Rect targetRect) {
+        ShortcutAccessibilityService svc = instance;
+        if (svc == null || targetRect == null) return false;
+        try {
+            long targetArea = Math.max(1L, (long) targetRect.width() * targetRect.height());
+            AccessibilityNodeInfo bestNode = null;
+            long bestScore = 0L;
+
+            List<AccessibilityWindowInfo> windows = svc.getWindows();
+            if (windows != null) {
+                for (AccessibilityWindowInfo win : windows) {
+                    if (win == null || win.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue;
+                    AccessibilityNodeInfo root = win.getRoot();
+                    if (root == null) continue;
+                    AccessibilityNodeInfo cand = findBestScrollableNode(root, targetRect, targetArea);
+                    if (cand != null) {
+                        long area = intersectionArea(cand, targetRect);
+                        if (area > bestScore) {
+                            bestScore = area;
+                            bestNode = cand;
+                        }
+                    }
+                }
+            }
+            if (bestNode == null) {
+                AccessibilityNodeInfo activeRoot = svc.getRootInActiveWindow();
+                if (activeRoot != null) {
+                    bestNode = findBestScrollableNode(activeRoot, targetRect, targetArea);
+                }
+            }
+            return bestNode != null && bestNode.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static AccessibilityNodeInfo findBestScrollableNode(
+            AccessibilityNodeInfo root, Rect targetRect, long targetArea) {
+        Deque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        AccessibilityNodeInfo best = null;
+        long bestArea = 0L;
+        int visited = 0;
+        while (!queue.isEmpty() && visited < 400) {
+            AccessibilityNodeInfo node = queue.poll();
+            if (node == null) continue;
+            visited++;
+            boolean scrollable = node.isScrollable()
+                    || supportsActionStatic(node, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+            if (scrollable) {
+                long area = intersectionArea(node, targetRect);
+                if (area > bestArea && (area * 5L >= targetArea || best == null)) {
+                    bestArea = area;
+                    best = node;
+                }
+            }
+            int count = node.getChildCount();
+            for (int i = 0; i < count; i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child != null) queue.add(child);
+            }
+        }
+        return best;
+    }
+
+    private static long intersectionArea(AccessibilityNodeInfo node, Rect targetRect) {
+        Rect b = new Rect();
+        node.getBoundsInScreen(b);
+        int il = Math.max(b.left, targetRect.left);
+        int it = Math.max(b.top, targetRect.top);
+        int ir = Math.min(b.right, targetRect.right);
+        int ib = Math.min(b.bottom, targetRect.bottom);
+        if (ir <= il || ib <= it) return 0L;
+        return (long) (ir - il) * (ib - it);
     }
 
     public static boolean isRunning() {
@@ -363,6 +549,13 @@ public class ShortcutAccessibilityService extends AccessibilityService {
                     && !event.isAltPressed() && !event.isShiftPressed()) {
                 if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                     LongScreenshotManager.undoFromShortcut();
+                }
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_SPACE
+                    && !event.isAltPressed() && !event.isCtrlPressed() && !event.isShiftPressed()) {
+                if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    LongScreenshotManager.toggleAutoScrollFromShortcut();
                 }
                 return true;
             }

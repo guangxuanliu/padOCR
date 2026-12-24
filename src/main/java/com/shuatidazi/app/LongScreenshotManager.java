@@ -140,10 +140,22 @@ public class LongScreenshotManager {
     private volatile long lastBarInteractionTimeMs = 0L;
     private boolean activeCaptureScheduled = false;
 
+    private volatile boolean autoScrolling = false;
+    private volatile boolean autoScrollStepInFlight = false;
+    private volatile long lastAutoGestureEndTimeMs = 0L;
+    private int autoScrollNoMoveCount = 0;
+    private boolean userDraggedBar = false;
+    private boolean autoMovedBarForUpMode = false;
+    private int topSystemOverlayRows = 0;
+    private int bottomSystemOverlayRows = 0;
+    private int navBarInsetPx = 0;
+
     private LongShotBorderView borderView;
     private LinearLayout controlBar;
+    private GradientDrawable controlBarBg;
     private WindowManager.LayoutParams controlLp;
     private TextView tvStatus;
+    private TextView btnAutoToggle;
     private CaptureActionButton btnUndo;
 
     private final Runnable restoreBarRunnable = new Runnable() {
@@ -163,10 +175,10 @@ public class LongScreenshotManager {
 
     private final Runnable activeCaptureRunnable = () -> {
         activeCaptureScheduled = false;
-        triggerCapture(false);
+        triggerCapture(autoScrolling);
     };
     private final Runnable trailingSettleRunnable = () -> {
-        if (!active || finishing) return;
+        if (!active || finishing || autoScrolling) return;
         long now = SystemClock.uptimeMillis();
         long earliest = Math.max(sessionStartTimeMs + STARTUP_SETTLE_MS,
                 lastCaptureRequestTimeMs + captureIntervalMs);
@@ -176,11 +188,14 @@ public class LongScreenshotManager {
             scheduleCaptureAt(Math.max(40L, earliest - now + 10L));
         }
     };
+    private final Runnable autoScrollStepRunnable = this::runAutoScrollStep;
     private final Runnable periodicPollRunnable = new Runnable() {
         @Override
         public void run() {
             if (!active || finishing) return;
-            triggerCapture(false);
+            if (!autoScrolling) {
+                triggerCapture(false);
+            }
             long now = SystemClock.uptimeMillis();
             boolean idle = (consecutiveUnchangedFrames >= 4) && (now - lastScrollEventTimeMs >= 1500L);
             long nextDelay = idle
@@ -210,6 +225,13 @@ public class LongScreenshotManager {
         LongScreenshotManager inst = activeInstance;
         if (inst != null && inst.active && !inst.finishing) {
             inst.handleScrollEvent(0, false);
+        }
+    }
+
+    public static void toggleAutoScrollFromShortcut() {
+        LongScreenshotManager inst = activeInstance;
+        if (inst != null && inst.active && !inst.finishing) {
+            mainHandler.post(inst::toggleAutoScroll);
         }
     }
 
@@ -355,7 +377,7 @@ public class LongScreenshotManager {
             int[] pos = computeControlBarPosition(
                     cropRectPx.left, cropRectPx.top, cropRectPx.right, cropRectPx.bottom,
                     safeBounds.left, safeBounds.top, safeBounds.right, safeBounds.bottom,
-                    barW, barH, gap);
+                    barW, barH, gap, true);
             controlLp.x = pos[0];
             controlLp.y = pos[1];
             wm.addView(controlBar, controlLp);
@@ -387,6 +409,15 @@ public class LongScreenshotManager {
             } catch (Throwable ignored) {
             }
         }
+        navBarInsetPx = insetB;
+        topSystemOverlayRows = (cropRectPx.top < insetT)
+                ? Math.min(frameHeight / 6, (insetT - cropRectPx.top) + dp(4))
+                : 0;
+        int effBotInset = Math.max(insetB, (cropRectPx.bottom >= displayH - dp(4)) ? dp(24) : 0);
+        bottomSystemOverlayRows = (cropRectPx.bottom > displayH - effBotInset)
+                ? Math.min(frameHeight / 6, cropRectPx.bottom - (displayH - effBotInset) + dp(6))
+                : 0;
+
         int safeL = Math.max(padX, insetL + dp(8));
         int safeT = Math.max(padTop, insetT + dp(8));
         int safeR = Math.max(safeL + 1, displayW - Math.max(padX, insetR + dp(8)));
@@ -396,12 +427,26 @@ public class LongScreenshotManager {
 
     /**
      * 计算工具栏的最佳不遮挡落点：优先下方 → 上方 → 右侧 → 左侧；
-     * 仅当选区几乎铺满整屏（四周都放不下）时才回退至安全区底部内侧。
+     * 仅当选区几乎铺满整屏（四周都放不下）时才回退至安全区底部居中。
      */
     static int[] computeControlBarPosition(
             int cropL, int cropT, int cropR, int cropB,
             int safeL, int safeT, int safeR, int safeB,
             int barW, int barH, int gap) {
+        return computeControlBarPosition(
+                cropL, cropT, cropR, cropB,
+                safeL, safeT, safeR, safeB,
+                barW, barH, gap, false);
+    }
+
+    /**
+     * 计算工具栏的最佳不遮挡落点；当 preferTopRightOnOverlap=true 时，
+     * 整屏选区优先放置于右上角安全区，避开底部新滚入内容且免去频繁隐藏闪烁。
+     */
+    static int[] computeControlBarPosition(
+            int cropL, int cropT, int cropR, int cropB,
+            int safeL, int safeT, int safeR, int safeB,
+            int barW, int barH, int gap, boolean preferTopRightOnOverlap) {
         int maxX = Math.max(safeL, safeR - barW);
         int maxY = Math.max(safeT, safeB - barH);
         int centerX = (cropL + cropR) / 2 - barW / 2;
@@ -425,8 +470,31 @@ public class LongScreenshotManager {
             int sideY = Math.max(safeT, Math.min(maxY, cropB - barH));
             return new int[]{Math.min(maxX, cropL - gap - barW), sideY};
         }
-        // 5. 四周均无空隙（整屏级选区）：置于安全区底部居中
+        // 5. 四周均无空隙（整屏级选区）
+        if (preferTopRightOnOverlap) {
+            return new int[]{maxX, safeT};
+        }
         return new int[]{clampedCenterX, maxY};
+    }
+
+    /**
+     * 计算自动滚动手势的起止 Y 坐标（保证避开顶部控制栏与底部系统手势区，且每次位移约 42% 屏高保留充足重叠）。
+     */
+    static int[] computeAutoScrollSwipeY(
+            int cropTop, int cropBottom, int displayH,
+            int topBlockedBottomY, int navBarInsetPx, int minMarginPx) {
+        int safeTop = Math.max(cropTop + minMarginPx, topBlockedBottomY + minMarginPx);
+        int safeBot = Math.min(cropBottom - minMarginPx, displayH - Math.max(navBarInsetPx, minMarginPx * 2) - minMarginPx);
+        if (safeBot - safeTop < Math.max(40, minMarginPx * 2)) {
+            safeTop = cropTop + (cropBottom - cropTop) / 5;
+            safeBot = cropTop + ((cropBottom - cropTop) * 4) / 5;
+        }
+        int effSpan = Math.max(1, safeBot - safeTop);
+        int step = Math.max(Math.min(effSpan, 80), Math.min(effSpan, Math.round((cropBottom - cropTop) * 0.42f)));
+        int mid = (safeTop + safeBot) / 2;
+        int startY = Math.min(safeBot, mid + step / 2);
+        int endY = Math.max(safeTop, startY - step);
+        return new int[]{startY, endY};
     }
 
     private void buildControlBar() {
@@ -449,11 +517,16 @@ public class LongScreenshotManager {
         controlBar.setOrientation(LinearLayout.VERTICAL);
         controlBar.setPadding(dp(8), dp(6), dp(8), dp(6));
         controlBar.setElevation(dp(8));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor("#F01E293B"));
-        bg.setCornerRadius(dp(12));
-        bg.setStroke(dp(1), Color.parseColor("#475569"));
-        controlBar.setBackground(bg);
+        controlBarBg = new GradientDrawable();
+        controlBarBg.setColor(Color.parseColor("#F01E293B"));
+        controlBarBg.setCornerRadius(dp(12));
+        controlBarBg.setStroke(dp(1), Color.parseColor("#475569"));
+        controlBar.setBackground(controlBarBg);
+
+        LinearLayout headerRow = new LinearLayout(appCtx);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        headerRow.setPadding(dp(2), 0, dp(2), dp(5));
 
         tvStatus = new TextView(appCtx);
         tvStatus.setTextColor(Color.parseColor("#E2E8F0"));
@@ -461,11 +534,29 @@ public class LongScreenshotManager {
         tvStatus.setTypeface(null, Typeface.BOLD);
         tvStatus.setSingleLine(true);
         tvStatus.setEllipsize(TextUtils.TruncateAt.END);
-        tvStatus.setMaxWidth(dp(340));
-        tvStatus.setPadding(dp(4), 0, dp(4), dp(5));
-        tvStatus.setText("📜 长截图中 · 1段 (" + frameWidth + "×" + totalHeight + ") · 滚超可往回滚自动裁剪");
-        controlBar.addView(tvStatus, new LinearLayout.LayoutParams(
+        tvStatus.setMaxWidth(dp(265));
+        tvStatus.setPadding(dp(2), 0, dp(6), 0);
+        tvStatus.setText("📜 准备就绪 · 1段 (" + frameWidth + "×" + totalHeight + ")");
+        headerRow.addView(tvStatus, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        btnAutoToggle = new TextView(appCtx);
+        btnAutoToggle.setText("▶ 自动");
+        btnAutoToggle.setTextSize(11f);
+        btnAutoToggle.setTypeface(null, Typeface.BOLD);
+        btnAutoToggle.setTextColor(Color.parseColor("#ECFDF5"));
+        btnAutoToggle.setPadding(dp(8), dp(3), dp(8), dp(3));
+        GradientDrawable toggleBg = new GradientDrawable();
+        toggleBg.setColor(Color.parseColor("#0F766E"));
+        toggleBg.setCornerRadius(dp(10));
+        toggleBg.setStroke(dp(1), Color.parseColor("#2DD4BF"));
+        btnAutoToggle.setBackground(toggleBg);
+        btnAutoToggle.setOnClickListener(v -> toggleAutoScroll());
+        headerRow.addView(btnAutoToggle, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        controlBar.addView(headerRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // 与普通截图一致的仿 PixPin 紧凑图标工具栏：[撤回] | [OCR][编辑][贴图] | [✕ 取消][命名保存][✓ 保存复制]
         LinearLayout btnRow = new LinearLayout(appCtx);
@@ -515,6 +606,7 @@ public class LongScreenshotManager {
         controlBar.addView(btnRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        final int dragSlop = android.view.ViewConfiguration.get(appCtx).getScaledTouchSlop();
         tvStatus.setOnTouchListener(new View.OnTouchListener() {
             private float downRawX, downRawY;
             private int startX, startY;
@@ -530,8 +622,13 @@ public class LongScreenshotManager {
                         startY = controlLp.y;
                         return true;
                     case MotionEvent.ACTION_MOVE:
-                        int nx = Math.round(startX + (event.getRawX() - downRawX));
-                        int ny = Math.round(startY + (event.getRawY() - downRawY));
+                        float dx = event.getRawX() - downRawX;
+                        float dy = event.getRawY() - downRawY;
+                        if (Math.abs(dx) > dragSlop || Math.abs(dy) > dragSlop) {
+                            userDraggedBar = true;
+                        }
+                        int nx = Math.round(startX + dx);
+                        int ny = Math.round(startY + dy);
                         controlLp.x = Math.max(0, Math.min(Math.max(0, displayW - controlBar.getWidth()), nx));
                         controlLp.y = Math.max(0, Math.min(Math.max(0, displayH - controlBar.getHeight()), ny));
                         try {
@@ -569,12 +666,233 @@ public class LongScreenshotManager {
         });
     }
 
+    private void setBorderAndBarState(final int state) {
+        mainHandler.post(() -> {
+            if (!active || finishing) return;
+            if (borderView != null) {
+                borderView.setState(state);
+            }
+            if (controlBarBg != null) {
+                if (state == LongShotBorderView.STATE_ALIGNED) {
+                    controlBarBg.setStroke(dp(1), Color.parseColor("#10B981"));
+                } else if (state == LongShotBorderView.STATE_WARNING) {
+                    controlBarBg.setStroke(dp(2), Color.parseColor("#F59E0B"));
+                } else {
+                    controlBarBg.setStroke(dp(1), Color.parseColor("#475569"));
+                }
+                if (controlBar != null) controlBar.invalidate();
+            }
+        });
+    }
+
+    private void updateAutoToggleUi(boolean running) {
+        if (btnAutoToggle == null) return;
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(10));
+        if (running) {
+            btnAutoToggle.setText("⏸ 暂停");
+            btnAutoToggle.setTextColor(Color.parseColor("#FEF3C7"));
+            bg.setColor(Color.parseColor("#B45309"));
+            bg.setStroke(dp(1), Color.parseColor("#FBBF24"));
+        } else {
+            btnAutoToggle.setText("▶ 自动");
+            btnAutoToggle.setTextColor(Color.parseColor("#ECFDF5"));
+            bg.setColor(Color.parseColor("#0F766E"));
+            bg.setStroke(dp(1), Color.parseColor("#2DD4BF"));
+        }
+        btnAutoToggle.setBackground(bg);
+    }
+
+    private void setAutoScrolling(boolean enable, String statusMsg, String colorHex, int borderState) {
+        autoScrolling = enable;
+        mainHandler.removeCallbacks(autoScrollStepRunnable);
+        if (enable) {
+            autoScrollNoMoveCount = 0;
+            consecutiveUnalignedFrames = 0;
+        }
+        mainHandler.post(() -> {
+            if (!active || finishing) return;
+            updateAutoToggleUi(enable);
+            if (statusMsg != null && colorHex != null && tvStatus != null) {
+                tvStatus.setText(statusMsg);
+                tvStatus.setTextColor(Color.parseColor(colorHex));
+            }
+            setBorderAndBarState(borderState);
+        });
+        if (enable && active && !finishing) {
+            mainHandler.postDelayed(autoScrollStepRunnable, 90L);
+        }
+    }
+
+    private void toggleAutoScroll() {
+        if (!active || finishing) return;
+        if (autoScrolling) {
+            setAutoScrolling(false,
+                    "⏸ 已暂停自动 · 可手动微调或点 ▶ 继续 (" + stitchedCount + "段)",
+                    "#93C5FD",
+                    LongShotBorderView.STATE_READY);
+            scheduleCaptureAt(120L);
+            return;
+        }
+        if (!ShortcutAccessibilityService.canPerformGestures()) {
+            Toast.makeText(appCtx, "当前无障碍服务暂不支持自动滚动，请重新开启无障碍权限或手动慢滑", Toast.LENGTH_LONG).show();
+            return;
+        }
+        synchronized (stitchLock) {
+            if (totalHeight >= MAX_TOTAL_HEIGHT) {
+                updateStatus("⚠️ 已达最大长度(" + MAX_TOTAL_HEIGHT + "px)，请点击完成", "#FBBF24");
+                return;
+            }
+        }
+        setAutoScrolling(true,
+                "📜 自动长截图中 · " + stitchedCount + "段 · 点暂停或空格键可手动滚",
+                "#86EFAC",
+                LongShotBorderView.STATE_ALIGNED);
+    }
+
+    private void moveControlBarForUpModeIfNeeded() {
+        if (userDraggedBar || autoMovedBarForUpMode) return;
+        autoMovedBarForUpMode = true;
+        mainHandler.post(() -> {
+            if (!active || finishing || userDraggedBar || controlBar == null || controlLp == null || wm == null) {
+                return;
+            }
+            Rect safeBounds = resolveSafeScreenBounds();
+            int barW = Math.max(controlBar.getWidth(), controlBar.getMeasuredWidth());
+            int barH = Math.max(controlBar.getHeight(), controlBar.getMeasuredHeight());
+            if (barW <= 0 || barH <= 0) return;
+            Rect barRect = getControlBarScreenRect();
+            if (barRect == null || !Rect.intersects(barRect, cropRectPx)) return;
+            int targetX = Math.max(safeBounds.left, safeBounds.right - barW);
+            int targetY = Math.max(safeBounds.top, safeBounds.bottom - barH);
+            if (controlLp.x != targetX || controlLp.y != targetY) {
+                controlLp.x = targetX;
+                controlLp.y = targetY;
+                try {
+                    wm.updateViewLayout(controlBar, controlLp);
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
+    private void runAutoScrollStep() {
+        if (!active || finishing || !autoScrolling || captureInFlight || autoScrollStepInFlight) {
+            return;
+        }
+        synchronized (stitchLock) {
+            if (totalHeight >= MAX_TOTAL_HEIGHT) {
+                setAutoScrolling(false,
+                        "⚠️ 已达最大长度(" + MAX_TOTAL_HEIGHT + "px)，请点击完成",
+                        "#FBBF24",
+                        LongShotBorderView.STATE_WARNING);
+                return;
+            }
+        }
+        Rect barRect = getControlBarScreenRect();
+        int topBlockedBottomY = cropRectPx.top;
+        if (barRect != null && Rect.intersects(barRect, cropRectPx)
+                && barRect.bottom < cropRectPx.top + cropRectPx.height() / 2) {
+            topBlockedBottomY = barRect.bottom;
+        }
+        int[] ys = computeAutoScrollSwipeY(
+                cropRectPx.top, cropRectPx.bottom, displayH,
+                topBlockedBottomY, navBarInsetPx, dp(24));
+        int startY = ys[0];
+        int endY = ys[1];
+        float touchX = (autoScrollNoMoveCount == 0)
+                ? (cropRectPx.left + cropRectPx.width() * 0.55f)
+                : (cropRectPx.left + cropRectPx.width() * 0.75f);
+        if (barRect != null && barRect.top <= startY && barRect.bottom >= endY
+                && touchX >= barRect.left - dp(12) && touchX <= barRect.right + dp(12)) {
+            touchX = cropRectPx.left + cropRectPx.width() * 0.35f;
+        }
+
+        autoScrollStepInFlight = true;
+        boolean started = ShortcutAccessibilityService.performControlledScrollGesture(
+                touchX, startY, endY, 250L, 85L,
+                new ShortcutAccessibilityService.ScrollGestureCallback() {
+                    @Override
+                    public void onCompleted() {
+                        lastAutoGestureEndTimeMs = SystemClock.uptimeMillis();
+                        mainHandler.postDelayed(() -> {
+                            autoScrollStepInFlight = false;
+                            if (active && !finishing) {
+                                triggerCapture(true);
+                            }
+                        }, 70L);
+                    }
+
+                    @Override
+                    public void onCancelled() {
+                        lastAutoGestureEndTimeMs = SystemClock.uptimeMillis();
+                        autoScrollStepInFlight = false;
+                        if (active && !finishing && autoScrolling) {
+                            setAutoScrolling(false,
+                                    "⏸ 已暂停自动 · 可手动微调或点 ▶ 继续",
+                                    "#93C5FD",
+                                    LongShotBorderView.STATE_READY);
+                            scheduleCaptureAt(220L);
+                        }
+                    }
+                });
+        if (!started) {
+            boolean nodeScrolled = ShortcutAccessibilityService.performNodeScrollForward(cropRectPx);
+            if (nodeScrolled) {
+                lastAutoGestureEndTimeMs = SystemClock.uptimeMillis();
+                mainHandler.postDelayed(() -> {
+                    autoScrollStepInFlight = false;
+                    if (active && !finishing) {
+                        triggerCapture(true);
+                    }
+                }, 220L);
+            } else {
+                autoScrollStepInFlight = false;
+                setAutoScrolling(false,
+                        "📜 当前页面不支持自动滚，请缓慢手动下滑",
+                        "#93C5FD",
+                        LongShotBorderView.STATE_READY);
+            }
+        }
+    }
+
     private void startPolling() {
-        mainHandler.postDelayed(periodicPollRunnable, STARTUP_SETTLE_MS + 80L);
+        mainHandler.postDelayed(periodicPollRunnable, STARTUP_SETTLE_MS + 100L);
+        if (ShortcutAccessibilityService.canPerformGestures()) {
+            autoScrolling = true;
+            autoScrollNoMoveCount = 0;
+            mainHandler.post(() -> {
+                if (!active || finishing) return;
+                updateAutoToggleUi(true);
+                if (tvStatus != null) {
+                    tvStatus.setText("📜 自动长截图中 · 1段 · 点屏幕或暂停可手动滚");
+                    tvStatus.setTextColor(Color.parseColor("#86EFAC"));
+                }
+                setBorderAndBarState(LongShotBorderView.STATE_ALIGNED);
+            });
+            mainHandler.postDelayed(autoScrollStepRunnable, STARTUP_SETTLE_MS + 60L);
+        } else {
+            autoScrolling = false;
+            mainHandler.post(() -> {
+                if (!active || finishing) return;
+                updateAutoToggleUi(false);
+                if (tvStatus != null) {
+                    tvStatus.setText("📜 请缓慢向下滑动（每次不超过半屏）");
+                    tvStatus.setTextColor(Color.parseColor("#E2E8F0"));
+                }
+                setBorderAndBarState(LongShotBorderView.STATE_READY);
+            });
+        }
     }
 
     private void handleScrollEvent(int scrollDeltaY, boolean confirmedScroll) {
         long now = SystemClock.uptimeMillis();
+        if (autoScrolling && (autoScrollStepInFlight || now - lastAutoGestureEndTimeMs < 260L)) {
+            return;
+        }
+        if (autoScrolling && !confirmedScroll) {
+            return;
+        }
         if (confirmedScroll) {
             lastScrollEventTimeMs = now;
             pendingConfirmedScroll = true;
@@ -598,7 +916,7 @@ public class LongScreenshotManager {
             }
         }
         mainHandler.post(() -> {
-            if (!active || finishing) return;
+            if (!active || finishing || autoScrolling) return;
             long cur = SystemClock.uptimeMillis();
             long earliest = Math.max(sessionStartTimeMs + STARTUP_SETTLE_MS,
                     lastCaptureRequestTimeMs + captureIntervalMs);
@@ -662,6 +980,21 @@ public class LongScreenshotManager {
         return uncovered >= Math.max(16, frameHeight / 8);
     }
 
+    private StitchEngine.OverlayMask buildCurrentOverlayMask(
+            Rect barRect, boolean overlapsCrop, boolean hiddenBar) {
+        if (!hiddenBar && overlapsCrop && barRect != null) {
+            int pad = dp(6);
+            int localL = barRect.left - cropRectPx.left - pad;
+            int localT = barRect.top - cropRectPx.top - pad;
+            int localR = barRect.right - cropRectPx.left + pad;
+            int localB = barRect.bottom - cropRectPx.top + pad;
+            return StitchEngine.OverlayMask.fromLocalOverlay(
+                    frameWidth, frameHeight, topSystemOverlayRows, bottomSystemOverlayRows,
+                    localL, localT, localR, localB);
+        }
+        return new StitchEngine.OverlayMask(topSystemOverlayRows, bottomSystemOverlayRows, -1, -1, -1, -1);
+    }
+
     private void triggerCapture(boolean forceCleanCapture) {
         if (!active || finishing || captureInFlight) return;
         synchronized (stitchLock) {
@@ -678,13 +1011,25 @@ public class LongScreenshotManager {
         }
         long elapsed = now - lastCaptureRequestTimeMs;
         if (elapsed < captureIntervalMs) {
+            if (forceCleanCapture || autoScrolling) {
+                scheduleCaptureAt(captureIntervalMs - elapsed + 15L);
+            }
             return;
         }
 
         final Rect barRect = getControlBarScreenRect();
         final boolean overlapsCrop = (barRect != null) && Rect.intersects(barRect, cropRectPx);
+        final int barLocalTop = overlapsCrop ? Math.max(0, barRect.top - cropRectPx.top) : 0;
+        final int barLocalBot = overlapsCrop ? Math.min(frameHeight, barRect.bottom - cropRectPx.top) : 0;
+        final boolean inUpMode;
+        synchronized (stitchLock) {
+            inUpMode = (addedTopHeight > 0);
+        }
+        final boolean barBlocksIncomingEdge = overlapsCrop && (inUpMode
+                ? (barLocalTop < frameHeight * 0.65f)
+                : (barLocalBot > frameHeight * 0.35f));
 
-        if (!overlapsCrop && barHiddenForOverlapCapture) {
+        if ((!overlapsCrop || !barBlocksIncomingEdge) && barHiddenForOverlapCapture) {
             mainHandler.removeCallbacks(restoreBarRunnable);
             barHiddenForOverlapCapture = false;
             if (controlBar != null) {
@@ -694,14 +1039,13 @@ public class LongScreenshotManager {
 
         final boolean probeOnly;
         boolean freshlyHidBar = false;
-        if (overlapsCrop) {
+        if (overlapsCrop && barBlocksIncomingEdge) {
             if (userInteractingWithBar || (now - lastBarInteractionTimeMs < 350L)) {
                 return;
             }
             boolean shouldCleanCapture = forceCleanCapture || pendingConfirmedScroll || barHiddenForOverlapCapture;
             if (!shouldCleanCapture) {
                 if (!canProbeUncoveredRows(barRect)) {
-                    // 选区几乎完全被工具栏覆盖且当前无滚动事件：空闲时不隐藏工具栏，避免闪烁
                     return;
                 }
                 probeOnly = true;
@@ -722,7 +1066,16 @@ public class LongScreenshotManager {
         }
 
         captureInFlight = true;
-        final boolean hiddenDuringShot = overlapsCrop && !probeOnly;
+        final boolean hiddenDuringShot = overlapsCrop && barBlocksIncomingEdge && !probeOnly;
+        final StitchEngine.OverlayMask frameMask = buildCurrentOverlayMask(barRect, overlapsCrop, hiddenDuringShot);
+        final int maxCleanDy = (!hiddenDuringShot && overlapsCrop && !inUpMode
+                && barLocalBot > 0 && barLocalBot <= frameHeight * 0.35f)
+                ? Math.max(0, frameHeight - barLocalBot - dp(6))
+                : -1;
+        final int overlayBotToAvoid = (!hiddenDuringShot && overlapsCrop && !inUpMode
+                && barLocalBot > 0 && barLocalBot <= frameHeight * 0.35f)
+                ? (barLocalBot + dp(4))
+                : 0;
 
         Runnable doShot = () -> {
             if (!active || finishing) {
@@ -755,7 +1108,8 @@ public class LongScreenshotManager {
                                 return;
                             }
                             int scrollDeltaYHint = consumePendingScrollDeltaY();
-                            int res = processNewFrame(cropped, scrollDeltaYHint);
+                            final int res = processNewFrame(
+                                    cropped, scrollDeltaYHint, frameMask, maxCleanDy, overlayBotToAvoid);
                             if (hiddenDuringShot) {
                                 long nowMs = SystemClock.uptimeMillis();
                                 boolean stillScrolling = (res == RESULT_UPDATED)
@@ -763,6 +1117,32 @@ public class LongScreenshotManager {
                                         || pendingConfirmedScroll
                                         || (nowMs - lastScrollEventTimeMs < Math.max(550L, captureIntervalMs + 180L));
                                 scheduleBarRestore(stillScrolling ? OVERLAP_BAR_RESTORE_DELAY_MS : 0L);
+                            }
+                            if (autoScrolling) {
+                                mainHandler.post(() -> {
+                                    if (!active || finishing || !autoScrolling) return;
+                                    if (res == RESULT_UPDATED) {
+                                        autoScrollNoMoveCount = 0;
+                                        mainHandler.removeCallbacks(autoScrollStepRunnable);
+                                        mainHandler.postDelayed(autoScrollStepRunnable, 65L);
+                                    } else if (res == RESULT_UNCHANGED) {
+                                        autoScrollNoMoveCount++;
+                                        if (autoScrollNoMoveCount == 1) {
+                                            mainHandler.removeCallbacks(autoScrollStepRunnable);
+                                            mainHandler.postDelayed(autoScrollStepRunnable, 90L);
+                                        } else {
+                                            setAutoScrolling(false,
+                                                    "✅ 已到底部 · 共 " + stitchedCount + "段 (" + frameWidth + "×" + totalHeight + ")",
+                                                    "#86EFAC",
+                                                    LongShotBorderView.STATE_ALIGNED);
+                                        }
+                                    } else {
+                                        setAutoScrolling(false,
+                                                "⚠️ 页面跳动过大未接上，请略回滚对齐后再继续",
+                                                "#FBBF24",
+                                                LongShotBorderView.STATE_WARNING);
+                                    }
+                                });
                             }
                         }
 
@@ -949,6 +1329,9 @@ public class LongScreenshotManager {
 
     private void requestUndoLastStep() {
         if (!active || finishing) return;
+        if (autoScrolling) {
+            setAutoScrolling(false, null, null, LongShotBorderView.STATE_READY);
+        }
         stitchExecutor.execute(this::undoLastStepInternal);
     }
 
@@ -1029,7 +1412,7 @@ public class LongScreenshotManager {
     }
 
     private int applyExtendDown(Bitmap nextFrame, StitchEngine.FrameFeature nextFeature,
-                                StitchEngine.StitchMatch chosen) {
+                                StitchEngine.StitchMatch chosen, int overlayBotToAvoid) {
         int dy = chosen.dy;
         if (totalHeight + dy > MAX_TOTAL_HEIGHT) {
             dy = MAX_TOTAL_HEIGHT - totalHeight;
@@ -1039,39 +1422,53 @@ public class LongScreenshotManager {
             updateStatus("⚠️ 已达最大长度(" + MAX_TOTAL_HEIGHT + "px)，请点击完成", "#FBBF24");
             return RESULT_UPDATED;
         }
+        int matchStartPrev = chosen.matchStartNext + dy;
+        int matchEndPrev = chosen.matchEndNext + dy;
+
+        // 强制剔除底部系统手势条/未随页面滚动的固定底栏，并在已验证重叠区内找最干净且两帧一致的接缝行
+        int seamTrim = 0;
+        if (!strips.isEmpty() && dy == chosen.dy) {
+            int minTrim = Math.max(Math.max(4, bottomSystemOverlayRows), frameHeight - 1 - matchEndPrev);
+            int maxTrim = Math.min(totalHeight - 16,
+                    Math.min(frameHeight - dy - 1 - overlayBotToAvoid,
+                            Math.min(minTrim + 140, frameHeight - matchStartPrev - 6)));
+            if (maxTrim >= minTrim && minTrim < frameHeight - dy - 4) {
+                seamTrim = StitchEngine.findBestCleanSeamTrim(
+                        bottomFeature, nextFeature, dy, minTrim, maxTrim, true);
+            } else if (minTrim > 0 && minTrim < totalHeight - 8
+                    && (frameHeight - dy - minTrim) >= overlayBotToAvoid) {
+                seamTrim = minTrim;
+            }
+            if (!(seamTrim > 0 && seamTrim < totalHeight - 8
+                    && (frameHeight - dy - seamTrim) >= overlayBotToAvoid)) {
+                seamTrim = 0;
+            }
+        }
+
+        int srcY = frameHeight - dy - seamTrim;
+        if (srcY < overlayBotToAvoid) {
+            nextFrame.recycle();
+            setBorderAndBarState(LongShotBorderView.STATE_WARNING);
+            updateStatus("⚠️ 滚太快接近遮挡区，请向上微调后重试", "#FBBF24");
+            return RESULT_UNALIGNED_MOVED;
+        }
+
         int prevDir = lastDirection;
         int prevCount = stitchedCount;
         int prevTopH = addedTopHeight;
         int prevBotH = addedBottomHeight;
-
-        int matchStartPrev = chosen.matchStartNext + dy;
-        int matchEndPrev = chosen.matchEndNext + dy;
 
         // 自动擦除停留在已验证滚动区内的静态鼠标光标
         StitchEngine.eraseStaticCursorDown(
                 strips, frameWidth, frameHeight, totalHeight,
                 bottomFrame, nextFrame, dy, matchStartPrev, matchEndPrev);
 
-        // 强制剔除底部未随页面滚动的固定白带/底栏，并在已验证重叠区内找最干净的空白行作为接缝
-        int seamTrim = 0;
         Bitmap savedTail = null;
-        if (!strips.isEmpty() && dy == chosen.dy) {
-            int minTrim = Math.max(4, frameHeight - 1 - matchEndPrev);
-            int maxTrim = Math.min(totalHeight - 16,
-                    Math.min(frameHeight - dy - 1, Math.min(minTrim + 120, frameHeight - matchStartPrev - 6)));
-            if (maxTrim >= minTrim && minTrim < frameHeight - dy - 4) {
-                seamTrim = StitchEngine.findBestBlankRowTrimInRange(
-                        bottomFeature.rowVariance, frameHeight, minTrim, maxTrim, true);
-            }
-            if (seamTrim > 0 && seamTrim < totalHeight - 8 && (frameHeight - dy - seamTrim) >= 0) {
-                savedTail = extractStripsFromBottom(seamTrim);
-                trimStripsFromBottom(seamTrim);
-            } else {
-                seamTrim = 0;
-            }
+        if (seamTrim > 0) {
+            savedTail = extractStripsFromBottom(seamTrim);
+            trimStripsFromBottom(seamTrim);
         }
 
-        int srcY = frameHeight - dy - seamTrim;
         int stripH = dy + seamTrim;
         Bitmap newStrip = Bitmap.createBitmap(nextFrame, 0, srcY, frameWidth, stripH);
         strips.add(newStrip);
@@ -1093,6 +1490,7 @@ public class LongScreenshotManager {
         pushUndoStep(new UndoStep(
                 false, true, dy, stripH,
                 savedTail, prevBottom, prevBottomFeat, prevDir, prevCount, prevTopH, prevBotH));
+        setBorderAndBarState(LongShotBorderView.STATE_ALIGNED);
         updateStatus("✅ 已拼接↓ " + stitchedCount + "段 (" + frameWidth + "×" + totalHeight + ") · 滚超可往回滚", "#86EFAC");
         return RESULT_UPDATED;
     }
@@ -1116,15 +1514,17 @@ public class LongScreenshotManager {
         int matchStartTop = chosen.matchStartNext;
         int matchEndTop = chosen.matchEndNext;
 
-        // 向上拼接：强制剔除顶部未随页面滚动的固定顶栏，并在已验证重叠区内找空白行作为接缝
+        // 向上拼接：强制剔除顶部系统状态栏/未随页面滚动的固定顶栏，并在已验证重叠区内找最干净接缝行
         int seamTrim = 0;
         Bitmap savedHead = null;
         if (!strips.isEmpty() && dy == chosen.dy) {
-            int minTrim = Math.max(4, matchStartTop);
-            int maxTrim = Math.min(totalHeight - 16, Math.min(minTrim + 120, matchEndTop - 6));
+            int minTrim = Math.max(Math.max(4, topSystemOverlayRows), matchStartTop);
+            int maxTrim = Math.min(totalHeight - 16, Math.min(minTrim + 140, matchEndTop - 6));
             if (maxTrim >= minTrim && minTrim < frameHeight - dy - 4) {
-                seamTrim = StitchEngine.findBestBlankRowTrimInRange(
-                        topFeature.rowVariance, frameHeight, minTrim, maxTrim, false);
+                seamTrim = StitchEngine.findBestCleanSeamTrim(
+                        topFeature, nextFeature, dy, minTrim, maxTrim, false);
+            } else if (minTrim > 0 && minTrim < totalHeight - 8 && (dy + minTrim) <= frameHeight) {
+                seamTrim = minTrim;
             }
             if (seamTrim > 0 && seamTrim < totalHeight - 8 && (dy + seamTrim) <= frameHeight) {
                 savedHead = extractStripsFromTop(seamTrim);
@@ -1155,6 +1555,8 @@ public class LongScreenshotManager {
         pushUndoStep(new UndoStep(
                 false, false, dy, stripH,
                 savedHead, prevTop, prevTopFeat, prevDir, prevCount, prevTopH, prevBotH));
+        moveControlBarForUpModeIfNeeded();
+        setBorderAndBarState(LongShotBorderView.STATE_ALIGNED);
         updateStatus("✅ 已拼接↑ " + stitchedCount + "段 (" + frameWidth + "×" + totalHeight + ") · 滚超可往回滚", "#86EFAC");
         return RESULT_UPDATED;
     }
@@ -1190,6 +1592,7 @@ public class LongScreenshotManager {
         pushUndoStep(new UndoStep(
                 true, true, -backDy, 0,
                 removedTail, prevBottom, prevBottomFeat, prevDir, prevCount, prevTopH, prevBotH));
+        setBorderAndBarState(LongShotBorderView.STATE_ALIGNED);
         updateStatus(statusMsg, "#93C5FD");
         return RESULT_UPDATED;
     }
@@ -1225,12 +1628,15 @@ public class LongScreenshotManager {
         pushUndoStep(new UndoStep(
                 true, false, -backDy, 0,
                 removedHead, prevTop, prevTopFeat, prevDir, prevCount, prevTopH, prevBotH));
+        setBorderAndBarState(LongShotBorderView.STATE_ALIGNED);
         updateStatus(statusMsg, "#93C5FD");
         return RESULT_UPDATED;
     }
 
-    private int tryBlankBridgeOrSkip(Bitmap nextFrame, StitchEngine.FrameFeature nextFeature, int scrollDeltaYHint) {
-        if (scrollDeltaYHint < 0) return -1;
+    private int tryBlankBridgeOrSkip(Bitmap nextFrame, StitchEngine.FrameFeature nextFeature,
+                                     int scrollDeltaYHint, int overlayBotToAvoid) {
+        // 手动模式或已处于未对齐告警状态时禁用盲目纯白桥接，宁可提示回滚也绝不默默丢题
+        if (!autoScrolling || consecutiveUnalignedFrames > 0 || scrollDeltaYHint < 0) return -1;
         StitchEngine.BlankBridgeResult bridge = StitchEngine.tryBlankBridgeDown(
                 bottomFeature, nextFeature, scrollDeltaYHint, passedBlankBridge, blankBridgeBgLuma);
         if (bridge == null) return -1;
@@ -1259,14 +1665,21 @@ public class LongScreenshotManager {
             int prevBotH = addedBottomHeight;
             int seamTrim = 0;
             Bitmap savedTail = null;
-            if (!strips.isEmpty() && bDy == bridge.match.dy && bridge.staticBot > 0
-                    && bridge.staticBot < totalHeight - 8
-                    && (frameHeight - bDy - bridge.staticBot) >= 0) {
-                seamTrim = bridge.staticBot;
+            int targetTrim = Math.max(bridge.staticBot, bottomSystemOverlayRows);
+            if (!strips.isEmpty() && bDy == bridge.match.dy && targetTrim > 0
+                    && targetTrim < totalHeight - 8
+                    && (frameHeight - bDy - targetTrim) >= overlayBotToAvoid) {
+                seamTrim = targetTrim;
                 savedTail = extractStripsFromBottom(seamTrim);
                 trimStripsFromBottom(seamTrim);
             }
             int srcY = frameHeight - bDy - seamTrim;
+            if (srcY < overlayBotToAvoid) {
+                if (savedTail != null) {
+                    strips.add(savedTail);
+                }
+                return -1;
+            }
             int stripH = bDy + seamTrim;
             Bitmap newStrip = Bitmap.createBitmap(nextFrame, 0, srcY, frameWidth, stripH);
             strips.add(newStrip);
@@ -1288,19 +1701,33 @@ public class LongScreenshotManager {
             pushUndoStep(new UndoStep(
                     false, true, bDy, stripH,
                     savedTail, prevBottom, prevBottomFeat, prevDir, prevCount, prevTopH, prevBotH));
+            setBorderAndBarState(LongShotBorderView.STATE_ALIGNED);
             updateStatus("✅ 已跨空白区拼接↓ " + stitchedCount + "段 (" + frameWidth + "×" + totalHeight + ") · 滚超可往回滚", "#86EFAC");
             return RESULT_UPDATED;
         }
         return -1;
     }
 
-    private int processNewFrame(Bitmap nextFrame, int scrollDeltaYHint) {
+    private boolean passesRecoveryGuard(StitchEngine.StitchMatch match, boolean isDown) {
+        if (match == null) return false;
+        if (consecutiveUnalignedFrames <= 0) return true;
+        int ignoreRows = isDown ? bottomSystemOverlayRows : topSystemOverlayRows;
+        int minEffOverlap = Math.max(72, frameHeight / 10);
+        int minSpan = Math.max(56, frameHeight / 14);
+        int effOverlap = frameHeight - ignoreRows - match.dy;
+        int span = match.matchEndNext - match.matchStartNext + 1;
+        return effOverlap >= minEffOverlap && span >= minSpan && match.score <= 8.5f;
+    }
+
+    private int processNewFrame(Bitmap nextFrame, int scrollDeltaYHint,
+                                StitchEngine.OverlayMask mask, int maxCleanDy, int overlayBotToAvoid) {
         boolean frameChanged = false;
         try {
             if (!active || finishing) {
                 nextFrame.recycle();
                 return RESULT_UNCHANGED;
             }
+            StitchEngine.OverlayMask safeMask = (mask == null) ? StitchEngine.OverlayMask.NONE : mask;
             synchronized (stitchLock) {
                 if (bottomFrame == null || bottomFrame.isRecycled()
                         || bottomFeature == null
@@ -1319,7 +1746,7 @@ public class LongScreenshotManager {
                         ? madBottom
                         : StitchEngine.computeFrameMad(topFeature.lumaGrid, nextFeature.lumaGrid, frameHeight);
                 float madRef = (addedTopHeight > 0) ? madTop : madBottom;
-                if (madRef < 1.5f || StitchEngine.isEffectivelyUnchanged(refFeature, nextFeature)) {
+                if (madRef < 1.5f || StitchEngine.isEffectivelyUnchanged(refFeature, nextFeature, safeMask)) {
                     consecutiveUnchangedFrames++;
                     nextFrame.recycle();
                     return RESULT_UNCHANGED;
@@ -1329,48 +1756,60 @@ public class LongScreenshotManager {
 
                 if (addedBottomHeight > 0) {
                     // Case A：已锁定向下拼接会话，任何回滚均仅裁剪底部，绝不误删顶部
-                    if (madTop < 1.5f || StitchEngine.isEffectivelyUnchanged(topFeature, nextFeature)) {
+                    if (madTop < 1.5f || StitchEngine.isEffectivelyUnchanged(topFeature, nextFeature, safeMask)) {
                         int backDy = addedBottomHeight;
                         return applyRollbackBottom(nextFrame, nextFeature, backDy,
                                 "✂️ 已回到起点并裁剪底部 " + backDy + "px (" + frameWidth + "×" + frameHeight + ")");
                     }
                     StitchEngine.StitchMatch downMatch = StitchEngine.findVerticalScrollOffset(
-                            bottomFeature, nextFeature, Math.max(0, scrollDeltaYHint));
-                    if (downMatch != null) {
-                        return applyExtendDown(nextFrame, nextFeature, downMatch);
+                            bottomFeature, nextFeature, Math.max(0, scrollDeltaYHint), safeMask);
+                    if (maxCleanDy > 0 && downMatch != null && downMatch.dy > maxCleanDy) {
+                        downMatch = null;
                     }
-                    StitchEngine.StitchMatch rollbackBottom = StitchEngine.findVerticalScrollOffset(nextFeature, bottomFeature);
+                    if (!passesRecoveryGuard(downMatch, true)) {
+                        downMatch = null;
+                    }
+                    if (downMatch != null) {
+                        return applyExtendDown(nextFrame, nextFeature, downMatch, overlayBotToAvoid);
+                    }
+                    StitchEngine.StitchMatch rollbackBottom = StitchEngine.findVerticalScrollOffset(
+                            nextFeature, bottomFeature, 0, safeMask);
                     if (rollbackBottom != null && rollbackBottom.dy <= addedBottomHeight) {
                         return applyRollbackBottom(nextFrame, nextFeature, rollbackBottom.dy,
                                 "✂️ 检测到回滚，已裁剪底部 " + rollbackBottom.dy + "px (" + frameWidth + "×" + (totalHeight - rollbackBottom.dy) + ")");
                     }
                     int newAdded = StitchEngine.findCheckpointRollbackNewAddedHeight(
-                            downCheckpoints, addedBottomHeight, nextFeature, true);
+                            downCheckpoints, addedBottomHeight, nextFeature, true, safeMask);
                     if (newAdded >= 0 && newAdded < addedBottomHeight) {
                         int backDy = addedBottomHeight - newAdded;
                         return applyRollbackBottom(nextFrame, nextFeature, backDy,
                                 "✂️ 已回滚对齐，裁剪底部 " + backDy + "px (" + frameWidth + "×" + (totalHeight - backDy) + ")");
                     }
-                    int bridged = tryBlankBridgeOrSkip(nextFrame, nextFeature, scrollDeltaYHint);
+                    int bridged = tryBlankBridgeOrSkip(nextFrame, nextFeature, scrollDeltaYHint, overlayBotToAvoid);
                     if (bridged >= 0) return bridged;
                 } else if (addedTopHeight > 0) {
                     // Case B：已锁定向上拼接会话，任何回滚均仅裁剪顶部，绝不误删底部
-                    if (madBottom < 1.5f || StitchEngine.isEffectivelyUnchanged(bottomFeature, nextFeature)) {
+                    if (madBottom < 1.5f || StitchEngine.isEffectivelyUnchanged(bottomFeature, nextFeature, safeMask)) {
                         int backDy = addedTopHeight;
                         return applyRollbackTop(nextFrame, nextFeature, backDy,
                                 "✂️ 已回到起点并裁剪顶部 " + backDy + "px (" + frameWidth + "×" + frameHeight + ")");
                     }
-                    StitchEngine.StitchMatch upMatch = StitchEngine.findVerticalScrollOffset(nextFeature, topFeature);
+                    StitchEngine.StitchMatch upMatch = StitchEngine.findVerticalScrollOffset(
+                            nextFeature, topFeature, 0, safeMask);
+                    if (!passesRecoveryGuard(upMatch, false)) {
+                        upMatch = null;
+                    }
                     if (upMatch != null) {
                         return applyExtendUp(nextFrame, nextFeature, upMatch);
                     }
-                    StitchEngine.StitchMatch rollbackTop = StitchEngine.findVerticalScrollOffset(topFeature, nextFeature);
+                    StitchEngine.StitchMatch rollbackTop = StitchEngine.findVerticalScrollOffset(
+                            topFeature, nextFeature, 0, safeMask);
                     if (rollbackTop != null && rollbackTop.dy <= addedTopHeight) {
                         return applyRollbackTop(nextFrame, nextFeature, rollbackTop.dy,
                                 "✂️ 检测到回滚，已裁剪顶部 " + rollbackTop.dy + "px (" + frameWidth + "×" + (totalHeight - rollbackTop.dy) + ")");
                     }
                     int newAdded = StitchEngine.findCheckpointRollbackNewAddedHeight(
-                            upCheckpoints, addedTopHeight, nextFeature, false);
+                            upCheckpoints, addedTopHeight, nextFeature, false, safeMask);
                     if (newAdded >= 0 && newAdded < addedTopHeight) {
                         int backDy = addedTopHeight - newAdded;
                         return applyRollbackTop(nextFrame, nextFeature, backDy,
@@ -1379,20 +1818,30 @@ public class LongScreenshotManager {
                 } else {
                     // Case C：初始单屏阶段，优先匹配向下滚动，仅在无向下匹配且向上位移足够大时锁定向上
                     StitchEngine.StitchMatch downMatch = StitchEngine.findVerticalScrollOffset(
-                            bottomFeature, nextFeature, Math.max(0, scrollDeltaYHint));
-                    if (downMatch != null) {
-                        return applyExtendDown(nextFrame, nextFeature, downMatch);
+                            bottomFeature, nextFeature, Math.max(0, scrollDeltaYHint), safeMask);
+                    if (maxCleanDy > 0 && downMatch != null && downMatch.dy > maxCleanDy) {
+                        downMatch = null;
                     }
-                    StitchEngine.StitchMatch upMatch = StitchEngine.findVerticalScrollOffset(nextFeature, topFeature);
+                    if (!passesRecoveryGuard(downMatch, true)) {
+                        downMatch = null;
+                    }
+                    if (downMatch != null) {
+                        return applyExtendDown(nextFrame, nextFeature, downMatch, overlayBotToAvoid);
+                    }
+                    StitchEngine.StitchMatch upMatch = StitchEngine.findVerticalScrollOffset(
+                            nextFeature, topFeature, 0, safeMask);
+                    if (!passesRecoveryGuard(upMatch, false)) {
+                        upMatch = null;
+                    }
                     if (upMatch != null && upMatch.dy >= Math.max(24, frameHeight / 25)) {
                         return applyExtendUp(nextFrame, nextFeature, upMatch);
                     }
-                    int bridged = tryBlankBridgeOrSkip(nextFrame, nextFeature, scrollDeltaYHint);
+                    int bridged = tryBlankBridgeOrSkip(nextFrame, nextFeature, scrollDeltaYHint, overlayBotToAvoid);
                     if (bridged >= 0) return bridged;
                 }
 
                 // 极小滚动（尚未达到最小拼接位移）：静默等待用户再滚一点，避免误报
-                if (StitchEngine.isTinyUnstitchedShift(refFeature, nextFeature, Math.max(14, frameHeight / 100))) {
+                if (StitchEngine.isTinyUnstitchedShift(refFeature, nextFeature, Math.max(14, frameHeight / 100), safeMask)) {
                     nextFrame.recycle();
                     return RESULT_UNCHANGED;
                 }
@@ -1404,11 +1853,10 @@ public class LongScreenshotManager {
 
                 lastUnalignedLumaGrid = nextFeature.lumaGrid;
                 consecutiveUnalignedFrames++;
-                if (consecutiveUnalignedFrames == 1 && (SystemClock.uptimeMillis() - lastScrollEventTimeMs < 300L)) {
-                    updateStatus("📜 正在对齐重叠区...", "#93C5FD");
-                } else {
-                    updateStatus("⚠️ 未对齐重叠区，请稍往回滚一点", "#FBBF24");
-                }
+                setBorderAndBarState(LongShotBorderView.STATE_WARNING);
+                updateStatus(addedTopHeight > 0
+                        ? "⚠️ 滚太快未接上！请向下回滚到上一题对齐"
+                        : "⚠️ 滚太快未接上！请向上回滚到上一题对齐", "#FBBF24");
                 nextFrame.recycle();
                 return RESULT_UNALIGNED_MOVED;
             }
@@ -1510,8 +1958,11 @@ public class LongScreenshotManager {
         if (!active || finishing) return;
         finishing = true;
         active = false;
+        autoScrolling = false;
+        autoScrollStepInFlight = false;
         if (activeInstance == this) activeInstance = null;
 
+        mainHandler.removeCallbacks(autoScrollStepRunnable);
         mainHandler.removeCallbacks(activeCaptureRunnable);
         mainHandler.removeCallbacks(trailingSettleRunnable);
         mainHandler.removeCallbacks(periodicPollRunnable);
@@ -1644,9 +2095,12 @@ public class LongScreenshotManager {
             return;
         }
         active = false;
+        autoScrolling = false;
+        autoScrollStepInFlight = false;
         finishing = true;
         if (activeInstance == this) activeInstance = null;
 
+        mainHandler.removeCallbacks(autoScrollStepRunnable);
         mainHandler.removeCallbacks(activeCaptureRunnable);
         mainHandler.removeCallbacks(trailingSettleRunnable);
         mainHandler.removeCallbacks(periodicPollRunnable);

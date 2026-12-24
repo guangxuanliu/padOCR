@@ -494,6 +494,204 @@ public class StitchEngineTest {
         assertEquals(0, StitchEngine.findCheckpointRollbackNewAddedHeight(cps, 1300, backToStart, true));
     }
 
+    @Test
+    public void testRejectsCrossPageSameFooterAndPageBreakWithDifferentPageNumber() {
+        int h = 800;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int[] prevLuma = new int[h * cols];
+        int[] nextLuma = new int[h * cols];
+        Arrays.fill(prevLuma, 255);
+        Arrays.fill(nextLuma, 255);
+
+        // prev（第2页底部）：上方是第2/3题正文，y=510横线，y=520..538页脚 "2 | 套卷1"，y=556..559灰分隔带，下方空白
+        drawDistinctTextBlock(prevLuma, 60, 480, 6, 86, 101);
+        for (int c = 8; c < 88; c++) prevLuma[510 * cols + c] = 160;
+        drawDistinctTextBlock(prevLuma, 520, 538, 44, 58, 999);
+        drawDistinctTextBlock(prevLuma, 520, 538, 39, 42, 20); // 页码 "2"
+        for (int y = 556; y <= 559; y++) Arrays.fill(prevLuma, y * cols, (y + 1) * cols, 236);
+
+        // next（第4页底部 + 第5页第12题）：整体上移 dy=200 使横线、"| 套卷1" 和灰分隔带重合，但页码改为 "4" 且下方是第12题
+        drawDistinctTextBlock(nextLuma, 20, 290, 6, 86, 202);
+        for (int c = 8; c < 88; c++) nextLuma[310 * cols + c] = 160;
+        drawDistinctTextBlock(nextLuma, 320, 338, 44, 58, 999);
+        for (int y = 320; y < 338; y++) {
+            for (int c = 39; c < 42; c++) {
+                // 反相模拟不同页码数字（例如 "2" vs "4"）
+                nextLuma[y * cols + c] = (prevLuma[(y + 200) * cols + c] < 100) ? 255 : 25;
+            }
+        }
+        for (int y = 356; y <= 359; y++) Arrays.fill(nextLuma, y * cols, (y + 1) * cols, 236);
+        drawDistinctTextBlock(nextLuma, 410, 760, 6, 86, 303);
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(prevLuma, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(nextLuma, 0, h);
+        assertNull("跨页仅页脚模板/横线/灰分隔带重合且3列页码不同时绝不能误拼接",
+                StitchEngine.findVerticalScrollOffset(prev, next));
+
+        // 极端情况：页码差异仅占 1 列（例如窄数字 "2" vs "4" 仅 6 行在该列反相）
+        int[] nextNarrow = nextLuma.clone();
+        for (int y = 320; y < 338; y++) {
+            for (int c = 39; c < 42; c++) {
+                nextNarrow[y * cols + c] = prevLuma[(y + 200) * cols + c];
+            }
+        }
+        for (int y = 322; y < 328; y++) {
+            nextNarrow[y * cols + 41] = (prevLuma[(y + 200) * cols + 41] < 100) ? 255 : 25;
+        }
+        StitchEngine.FrameFeature nextNarrowFeat = sliceFromLuma(nextNarrow, 0, h);
+        assertNull("跨页仅页脚模板重合且窄至1列页码不同时也绝不能误拼接",
+                StitchEngine.findVerticalScrollOffset(prev, nextNarrowFeat));
+
+        // 对照组：真实相邻滚动 dy=180（页码一致且保留第2/3题末尾正文）应精确对齐
+        int totalH = h + 220;
+        int[] realPage = new int[totalH * cols];
+        Arrays.fill(realPage, 255);
+        drawDistinctTextBlock(realPage, 60, 480, 6, 86, 101);
+        for (int c = 8; c < 88; c++) realPage[510 * cols + c] = 160;
+        drawDistinctTextBlock(realPage, 520, 538, 44, 58, 999);
+        drawDistinctTextBlock(realPage, 520, 538, 39, 42, 20);
+        for (int y = 556; y <= 559; y++) Arrays.fill(realPage, y * cols, (y + 1) * cols, 236);
+        drawDistinctTextBlock(realPage, 610, 960, 6, 86, 404);
+
+        StitchEngine.FrameFeature realPrev = sliceFromLuma(realPage, 0, h);
+        StitchEngine.FrameFeature realNext = sliceFromLuma(realPage, 180, h);
+        StitchEngine.StitchMatch realMatch = StitchEngine.findVerticalScrollOffset(realPrev, realNext);
+        assertNotNull("真实相邻页面滚动应准确对齐", realMatch);
+        assertEquals(180, realMatch.dy);
+    }
+
+    @Test
+    public void testRejectsPureBoilerplatePageSeparatorAndHorizontalRule() {
+        int h = 800;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int[] prevLuma = new int[h * cols];
+        int[] nextLuma = new int[h * cols];
+        Arrays.fill(prevLuma, 255);
+        Arrays.fill(nextLuma, 255);
+
+        // prev 与 next 正文完全不同，仅在偏移 dy=220 处共享水平分隔线与灰底 PDF 页缝
+        drawSparseTextBand(prevLuma, 40, 460, 6, 86, 5);
+        for (int c = 0; c < cols; c++) prevLuma[540 * cols + c] = 150;
+        for (int y = 570; y <= 574; y++) Arrays.fill(prevLuma, y * cols, (y + 1) * cols, 236);
+
+        for (int c = 0; c < cols; c++) nextLuma[320 * cols + c] = 150;
+        for (int y = 350; y <= 354; y++) Arrays.fill(nextLuma, y * cols, (y + 1) * cols, 236);
+        drawSparseTextBand(nextLuma, 420, 760, 6, 86, 37);
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(prevLuma, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(nextLuma, 0, h);
+        assertNull("纯横线与灰底分页符不能触发拼接",
+                StitchEngine.findVerticalScrollOffset(prev, next));
+    }
+
+    @Test
+    public void testRejectsEmptyTableVerticalGridLinesWithoutMatchingCellText() {
+        int h = 800;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int[] prevLuma = new int[h * cols];
+        int[] nextLuma = new int[h * cols];
+        Arrays.fill(prevLuma, 255);
+        Arrays.fill(nextLuma, 255);
+
+        // 仅有重复的空表格竖线（缺乏纵向变化纹理）
+        int[] gridCols = {10, 35, 60, 85};
+        for (int y = 100; y < 650; y++) {
+            for (int gc : gridCols) {
+                prevLuma[y * cols + gc] = 80;
+                nextLuma[y * cols + gc] = 80;
+            }
+        }
+        // 顶部与底部的非重叠区放置不同题目
+        drawSparseTextBand(prevLuma, 20, 90, 8, 88, 3);
+        drawSparseTextBand(nextLuma, 660, 760, 8, 88, 27);
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(prevLuma, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(nextLuma, 0, h);
+        assertNull("无有效纵向特征变化的空表格竖线不应误匹配",
+                StitchEngine.findVerticalScrollOffset(prev, next));
+    }
+
+    @Test
+    public void testBottomGesturePillDoesNotBridgeIntoMarginAndSeamTrimsAbovePill() {
+        int h = 800;
+        int trueDy = 300;
+        int totalH = h + trueDy + 60;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int[][] page = buildRichPage(totalH);
+
+        int[] prevLuma = new int[h * cols];
+        int[] nextLuma = new int[h * cols];
+        System.arraycopy(page[0], 0, prevLuma, 0, h * cols);
+        System.arraycopy(page[0], trueDy * cols, nextLuma, 0, h * cols);
+
+        // 底部 h-28..h 为纯白留边，h-28..h-18 中央有系统手势小白条（黑芯）
+        for (int y = h - 28; y < h; y++) {
+            Arrays.fill(prevLuma, y * cols, (y + 1) * cols, 255);
+            Arrays.fill(nextLuma, y * cols, (y + 1) * cols, 255);
+        }
+        for (int y = h - 28; y < h - 18; y++) {
+            for (int c = 32; c < 64; c++) {
+                prevLuma[y * cols + c] = 20;
+                nextLuma[y * cols + c] = 20;
+            }
+        }
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(prevLuma, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(nextLuma, 0, h);
+
+        StitchEngine.StitchMatch match = StitchEngine.findVerticalScrollOffset(prev, next);
+        assertNotNull("含底部手势条时应正常对齐滚动内容", match);
+        assertEquals(trueDy, match.dy);
+        int matchEndPrev = match.matchEndNext + match.dy;
+        assertTrue("匹配区间不应跨过手势条桥接到下方白边，matchEndPrev=" + matchEndPrev,
+                matchEndPrev < h - 28);
+
+        int trim = StitchEngine.findBestCleanSeamTrim(prev, next, trueDy, 29, 100, true);
+        assertTrue("最佳接缝裁切量应完全剔除底部手势条，实际 trim=" + trim, trim >= 29);
+    }
+
+    @Test
+    public void testTopRightControlBarOverlayMaskMatchesWithoutHidingBar() {
+        int frameW = 1920;
+        int h = 900;
+        int trueDy = 340;
+        int totalH = h + trueDy + 60;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int[][] page = buildRichPage(totalH);
+
+        int[] prevLuma = new int[h * cols];
+        int[] nextLuma = new int[h * cols];
+        System.arraycopy(page[0], 0, prevLuma, 0, h * cols);
+        System.arraycopy(page[0], trueDy * cols, nextLuma, 0, h * cols);
+
+        // 右上角悬浮控制栏（真实 1920px 坐标系下 [1020, 1820) × [20, 110)）及左侧未遮罩投影带 [980, 1020)
+        int barLocalL = 1020;
+        int barLocalR = 1820;
+        int barLocalT = 20;
+        int barLocalB = 110;
+        int xStart = Math.round(frameW * 0.02f);
+        int xEnd = Math.max(xStart + 1, Math.round(frameW * 0.94f));
+        int span = xEnd - xStart;
+        for (int y = barLocalT; y < barLocalB; y++) {
+            for (int c = 0; c < cols; c++) {
+                int sx = Math.min(frameW - 1, xStart + (int) ((c + 0.5f) * span / cols));
+                if (sx >= barLocalL - 40 && sx < barLocalR) {
+                    prevLuma[y * cols + c] = 30;
+                    nextLuma[y * cols + c] = 30;
+                }
+            }
+        }
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(prevLuma, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(nextLuma, 0, h);
+        StitchEngine.OverlayMask mask = StitchEngine.OverlayMask.fromLocalOverlay(
+                frameW, h, 0, 24, barLocalL, barLocalT, barLocalR, barLocalB);
+
+        StitchEngine.StitchMatch match = StitchEngine.findVerticalScrollOffset(prev, next, 0, mask);
+        assertNotNull("携带右上角控制栏 OverlayMask（含左侧未遮罩阴影边）时无需隐藏即可精确对齐", match);
+        assertEquals(trueDy, match.dy);
+    }
+
     private static int[][] buildRichPage(int totalH) {
         int cols = StitchEngine.SAMPLE_COLS;
         int[] pageLuma = new int[totalH * cols];
@@ -517,6 +715,27 @@ public class StitchEngineTest {
             for (int c = cStart; c < cEnd; c++) {
                 boolean ink = (((y * 13 + c * 7 + seed * 31) % 5) == 0) || (((y + c * seed) % 7) == 0);
                 luma[rowBase + c] = ink ? 35 : 250;
+            }
+        }
+    }
+
+    private static void drawDistinctTextBlock(int[] luma, int yStart, int yEnd, int cStart, int cEnd, int blockId) {
+        int cols = StitchEngine.SAMPLE_COLS;
+        for (int y = yStart; y < yEnd; y++) {
+            int lineOffset = (y - yStart) % 28;
+            if (lineOffset >= 18) continue; // 18px 字高 + 10px 行距
+            int lineIdx = (y - yStart) / 28;
+            int rowBase = y * cols;
+            for (int c = cStart; c < cEnd; c++) {
+                long h = ((long) (lineOffset / 2) * 2654435761L)
+                        ^ ((long) c * 2246822519L)
+                        ^ ((long) (lineIdx + 1) * 3266489917L)
+                        ^ ((long) (blockId + 17) * 668265263L);
+                h ^= (h >>> 15);
+                h *= 2246822519L;
+                h ^= (h >>> 13);
+                boolean ink = (Math.abs(h) % 100) < 32;
+                luma[rowBase + c] = ink ? 35 : 255;
             }
         }
     }

@@ -65,4 +65,28 @@ public class LongScreenshotPlacementTest {
         assertTrue(pos[0] >= 24 && pos[0] + 700 <= 2536);
         assertEquals(1500 - 144, pos[1]);
     }
+
+    @Test
+    public void testFullScreenPreferTopRightAvoidsBottomIncomingZone() {
+        int[] pos = LongScreenshotManager.computeControlBarPosition(
+                0, 0, 2560, 1600,
+                24, 60, 2536, 1500,
+                700, 144, 20, true);
+        assertEquals(2536 - 700, pos[0]);
+        assertEquals(60, pos[1]);
+    }
+
+    @Test
+    public void testComputeAutoScrollSwipeYStaysOutOfBottomGestureZoneAndTopBar() {
+        int[] ys = LongScreenshotManager.computeAutoScrollSwipeY(
+                0, 1600, 1600,
+                220, 80, 24);
+        int startY = ys[0];
+        int endY = ys[1];
+        assertTrue("startY should stay above bottom gesture zone: " + startY, startY < 1600 - 80);
+        assertTrue("endY should stay below top bar: " + endY, endY >= 220);
+        assertTrue("swipe should scroll down (finger moves up)", startY > endY);
+        int dist = startY - endY;
+        assertTrue("swipe distance should stay controlled (< 50% screen): " + dist, dist > 200 && dist < 800);
+    }
 }
