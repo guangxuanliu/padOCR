@@ -6,7 +6,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.net.Uri;
@@ -22,6 +21,7 @@ import android.widget.Toast;
 
 import com.shuatidazi.app.core.AppExecutors;
 import com.shuatidazi.app.core.AppPrefs;
+import com.shuatidazi.app.core.BitmapDecodeUtils;
 import com.shuatidazi.app.core.CrashReporter;
 import com.shuatidazi.app.core.UiUtils;
 import com.shuatidazi.app.model.EncodedImage;
@@ -29,7 +29,6 @@ import com.shuatidazi.app.verify.VerifyWindowHost;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.util.HashSet;
 import java.util.List;
@@ -303,24 +302,8 @@ public class MainActivity extends Activity {
     private void launchCropFromUri(final Uri imageUri) {
         final UiKit.LoadingHud loading = UiKit.showLoadingHud(this, "加载图片...", null);
         AppExecutors.runIo(() -> {
-            Bitmap loaded = null;
-            try (InputStream is = getContentResolver().openInputStream(imageUri)) {
-                Bitmap raw = BitmapFactory.decodeStream(is);
-                if (raw != null) {
-                    int maxSide = 3000;
-                    int w = raw.getWidth();
-                    int h = raw.getHeight();
-                    if (w > maxSide || h > maxSide) {
-                        float ratio = Math.min((float) maxSide / w, (float) maxSide / h);
-                        loaded = Bitmap.createScaledBitmap(raw, Math.round(w * ratio), Math.round(h * ratio), true);
-                        if (loaded != raw) raw.recycle();
-                    } else {
-                        loaded = raw;
-                    }
-                }
-            } catch (Exception ignored) {
-                loaded = null;
-            }
+            Bitmap loaded = BitmapDecodeUtils.decodeSampledFromUri(
+                    MainActivity.this, imageUri, 3000, 3000, 9_000_000L);
 
             final Bitmap finalBmp = loaded;
             runOnUiThread(() -> {
@@ -364,11 +347,9 @@ public class MainActivity extends Activity {
         Bitmap raw;
         try {
             if (localPath != null && !localPath.isEmpty()) {
-                raw = BitmapFactory.decodeFile(localPath);
+                raw = BitmapDecodeUtils.decodeSampledFromFile(localPath, 4096, 4096, 4_200_000L);
             } else {
-                try (InputStream is = getContentResolver().openInputStream(imageUri)) {
-                    raw = BitmapFactory.decodeStream(is);
-                }
+                raw = BitmapDecodeUtils.decodeSampledFromUri(this, imageUri, 4096, 4096, 4_200_000L);
             }
         } finally {
             deleteTempCropFileIfOwned(this, localPath);

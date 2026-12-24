@@ -141,4 +141,29 @@ public class OcrTextUtilsTest {
         String prose = "第一句总结。\n---\n第二句开始。";
         assertEquals(prose, OcrTextUtils.cleanOcrResult(prose));
     }
+
+    @Test
+    public void testCurrencyDollarAndProseUnderscoresPreserved() {
+        assertEquals("The company spent $500 in Q1 and $1,200 in Q2.",
+                OcrTextUtils.latexToPlain("The company spent $500 in Q1 and $1,200 in Q2."));
+        assertEquals("Revenue grew from $120 to $350 in 2025.",
+                OcrTextUtils.latexToPlain("Revenue grew from $120 to $350 in 2025."));
+        assertEquals("item_1 costs $500 and item_2 costs $600",
+                OcrTextUtils.latexToPlain("item_1 costs $500 and item_2 costs $600"));
+        assertEquals("Price is $500, ratio is (a+b)/c",
+                OcrTextUtils.latexToPlain("Price is $500, ratio is $\\frac{a+b}{c}$"));
+        assertEquals("Cost is $500",
+                OcrTextUtils.latexToPlain("Cost is \\$500"));
+        assertEquals("x₁ + x₂ = 10",
+                OcrTextUtils.latexToPlain("$x_1 + x_2 = 10$"));
+    }
+
+    @Test
+    public void testUnclosedThinkAndStreamingPreview() {
+        assertEquals("", OcrTextUtils.cleanExplainDisplay("<think>未闭合思考"));
+        assertEquals("正文", OcrTextUtils.cleanExplainDisplay("<think>思考</think>正文<think>尾部截断"));
+        assertTrue(OcrTextUtils.formatStreamingDisplay("<think>正在推理中abc", 0).contains("深度思考中"));
+        assertEquals("🧠 深度思考中（已推理 128 字）...", OcrTextUtils.formatStreamingDisplay("", 128));
+        assertEquals("最终解析", OcrTextUtils.formatStreamingDisplay("<think>思考完毕</think>最终解析", 50));
+    }
 }

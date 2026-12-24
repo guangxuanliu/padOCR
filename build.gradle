@@ -21,13 +21,20 @@ android {
                 keyPassword System.getenv("SIGNING_KEY_PASSWORD") ?: "shuatibuddy123"
             }
         }
-        buildTypes {
-            debug {
+    }
+    buildTypes {
+        debug {
+            if (fixedKeystore.exists()) {
                 signingConfig signingConfigs.fixed
             }
-            release {
+        }
+        release {
+            if (fixedKeystore.exists()) {
                 signingConfig signingConfigs.fixed
             }
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
     compileOptions {

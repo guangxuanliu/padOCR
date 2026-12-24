@@ -3,8 +3,8 @@ package com.shuatidazi.app;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -26,6 +26,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.shuatidazi.app.core.AppExecutors;
+import com.shuatidazi.app.core.BitmapDecodeUtils;
 import com.shuatidazi.app.core.CrashReporter;
 import com.shuatidazi.app.core.UiUtils;
 import com.shuatidazi.app.model.EncodedImage;
@@ -34,7 +35,6 @@ import com.shuatidazi.app.model.OcrClient;
 import com.shuatidazi.app.model.PromptTemplates;
 
 import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -80,6 +80,7 @@ public class AiChatActivity extends Activity {
     private LinearLayout sceneRow;
     private ScrollView msgScroll;
     private LinearLayout msgContainer;
+    private LinearLayout composerInner;
     private LinearLayout attachBar;
     private ImageView ivAttachThumb;
     private TextView tvAttachInfo;
@@ -171,17 +172,11 @@ public class AiChatActivity extends Activity {
         msgContainer.setOrientation(LinearLayout.VERTICAL);
         msgContainer.setPadding(dp(12), dp(12), dp(12), dp(16));
 
-        if (UiKit.screenWidthDp(this) > 760) {
-            FrameLayout holder = new FrameLayout(this);
-            FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(dp(760), ViewGroup.LayoutParams.WRAP_CONTENT);
-            flp.gravity = Gravity.CENTER_HORIZONTAL;
-            holder.addView(msgContainer, flp);
-            msgScroll.addView(holder, new ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        } else {
-            msgScroll.addView(msgContainer, new ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        }
+        FrameLayout msgHolder = new FrameLayout(this);
+        msgHolder.addView(msgContainer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
+        msgScroll.addView(msgHolder, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(msgScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // 底部输入区
@@ -191,7 +186,7 @@ public class AiChatActivity extends Activity {
         composerOuter.setElevation(dp(4));
         composerOuter.addView(UiKit.hairline(this, 0));
 
-        LinearLayout composerInner = new LinearLayout(this);
+        composerInner = new LinearLayout(this);
         composerInner.setOrientation(LinearLayout.VERTICAL);
         composerInner.setPadding(dp(12), dp(8), dp(12), dp(10));
 
@@ -266,17 +261,13 @@ public class AiChatActivity extends Activity {
 
         composerInner.addView(inputRow);
 
-        if (UiKit.screenWidthDp(this) > 760) {
-            FrameLayout cHolder = new FrameLayout(this);
-            FrameLayout.LayoutParams cFlp = new FrameLayout.LayoutParams(dp(760), ViewGroup.LayoutParams.WRAP_CONTENT);
-            cFlp.gravity = Gravity.CENTER_HORIZONTAL;
-            cHolder.addView(composerInner, cFlp);
-            composerOuter.addView(cHolder);
-        } else {
-            composerOuter.addView(composerInner);
-        }
+        FrameLayout composerHolder = new FrameLayout(this);
+        composerHolder.addView(composerInner, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
+        composerOuter.addView(composerHolder);
         root.addView(composerOuter);
 
+        applyResponsiveWidth();
         setContentView(root);
 
         startNewSession(false);
@@ -301,6 +292,28 @@ public class AiChatActivity extends Activity {
             initRoute(null);
         }
         refreshTopControls();
+    }
+
+    private void applyResponsiveWidth() {
+        int targetW = UiKit.screenWidthDp(this) > 760 ? dp(760) : ViewGroup.LayoutParams.MATCH_PARENT;
+        if (msgContainer != null && msgContainer.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) msgContainer.getLayoutParams();
+            lp.width = targetW;
+            lp.gravity = Gravity.CENTER_HORIZONTAL;
+            msgContainer.setLayoutParams(lp);
+        }
+        if (composerInner != null && composerInner.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) composerInner.getLayoutParams();
+            lp.width = targetW;
+            lp.gravity = Gravity.CENTER_HORIZONTAL;
+            composerInner.setLayoutParams(lp);
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        applyResponsiveWidth();
     }
 
     @Override
@@ -493,18 +506,16 @@ public class AiChatActivity extends Activity {
             AppExecutors.runIo(() -> {
                 EncodedImage enc = null;
                 Bitmap thumb = null;
-                try (InputStream is = getContentResolver().openInputStream(uri)) {
-                    if (is != null) {
-                        Bitmap raw = BitmapFactory.decodeStream(is);
-                        if (raw != null) {
-                            Bitmap scaled = scaleDownBitmap(raw, MAX_CHAT_IMAGE_SIDE);
-                            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                            scaled.compress(Bitmap.CompressFormat.JPEG, 86, baos);
-                            enc = new EncodedImage("image/jpeg", baos.toByteArray());
-                            thumb = Bitmap.createScaledBitmap(scaled, 96, 96, true);
-                            if (raw != scaled && raw != thumb) raw.recycle();
-                            if (scaled != thumb) scaled.recycle();
-                        }
+                try {
+                    Bitmap scaled = BitmapDecodeUtils.decodeSampledFromUri(
+                            this, uri, MAX_CHAT_IMAGE_SIDE, MAX_CHAT_IMAGE_SIDE,
+                            (long) MAX_CHAT_IMAGE_SIDE * MAX_CHAT_IMAGE_SIDE);
+                    if (scaled != null) {
+                        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 86, baos);
+                        enc = new EncodedImage("image/jpeg", baos.toByteArray());
+                        thumb = Bitmap.createScaledBitmap(scaled, 96, 96, true);
+                        if (scaled != thumb) scaled.recycle();
                     }
                 } catch (Throwable ignored) {
                 }
@@ -529,18 +540,30 @@ public class AiChatActivity extends Activity {
         }
     }
 
-    private static Bitmap scaleDownBitmap(Bitmap src, int maxSide) {
-        int w = src.getWidth();
-        int h = src.getHeight();
-        if (w <= maxSide && h <= maxSide) return src;
-        float ratio = Math.min((float) maxSide / w, (float) maxSide / h);
-        return Bitmap.createScaledBitmap(src, Math.max(1, Math.round(w * ratio)), Math.max(1, Math.round(h * ratio)), true);
+    private void stopGenerationByUser() {
+        cancelActiveRequest();
+        if (currentSession != null && !currentSession.messages.isEmpty()) {
+            ChatHistoryStore.ChatMsg last = currentSession.messages.get(currentSession.messages.size() - 1);
+            if ("assistant".equals(last.role)) {
+                String t = last.text == null ? "" : last.text.trim();
+                if (t.isEmpty() || t.startsWith("⏳") || t.startsWith("🧠")) {
+                    last.text = "（已停止生成）";
+                    last.isError = true;
+                } else if (!t.endsWith("[已停止]")) {
+                    last.text = t + " [已停止]";
+                }
+            }
+            currentSession.updatedAt = System.currentTimeMillis();
+            ChatHistoryStore.upsertSession(this, currentSession);
+        }
+        refreshTopControls();
+        renderMessages();
+        Toast.makeText(this, "已停止生成", Toast.LENGTH_SHORT).show();
     }
 
     private void handleSendOrStop() {
         if (generating) {
-            cancelActiveRequest();
-            Toast.makeText(this, "已停止生成", Toast.LENGTH_SHORT).show();
+            stopGenerationByUser();
             return;
         }
         String text = etInput.getText().toString().trim();
@@ -635,10 +658,11 @@ public class AiChatActivity extends Activity {
                         () -> isFinishing() || isDestroyed() || mySeq != requestSeq,
                         accumulated -> runOnUiThread(() -> {
                             if (isFinishing() || isDestroyed() || mySeq != requestSeq) return;
+                            boolean follow = isNearBottom();
                             assistantMsg.text = accumulated;
                             if (streamingTextView != null) {
                                 streamingTextView.setText(accumulated);
-                                scrollToBottom();
+                                if (follow) scrollToBottom();
                             }
                         }));
             } catch (OcrRouter.ApiException ae) {
@@ -662,6 +686,7 @@ public class AiChatActivity extends Activity {
 
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed() || mySeq != requestSeq) return;
+                boolean follow = isNearBottom();
                 generating = false;
                 assistantMsg.latencyMs = costMs;
                 if (success) {
@@ -677,7 +702,7 @@ public class AiChatActivity extends Activity {
                 ChatHistoryStore.upsertSession(this, currentSession);
                 refreshTopControls();
                 renderMessages();
-                scrollToBottom();
+                if (follow) scrollToBottom();
             });
         });
     }
@@ -1125,7 +1150,19 @@ public class AiChatActivity extends Activity {
     }
 
     private void scrollToBottom() {
-        msgScroll.post(() -> msgScroll.fullScroll(View.FOCUS_DOWN));
+        msgScroll.post(() -> {
+            if (msgScroll != null && msgScroll.getChildCount() > 0) {
+                int targetY = Math.max(0, msgScroll.getChildAt(0).getHeight()
+                        - msgScroll.getHeight() + msgScroll.getPaddingBottom());
+                msgScroll.scrollTo(0, targetY);
+            }
+        });
+    }
+
+    private boolean isNearBottom() {
+        if (msgScroll == null || msgScroll.getChildCount() == 0) return true;
+        int diff = msgScroll.getChildAt(0).getBottom() - (msgScroll.getHeight() + msgScroll.getScrollY());
+        return diff <= dp(84);
     }
 
     private static String formatLatency(long ms) {

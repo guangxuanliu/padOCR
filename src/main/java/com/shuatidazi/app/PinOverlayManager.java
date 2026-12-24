@@ -374,6 +374,12 @@ public final class PinOverlayManager {
                     super.onDetachedFromWindow();
                 }
 
+                @Override
+                protected void onConfigurationChanged(android.content.res.Configuration newConfig) {
+                    super.onConfigurationChanged(newConfig);
+                    post(PinWindow.this::onPinConfigChanged);
+                }
+
                 private boolean handleWindowEscapeKey(KeyEvent event) {
                     if (event == null || closed || folded || locked || tempHidden) return false;
                     int kc = event.getKeyCode();
@@ -1015,6 +1021,66 @@ public final class PinOverlayManager {
             lp.x = clamped[0];
             lp.y = clamped[1];
             updateLayoutSafe();
+        }
+
+        private void onPinConfigChanged() {
+            if (closed || root == null || lp == null) return;
+            DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+            int screenW = dm.widthPixels;
+            int screenH = dm.heightPixels;
+            if (screenW <= 0 || screenH <= 0) return;
+            statusH = MainActivity.getStatusBarHeight(ctx);
+            minW = MainActivity.dp(ctx, 155);
+            maxW = Math.max(minW, Math.round(screenW * 0.92f));
+            maxH = Math.max(MainActivity.dp(ctx, 110), Math.round((screenH - statusH) * 0.88f));
+            int peek = MainActivity.dp(ctx, 44);
+
+            if (savedW > 0 && savedH > 0) {
+                int sw = MainActivity.clamp(savedW, minW, maxW);
+                int sh = Math.max(MainActivity.dp(ctx, 64), Math.round(sw / aspectRatio));
+                if (sh > maxH) {
+                    sh = maxH;
+                    sw = MainActivity.clamp(Math.round(sh * aspectRatio), minW, maxW);
+                }
+                savedW = sw;
+                savedH = sh;
+                int[] savedClamped = computeClampedPosition(savedX, savedY, savedW, savedH, screenW, screenH, statusH, peek);
+                savedX = savedClamped[0];
+                savedY = savedClamped[1];
+            }
+
+            if (folded) {
+                int badgeW = Math.max(foldedBadge != null ? foldedBadge.getWidth() : 0, MainActivity.dp(ctx, 72));
+                boolean snapRight = lp.x > screenW / 3;
+                lp.x = snapRight ? Math.max(0, screenW - badgeW - MainActivity.dp(ctx, 4)) : MainActivity.dp(ctx, 4);
+                lp.y = MainActivity.clamp(lp.y, statusH, Math.max(statusH, screenH - MainActivity.dp(ctx, 52)));
+                updateLayoutSafe();
+                return;
+            }
+
+            int nw = MainActivity.clamp(lp.width, minW, maxW);
+            int nh = Math.max(MainActivity.dp(ctx, 64), Math.round(nw / aspectRatio));
+            if (nh > maxH) {
+                nh = maxH;
+                nw = MainActivity.clamp(Math.round(nh * aspectRatio), minW, maxW);
+            }
+            lp.width = nw;
+            lp.height = nh;
+            int[] clamped = computeClampedPosition(lp.x, lp.y, nw, nh, screenW, screenH, statusH, peek);
+            lp.x = clamped[0];
+            lp.y = clamped[1];
+            updateLayoutSafe();
+
+            if (locked && unlockBadgeView != null && unlockLp != null && wm != null) {
+                int bw = Math.max(unlockBadgeView.getWidth(), MainActivity.dp(ctx, 64));
+                int bh = Math.max(unlockBadgeView.getHeight(), MainActivity.dp(ctx, 28));
+                unlockLp.x = MainActivity.clamp(unlockLp.x, 0, Math.max(0, screenW - bw));
+                unlockLp.y = MainActivity.clamp(unlockLp.y, statusH, Math.max(statusH, screenH - bh));
+                try {
+                    wm.updateViewLayout(unlockBadgeView, unlockLp);
+                } catch (Throwable ignored) {
+                }
+            }
         }
 
         private void updateLayoutSafe() {

@@ -26,10 +26,33 @@ public final class OcrTextUtils {
 
     public static String cleanExplainDisplay(String raw) {
         if (raw == null) return "";
-        return raw.replaceAll("(?s)<think>.*?</think>", "")
-                .replace("**", "")
+        String s = raw.replaceAll("(?is)<think>.*?</think>\\s*", "");
+        int unclosedIdx = s.toLowerCase(Locale.ROOT).indexOf("<think>");
+        if (unclosedIdx >= 0) {
+            s = s.substring(0, unclosedIdx);
+        }
+        return s.replace("**", "")
                 .replace("```", "")
                 .replaceAll("(?m)^#{1,6}\\s*", "");
+    }
+
+    /** 流式输出展示：隐藏已闭合与未闭合的 <think> 块，并在仅收到推理内容时显示字数进度。 */
+    public static String formatStreamingDisplay(String rawContent, int reasoningChars) {
+        String s = rawContent == null ? "" : rawContent.replaceAll("(?is)<think>.*?</think>\\s*", "");
+        int thinkLen = Math.max(0, reasoningChars);
+        int unclosedIdx = s.toLowerCase(Locale.ROOT).indexOf("<think>");
+        if (unclosedIdx >= 0) {
+            thinkLen += Math.max(0, s.length() - (unclosedIdx + 7));
+            s = s.substring(0, unclosedIdx);
+        }
+        String cleaned = cleanExplainDisplay(s).trim();
+        if (!cleaned.isEmpty()) {
+            return cleaned;
+        }
+        if (thinkLen > 0) {
+            return "🧠 深度思考中（已推理 " + thinkLen + " 字）...";
+        }
+        return "";
     }
 
     /** 合并 PDF / 文献截屏中多余的硬换行（保留段落空行与常见选项/序号换行）。 */
@@ -196,7 +219,7 @@ public final class OcrTextUtils {
                 {"leqslant", "≤"}, {"geqslant", "≥"}, {"leq", "≤"}, {"geq", "≥"},
                 {"le", "≤"}, {"ge", "≥"}, {"neq", "≠"}, {"ne", "≠"}, {"approx", "≈"},
                 {"equiv", "≡"}, {"sim", "~"}, {"propto", "∝"},
-                {"infty", "∞"}, {"circ", "°"}, {"degree", "°"}, {"%", "%"},
+                {"infty", "∞"}, {"circ", "°"}, {"degree", "°"}, {"%", "%"}, {"$", "$"},
                 {"angle", "∠"}, {"perp", "⊥"}, {"parallel", "∥"}, {"triangle", "△"},
                 {"because", "∵"}, {"therefore", "∴"},
                 {"in", "∈"}, {"notin", "∉"}, {"subset", "⊂"}, {"subseteq", "⊆"},
@@ -223,15 +246,112 @@ public final class OcrTextUtils {
     private static final String SUPERSCRIPT_DST = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿ";
     private static final String SUBSCRIPT_SRC = "0123456789+-=()n";
     private static final String SUBSCRIPT_DST = "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₙ";
+    private static final char DOLLAR_PLACEHOLDER = '\uFFF0';
 
     /**
      * 将模型输出中的常见 LaTeX（分数、根号、上下标等）转为无歧义纯文本，如 \frac{\sqrt{2}}{3} → √(2)/3。
-     * 不含 LaTeX 标记的普通文本原样返回。
+     * 不含 LaTeX 标记的普通文本（以及美元金额 $500 等）原样保留。
      */
     public static String latexToPlain(String text) {
         if (text == null || text.isEmpty()) return "";
-        if (text.indexOf('\\') < 0 && text.indexOf('$') < 0) return text;
-        return latexMathToPlain(text);
+        boolean hasBackslash = text.indexOf('\\') >= 0;
+        boolean hasDollar = text.indexOf('$') >= 0;
+        if (!hasBackslash && !hasDollar) return text;
+        if (!hasBackslash) {
+            return convertDollarMathSpansOnly(text);
+        }
+        String protectedText = protectLiteralDollars(text);
+        return latexMathToPlain(protectedText).replace(String.valueOf(DOLLAR_PLACEHOLDER), "$");
+    }
+
+    private static String convertDollarMathSpansOnly(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        int n = text.length();
+        int i = 0;
+        while (i < n) {
+            if (text.charAt(i) == '$' && !isEscaped(text, i)) {
+                if (i + 1 < n && text.charAt(i + 1) == '$') {
+                    int close = text.indexOf("$$", i + 2);
+                    if (close > i + 2) {
+                        out.append(latexMathToPlain(text.substring(i + 2, close)));
+                        i = close + 2;
+                        continue;
+                    }
+                } else if (i + 1 < n && !Character.isWhitespace(text.charAt(i + 1))) {
+                    int close = findLineDollarClose(text, i + 1);
+                    if (close > i + 1 && !Character.isWhitespace(text.charAt(close - 1))
+                            && (close + 1 >= n || !Character.isDigit(text.charAt(close + 1)))) {
+                        String inner = text.substring(i + 1, close);
+                        if (hasMathOperator(inner)) {
+                            out.append(latexMathToPlain(inner));
+                            i = close + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            out.append(text.charAt(i));
+            i++;
+        }
+        return out.toString();
+    }
+
+    private static String protectLiteralDollars(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        int n = text.length();
+        int i = 0;
+        while (i < n) {
+            char c = text.charAt(i);
+            if (c == '\\' && i + 1 < n && text.charAt(i + 1) == '$' && !isEscaped(text, i)) {
+                out.append(DOLLAR_PLACEHOLDER);
+                i += 2;
+                continue;
+            }
+            if (c == '$' && !(i + 1 < n && text.charAt(i + 1) == '$')
+                    && !(i > 0 && text.charAt(i - 1) == '$')) {
+                if (i + 1 < n && Character.isDigit(text.charAt(i + 1))) {
+                    int close = findLineDollarClose(text, i + 1);
+                    boolean validMath = close > i + 1
+                            && !Character.isWhitespace(text.charAt(close - 1))
+                            && (close + 1 >= n || !Character.isDigit(text.charAt(close + 1)))
+                            && hasStrongMathSignal(text.substring(i + 1, close));
+                    if (!validMath) {
+                        out.append(DOLLAR_PLACEHOLDER);
+                        i++;
+                        continue;
+                    }
+                }
+            }
+            out.append(c);
+            i++;
+        }
+        return out.toString();
+    }
+
+    private static int findLineDollarClose(String s, int fromIdx) {
+        int n = s.length();
+        for (int k = fromIdx; k < n; k++) {
+            char ch = s.charAt(k);
+            if (ch == '\n' || ch == '\r') return -1;
+            if (ch == '$' && !isEscaped(s, k)) return k;
+        }
+        return -1;
+    }
+
+    private static boolean hasMathOperator(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ("^_=<>±×÷+-*/".indexOf(c) >= 0) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasStrongMathSignal(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ("\\=^_<>±×÷".indexOf(c) >= 0) return true;
+        }
+        return false;
     }
 
     /**

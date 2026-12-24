@@ -3,7 +3,9 @@ package com.shuatidazi.app;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
@@ -16,11 +18,12 @@ import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
+import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -47,6 +50,7 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public class VocabActivity extends Activity {
     private List<VocabStore.Entry> entries = new ArrayList<>();
+    private final List<VocabStore.Entry> filteredEntries = new ArrayList<>();
     private final Set<Long> revealedIds = new HashSet<>();
     private final Set<Long> hiddenIds = new HashSet<>();
     private final Set<Long> enrichingIds = new HashSet<>();
@@ -59,7 +63,11 @@ public class VocabActivity extends Activity {
     private volatile boolean destroyed = false;
 
     private Button btnTabLearning, btnTabArchived, btnRevealToggle;
-    private LinearLayout listContainer;
+    private LinearLayout headerInner;
+    private FrameLayout listContentHolder;
+    private ListView listView;
+    private TextView tvEmpty;
+    private VocabAdapter adapter;
     private TextView tvCountSummary;
 
     private LinearLayout feedbackBar;
@@ -84,12 +92,13 @@ public class VocabActivity extends Activity {
 
         root.addView(UiKit.topBar(this, "📖 生词速记本", btnExport, btnAdd));
 
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
+        // 顶部固定筛选与搜索栏（宽屏居中限宽 680dp）
+        FrameLayout headerOuter = new FrameLayout(this);
+        headerInner = new LinearLayout(this);
+        headerInner.setOrientation(LinearLayout.VERTICAL);
         int pad = UiKit.dp(this, 14);
-        body.setPadding(pad, pad, pad, UiKit.dp(this, 28));
+        headerInner.setPadding(pad, pad, pad, UiKit.dp(this, 6));
 
-        // 顶部筛选与自测控制条
         LinearLayout ctrlRow = new LinearLayout(this);
         ctrlRow.setOrientation(LinearLayout.HORIZONTAL);
         ctrlRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -120,7 +129,7 @@ public class VocabActivity extends Activity {
             render();
         });
         ctrlRow.addView(btnRevealToggle, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 32)));
-        body.addView(ctrlRow, UiKit.matchWrap(this, 0));
+        headerInner.addView(ctrlRow, UiKit.matchWrap(this, 0));
 
         // 搜索框（带一键清空按钮）
         FrameLayout searchWrap = new FrameLayout(this);
@@ -149,17 +158,43 @@ public class VocabActivity extends Activity {
                 render();
             }
         });
-        body.addView(searchWrap, UiKit.matchWrap(this, 10));
+        headerInner.addView(searchWrap, UiKit.matchWrap(this, 10));
 
         tvCountSummary = UiKit.text(this, "", 12f, UiKit.textSub(this), false);
-        body.addView(tvCountSummary, UiKit.matchWrap(this, 8));
+        headerInner.addView(tvCountSummary, UiKit.matchWrap(this, 8));
 
-        listContainer = new LinearLayout(this);
-        listContainer.setOrientation(LinearLayout.VERTICAL);
-        body.addView(listContainer, UiKit.matchWrap(this, 8));
+        headerOuter.addView(headerInner, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
+        root.addView(headerOuter, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        ScrollView sv = UiKit.wrapResponsiveScroll(this, body);
-        root.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        // 虚拟化 ListView 列表区（ViewHolder 复用，百千词流畅滚动）
+        FrameLayout listOuter = new FrameLayout(this);
+        listContentHolder = new FrameLayout(this);
+
+        listView = new ListView(this);
+        listView.setDivider(new ColorDrawable(Color.TRANSPARENT));
+        listView.setDividerHeight(UiKit.dp(this, 8));
+        listView.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        listView.setCacheColorHint(Color.TRANSPARENT);
+        listView.setClipToPadding(false);
+        listView.setPadding(pad, UiKit.dp(this, 4), pad, UiKit.dp(this, 28));
+        adapter = new VocabAdapter();
+        listView.setAdapter(adapter);
+        listContentHolder.addView(listView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        tvEmpty = UiKit.text(this, "", 13.5f, UiKit.textSub(this), false);
+        tvEmpty.setGravity(Gravity.CENTER);
+        tvEmpty.setLineSpacing(UiKit.dp(this, 4), 1.1f);
+        tvEmpty.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 44), UiKit.dp(this, 16), UiKit.dp(this, 44));
+        tvEmpty.setVisibility(View.GONE);
+        listContentHolder.addView(tvEmpty, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+
+        listOuter.addView(listContentHolder, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER_HORIZONTAL));
+        root.addView(listOuter, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // 底部轻量化内嵌反馈与撤销条
         feedbackBar = new LinearLayout(this);
@@ -185,8 +220,31 @@ public class VocabActivity extends Activity {
         root.addView(feedbackBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        applyResponsiveWidth();
         setContentView(root);
         MainActivity.showLastCrashIfAny(this);
+    }
+
+    private void applyResponsiveWidth() {
+        int targetW = UiKit.screenWidthDp(this) > 680 ? UiKit.dp(this, 680) : ViewGroup.LayoutParams.MATCH_PARENT;
+        if (headerInner != null && headerInner.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) headerInner.getLayoutParams();
+            lp.width = targetW;
+            lp.gravity = Gravity.CENTER_HORIZONTAL;
+            headerInner.setLayoutParams(lp);
+        }
+        if (listContentHolder != null && listContentHolder.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) listContentHolder.getLayoutParams();
+            lp.width = targetW;
+            lp.gravity = Gravity.CENTER_HORIZONTAL;
+            listContentHolder.setLayoutParams(lp);
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        applyResponsiveWidth();
     }
 
     @Override
@@ -254,7 +312,7 @@ public class VocabActivity extends Activity {
         btnTabArchived.setTextColor(Color.parseColor(showArchived ? "#FFFFFF" : UiKit.textSub(this)));
         btnRevealToggle.setText(revealAll ? "🙈 全部遮挡" : "👁 全部显示");
 
-        List<VocabStore.Entry> filtered = new ArrayList<>();
+        filteredEntries.clear();
         for (VocabStore.Entry e : entries) {
             if (e.mastered != showArchived) continue;
             if (!searchQuery.isEmpty()) {
@@ -263,15 +321,14 @@ public class VocabActivity extends Activity {
                         || e.meaning.toLowerCase(Locale.ROOT).contains(searchQuery);
                 if (!hit) continue;
             }
-            filtered.add(e);
+            filteredEntries.add(e);
         }
 
         tvCountSummary.setText(showArchived
-                ? "已归档 " + filtered.size() + " 条 · 点词朗读 · 长按词复制 · 点释义显隐"
-                : "待复习 " + filtered.size() + " 条 · 点词朗读 · 点右侧灰条核对释义");
+                ? "已归档 " + filteredEntries.size() + " 条 · 点词朗读 · 长按词复制 · 点释义显隐"
+                : "待复习 " + filteredEntries.size() + " 条 · 点词朗读 · 点右侧灰条核对释义");
 
-        listContainer.removeAllViews();
-        if (filtered.isEmpty()) {
+        if (filteredEntries.isEmpty()) {
             String emptyMsg;
             if (!searchQuery.isEmpty()) {
                 emptyMsg = "未找到匹配「" + searchQuery + "」的生词";
@@ -280,58 +337,151 @@ public class VocabActivity extends Activity {
             } else {
                 emptyMsg = "暂无生词\n可在识别核对浮窗中点词或查词后点击「+ 生词本」，或点右上角「+ 添加」";
             }
-            TextView empty = UiKit.text(this, emptyMsg, 13.5f, UiKit.textSub(this), false);
-            empty.setGravity(Gravity.CENTER);
-            empty.setLineSpacing(UiKit.dp(this, 4), 1.1f);
-            empty.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 44), UiKit.dp(this, 16), UiKit.dp(this, 44));
-            listContainer.addView(empty);
-            return;
+            tvEmpty.setText(emptyMsg);
+            tvEmpty.setVisibility(View.VISIBLE);
+            listView.setVisibility(View.GONE);
+        } else {
+            tvEmpty.setVisibility(View.GONE);
+            listView.setVisibility(View.VISIBLE);
+        }
+        adapter.notifyDataSetChanged();
+    }
+
+    private static final class CardHolder {
+        TextView btnSpeak;
+        LinearLayout wordCol;
+        TextView tvWord;
+        TextView tvPhonetic;
+        TextView tvMeaning;
+        TextView tvDate;
+        Button btnAiFill;
+        Button btnMaster;
+        Button btnEdit;
+        Button btnDel;
+    }
+
+    private final class VocabAdapter extends BaseAdapter {
+        @Override
+        public int getCount() {
+            return filteredEntries.size();
         }
 
-        for (final VocabStore.Entry item : filtered) {
-            LinearLayout card = UiKit.card(this);
-            card.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 10), UiKit.dp(this, 12), UiKit.dp(this, 10));
+        @Override
+        public VocabStore.Entry getItem(int position) {
+            return filteredEntries.get(position);
+        }
 
-            // 上行：左侧朗读 + 单词/音标，右侧遮挡/显隐释义区
-            LinearLayout top = new LinearLayout(this);
-            top.setOrientation(LinearLayout.HORIZONTAL);
-            top.setGravity(Gravity.CENTER_VERTICAL);
+        @Override
+        public long getItemId(int position) {
+            return filteredEntries.get(position).id;
+        }
 
-            TextView btnSpeak = UiKit.text(this, "🔊", 16f, UiKit.blueText(this), false);
-            btnSpeak.setGravity(Gravity.CENTER);
-            btnSpeak.setBackground(UiKit.rounded(this, UiKit.blueSoftBg(this), 10, UiKit.blueSoftStroke(this)));
-            btnSpeak.setOnClickListener(v -> {
-                try { v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); } catch (Throwable ignored) {}
-                TtsHelper.speak(this, item.word);
-            });
-            LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(UiKit.dp(this, 36), UiKit.dp(this, 36));
-            spLp.rightMargin = UiKit.dp(this, 10);
-            top.addView(btnSpeak, spLp);
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            final VocabStore.Entry item = getItem(position);
+            final CardHolder h;
+            if (convertView == null) {
+                h = new CardHolder();
+                LinearLayout card = UiKit.card(VocabActivity.this);
+                card.setPadding(UiKit.dp(VocabActivity.this, 12), UiKit.dp(VocabActivity.this, 10),
+                        UiKit.dp(VocabActivity.this, 12), UiKit.dp(VocabActivity.this, 10));
 
-            LinearLayout wordCol = new LinearLayout(this);
-            wordCol.setOrientation(LinearLayout.VERTICAL);
-            wordCol.addView(UiKit.text(this, item.word, 16f, UiKit.textMain(this), true));
-            if (!item.phonetic.isEmpty()) {
-                wordCol.addView(UiKit.text(this, item.phonetic, 12f, UiKit.textSub(this), false),
-                        UiKit.matchWrap(this, 1));
+                LinearLayout top = new LinearLayout(VocabActivity.this);
+                top.setOrientation(LinearLayout.HORIZONTAL);
+                top.setGravity(Gravity.CENTER_VERTICAL);
+
+                h.btnSpeak = UiKit.text(VocabActivity.this, "🔊", 16f, UiKit.blueText(VocabActivity.this), false);
+                h.btnSpeak.setGravity(Gravity.CENTER);
+                h.btnSpeak.setBackground(UiKit.rounded(VocabActivity.this,
+                        UiKit.blueSoftBg(VocabActivity.this), 10, UiKit.blueSoftStroke(VocabActivity.this)));
+                LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
+                        UiKit.dp(VocabActivity.this, 36), UiKit.dp(VocabActivity.this, 36));
+                spLp.rightMargin = UiKit.dp(VocabActivity.this, 10);
+                top.addView(h.btnSpeak, spLp);
+
+                h.wordCol = new LinearLayout(VocabActivity.this);
+                h.wordCol.setOrientation(LinearLayout.VERTICAL);
+                h.tvWord = UiKit.text(VocabActivity.this, "", 16f, UiKit.textMain(VocabActivity.this), true);
+                h.wordCol.addView(h.tvWord);
+                h.tvPhonetic = UiKit.text(VocabActivity.this, "", 12f, UiKit.textSub(VocabActivity.this), false);
+                h.wordCol.addView(h.tvPhonetic, UiKit.matchWrap(VocabActivity.this, 1));
+                LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f);
+                wLp.rightMargin = UiKit.dp(VocabActivity.this, 10);
+                top.addView(h.wordCol, wLp);
+
+                h.tvMeaning = new TextView(VocabActivity.this);
+                h.tvMeaning.setPadding(UiKit.dp(VocabActivity.this, 10), UiKit.dp(VocabActivity.this, 8),
+                        UiKit.dp(VocabActivity.this, 10), UiKit.dp(VocabActivity.this, 8));
+                h.tvMeaning.setTextSize(13f);
+                h.tvMeaning.setLineSpacing(UiKit.dp(VocabActivity.this, 2), 1.15f);
+                top.addView(h.tvMeaning, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f));
+                card.addView(top);
+
+                LinearLayout actions = new LinearLayout(VocabActivity.this);
+                actions.setOrientation(LinearLayout.HORIZONTAL);
+                actions.setGravity(Gravity.CENTER_VERTICAL);
+
+                h.tvDate = UiKit.text(VocabActivity.this, "", 11f, UiKit.textMuted(VocabActivity.this), false);
+                actions.addView(h.tvDate, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                h.btnAiFill = UiKit.pillButton(VocabActivity.this, "✨ AI补全",
+                        UiKit.blueSoftBg(VocabActivity.this), UiKit.blueText(VocabActivity.this), UiKit.blueSoftStroke(VocabActivity.this));
+                h.btnAiFill.setTextSize(11.5f);
+                LinearLayout.LayoutParams aiLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(VocabActivity.this, 28));
+                aiLp.rightMargin = UiKit.dp(VocabActivity.this, 6);
+                actions.addView(h.btnAiFill, aiLp);
+
+                h.btnMaster = UiKit.pillButton(VocabActivity.this, "",
+                        UiKit.greenSoftBg(VocabActivity.this), UiKit.greenText(VocabActivity.this), UiKit.greenSoftStroke(VocabActivity.this));
+                h.btnMaster.setTextSize(11.5f);
+                LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(VocabActivity.this, 28));
+                mLp.rightMargin = UiKit.dp(VocabActivity.this, 6);
+                actions.addView(h.btnMaster, mLp);
+
+                h.btnEdit = UiKit.pillButton(VocabActivity.this, "编辑",
+                        UiKit.bgSubtle(VocabActivity.this), UiKit.textBody(VocabActivity.this), UiKit.border(VocabActivity.this));
+                h.btnEdit.setTextSize(11.5f);
+                LinearLayout.LayoutParams eLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(VocabActivity.this, 28));
+                eLp.rightMargin = UiKit.dp(VocabActivity.this, 6);
+                actions.addView(h.btnEdit, eLp);
+
+                h.btnDel = UiKit.pillButton(VocabActivity.this, "删",
+                        UiKit.redSoftBg(VocabActivity.this), UiKit.redText(VocabActivity.this), UiKit.redSoftStroke(VocabActivity.this));
+                h.btnDel.setTextSize(11.5f);
+                actions.addView(h.btnDel, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(VocabActivity.this, 28)));
+
+                card.addView(actions, UiKit.matchWrap(VocabActivity.this, 8));
+                card.setTag(h);
+                convertView = card;
+            } else {
+                h = (CardHolder) convertView.getTag();
             }
-            wordCol.setOnClickListener(v -> TtsHelper.speak(this, item.word));
-            wordCol.setOnLongClickListener(v -> {
-                MainActivity.copyText(this, item.word, null);
+
+            h.btnSpeak.setOnClickListener(v -> {
+                try { v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); } catch (Throwable ignored) {}
+                TtsHelper.speak(VocabActivity.this, item.word);
+            });
+
+            h.tvWord.setText(item.word);
+            if (!item.phonetic.isEmpty()) {
+                h.tvPhonetic.setText(item.phonetic);
+                h.tvPhonetic.setVisibility(View.VISIBLE);
+            } else {
+                h.tvPhonetic.setVisibility(View.GONE);
+            }
+            h.wordCol.setOnClickListener(v -> TtsHelper.speak(VocabActivity.this, item.word));
+            h.wordCol.setOnLongClickListener(v -> {
+                MainActivity.copyText(VocabActivity.this, item.word, null);
                 showFeedback(false, "📋 已复制「" + item.word + "」", null, null);
                 return true;
             });
-            LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f);
-            wLp.rightMargin = UiKit.dp(this, 10);
-            top.addView(wordCol, wLp);
 
-            // 右侧中文释义（默认遮挡自测，点击显隐）
-            final TextView tvMeaning = new TextView(this);
-            tvMeaning.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10), UiKit.dp(this, 8));
-            tvMeaning.setTextSize(13f);
-            tvMeaning.setLineSpacing(UiKit.dp(this, 2), 1.15f);
-            applyMeaningRevealState(tvMeaning, item, isItemRevealed(item.id));
-            tvMeaning.setOnClickListener(v -> {
+            applyMeaningRevealState(h.tvMeaning, item, isItemRevealed(item.id));
+            h.tvMeaning.setOnClickListener(v -> {
                 boolean nextRevealed;
                 if (revealAll) {
                     if (hiddenIds.contains(item.id)) {
@@ -350,88 +500,60 @@ public class VocabActivity extends Activity {
                         nextRevealed = true;
                     }
                 }
-                applyMeaningRevealState(tvMeaning, item, nextRevealed);
+                applyMeaningRevealState(h.tvMeaning, item, nextRevealed);
             });
-            top.addView(tvMeaning, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f));
-            card.addView(top);
 
-            // 下行操作栏：左侧收录日期，右侧 AI补全(无释义时) · 已记熟/移回 · 编辑 · 删除
-            LinearLayout actions = new LinearLayout(this);
-            actions.setOrientation(LinearLayout.HORIZONTAL);
-            actions.setGravity(Gravity.CENTER_VERTICAL);
-
-            TextView tvDate = UiKit.text(this, VocabStore.formatShortDate(item.createdAt), 11f, UiKit.textMuted(this), false);
-            actions.addView(tvDate, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            h.tvDate.setText(VocabStore.formatShortDate(item.createdAt));
 
             if (item.meaning.isEmpty()) {
                 boolean busy = enrichingIds.contains(item.id);
-                Button btnAiFill = UiKit.pillButton(
-                        this,
-                        busy ? "补全中..." : "✨ AI补全",
-                        UiKit.blueSoftBg(this),
-                        UiKit.blueText(this),
-                        UiKit.blueSoftStroke(this));
-                btnAiFill.setTextSize(11.5f);
-                btnAiFill.setEnabled(!busy);
-                btnAiFill.setOnClickListener(v -> enrichEntryWithAi(item));
-                LinearLayout.LayoutParams aiLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 28));
-                aiLp.rightMargin = UiKit.dp(this, 6);
-                actions.addView(btnAiFill, aiLp);
+                h.btnAiFill.setVisibility(View.VISIBLE);
+                h.btnAiFill.setText(busy ? "补全中..." : "✨ AI补全");
+                h.btnAiFill.setEnabled(!busy);
+                h.btnAiFill.setOnClickListener(v -> enrichEntryWithAi(item));
+            } else {
+                h.btnAiFill.setVisibility(View.GONE);
+                h.btnAiFill.setOnClickListener(null);
             }
 
-            Button btnMaster = UiKit.pillButton(
-                    this,
-                    item.mastered ? "↺ 移回待复习" : "✓ 已记熟",
-                    item.mastered ? UiKit.bgSubtle(this) : UiKit.greenSoftBg(this),
-                    item.mastered ? UiKit.textBody(this) : UiKit.greenText(this),
-                    item.mastered ? UiKit.border(this) : UiKit.greenSoftStroke(this));
-            btnMaster.setTextSize(11.5f);
-            btnMaster.setOnClickListener(v -> {
+            h.btnMaster.setText(item.mastered ? "↺ 移回待复习" : "✓ 已记熟");
+            h.btnMaster.setBackground(UiKit.rounded(VocabActivity.this,
+                    item.mastered ? UiKit.bgSubtle(VocabActivity.this) : UiKit.greenSoftBg(VocabActivity.this),
+                    18,
+                    item.mastered ? UiKit.border(VocabActivity.this) : UiKit.greenSoftStroke(VocabActivity.this)));
+            h.btnMaster.setTextColor(Color.parseColor(
+                    item.mastered ? UiKit.textBody(VocabActivity.this) : UiKit.greenText(VocabActivity.this)));
+            h.btnMaster.setOnClickListener(v -> {
                 final boolean prevState = item.mastered;
                 item.mastered = !item.mastered;
-                VocabStore.save(this, entries);
+                VocabStore.save(VocabActivity.this, entries);
                 render();
                 showFeedback(true,
                         item.mastered ? "✓ 「" + item.word + "」已归档至已记熟" : "↺ 「" + item.word + "」已移回待复习",
                         "撤销", () -> {
                             item.mastered = prevState;
-                            VocabStore.save(this, entries);
+                            VocabStore.save(VocabActivity.this, entries);
                             render();
                         });
             });
-            LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 28));
-            mLp.rightMargin = UiKit.dp(this, 6);
-            actions.addView(btnMaster, mLp);
 
-            Button btnEdit = UiKit.pillButton(this, "编辑", UiKit.bgSubtle(this), UiKit.textBody(this), UiKit.border(this));
-            btnEdit.setTextSize(11.5f);
-            btnEdit.setOnClickListener(v -> showEditDialog(item));
-            LinearLayout.LayoutParams eLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 28));
-            eLp.rightMargin = UiKit.dp(this, 6);
-            actions.addView(btnEdit, eLp);
+            h.btnEdit.setOnClickListener(v -> showEditDialog(item));
 
-            Button btnDel = UiKit.pillButton(this, "删", UiKit.redSoftBg(this), UiKit.redText(this), UiKit.redSoftStroke(this));
-            btnDel.setTextSize(11.5f);
-            btnDel.setOnClickListener(v -> UiKit.showConfirmDialog(
-                    this, "删除生词", "确定删除「" + item.word + "」吗？", "删除", true, () -> {
+            h.btnDel.setOnClickListener(v -> UiKit.showConfirmDialog(
+                    VocabActivity.this, "删除生词", "确定删除「" + item.word + "」吗？", "删除", true, () -> {
                         final int oldIdx = entries.indexOf(item);
                         entries.remove(item);
-                        VocabStore.save(this, entries);
+                        VocabStore.save(VocabActivity.this, entries);
                         render();
                         showFeedback(false, "已删除「" + item.word + "」", "撤销", () -> {
                             int insertAt = (oldIdx >= 0 && oldIdx <= entries.size()) ? oldIdx : 0;
                             entries.add(insertAt, item);
-                            VocabStore.save(this, entries);
+                            VocabStore.save(VocabActivity.this, entries);
                             render();
                         });
                     }));
-            actions.addView(btnDel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 28)));
 
-            card.addView(actions, UiKit.matchWrap(this, 8));
-
-            LinearLayout.LayoutParams lp = UiKit.matchWrap(this, 0);
-            lp.bottomMargin = UiKit.dp(this, 8);
-            listContainer.addView(card, lp);
+            return convertView;
         }
     }
 
@@ -451,12 +573,7 @@ public class VocabActivity extends Activity {
     }
 
     private OcrRouter.Route pickVocabExplainRoute(OcrRouter.Config cfg) {
-        if (cfg == null) return null;
-        List<OcrRouter.Route> cands = OcrRouter.buildCandidateRoutes(cfg, true);
-        for (OcrRouter.Route r : cands) {
-            if (!r.dedicatedOcr) return r;
-        }
-        return null;
+        return OcrRouter.findHealthyGeneralRoute(cfg, null);
     }
 
     /** 调用已配置的通用大模型为缺少释义的生词一键补全音标与中文词根记忆。 */

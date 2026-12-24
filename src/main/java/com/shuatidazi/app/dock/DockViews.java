@@ -32,10 +32,23 @@ public final class DockViews {
 
     public static final class DockRootLayout extends LinearLayout {
         private final HoverListener hoverListener;
+        private Runnable configChangedListener;
 
         public DockRootLayout(Context context, HoverListener hoverListener) {
             super(context);
             this.hoverListener = hoverListener;
+        }
+
+        public void setOnConfigChangedListener(Runnable listener) {
+            this.configChangedListener = listener;
+        }
+
+        @Override
+        protected void onConfigurationChanged(android.content.res.Configuration newConfig) {
+            super.onConfigurationChanged(newConfig);
+            if (configChangedListener != null) {
+                post(configChangedListener);
+            }
         }
 
         @Override

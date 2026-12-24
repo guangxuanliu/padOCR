@@ -3,6 +3,7 @@ package com.shuatidazi.app;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -415,6 +416,19 @@ public class CropActivity extends Activity {
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (cropView != null) {
+            cropView.post(() -> {
+                if (cropView != null && cropView.hasValidSelection()
+                        && actionBar != null && actionBar.getVisibility() == View.VISIBLE) {
+                    positionActionBar(cropView.getSelectionViewRect());
+                }
+            });
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         if (fullScreenBmp != null && !fullScreenBmp.isRecycled()) {
             fullScreenBmp.recycle();
@@ -486,6 +500,10 @@ public class CropActivity extends Activity {
             return hasSel && selRect.width() >= 20f && selRect.height() >= 20f;
         }
 
+        RectF getSelectionViewRect() {
+            return new RectF(selRect);
+        }
+
         private void computeBmpRect(int vw, int vh) {
             if (vw <= 0 || vh <= 0 || bmp.isRecycled()) return;
             float bw = bmp.getWidth();
@@ -501,7 +519,19 @@ public class CropActivity extends Activity {
         @Override
         protected void onSizeChanged(int w, int h, int oldw, int oldh) {
             super.onSizeChanged(w, h, oldw, oldh);
+            RectF prevBmpRect = new RectF(bmpRect);
             computeBmpRect(w, h);
+            if (hasSel && !prevBmpRect.isEmpty() && !bmpRect.isEmpty()) {
+                float nl = (selRect.left - prevBmpRect.left) / prevBmpRect.width();
+                float nt = (selRect.top - prevBmpRect.top) / prevBmpRect.height();
+                float nr = (selRect.right - prevBmpRect.left) / prevBmpRect.width();
+                float nb = (selRect.bottom - prevBmpRect.top) / prevBmpRect.height();
+                selRect.set(
+                        bmpRect.left + nl * bmpRect.width(),
+                        bmpRect.top + nt * bmpRect.height(),
+                        bmpRect.left + nr * bmpRect.width(),
+                        bmpRect.top + nb * bmpRect.height());
+            }
         }
 
         @Override

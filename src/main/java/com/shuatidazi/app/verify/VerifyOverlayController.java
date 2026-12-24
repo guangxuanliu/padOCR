@@ -11,6 +11,7 @@ import android.os.Looper;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.util.DisplayMetrics;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -67,9 +68,9 @@ public final class VerifyOverlayController {
     private final String initialText;
     private final EncodedImage cachedImage;
     private final OcrRouter.Config cfg;
-    private final int screenW;
-    private final int screenH;
-    private final int statusBarH;
+    private int screenW;
+    private int screenH;
+    private int statusBarH;
     private final VerifyWindowHost.FloatingController controller;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final boolean dark;
@@ -80,12 +81,16 @@ public final class VerifyOverlayController {
     private int currentRole;
     private AiTargetStore.Target currentAiTarget;
     private String lastStatusCopy = "";
+    private String lastSyncedText;
+    private boolean textModified = false;
+    private boolean suppressTextWatcher = false;
     private volatile boolean isRetrying = false;
     private volatile boolean dismissed = false;
     private boolean minimized = false;
     private final int[] savedExpandedBounds;
     private String activePopupTag = "";
-    private final AtomicReference<HttpURLConnection> activeNetConnRef = new AtomicReference<>();
+    private final AtomicReference<HttpURLConnection> activeRetryConnRef = new AtomicReference<>();
+    private final AtomicReference<HttpURLConnection> activeExplainConnRef = new AtomicReference<>();
     private boolean explainShowing = false;
     private volatile boolean explaining = false;
     private boolean tapWordMode = false;
@@ -126,6 +131,7 @@ public final class VerifyOverlayController {
     private Button btnTapVocab;
     private WordFlowLayout wordFlow;
     private LinearLayout explainPanel;
+    private ScrollView explainScroll;
     private TextView tvExplainMode;
     private Button btnExplainRoleSwitch;
     private Button btnSaveExplainVocab;
@@ -154,6 +160,7 @@ public final class VerifyOverlayController {
             VerifyWindowHost.FloatingController controller) {
         this.ctx = ctx;
         this.initialText = initialText == null ? "" : initialText;
+        this.lastSyncedText = this.initialText;
         this.cachedImage = cachedImage;
         this.cfg = cfg;
         this.screenW = screenW;
@@ -174,17 +181,18 @@ public final class VerifyOverlayController {
     public View buildView() {
         rootContainer = new FrameLayout(ctx) {
             private int consumedKeyCode = 0;
+            private int consumedConfirmKeyCode = 0;
             private Object backInvokedCallback = null;
 
             @Override
             public boolean dispatchKeyEventPreIme(KeyEvent event) {
-                if (handleWindowEscapeKey(event)) return true;
+                if (handleWindowKey(event)) return true;
                 return super.dispatchKeyEventPreIme(event);
             }
 
             @Override
             public boolean dispatchKeyEvent(KeyEvent event) {
-                if (handleWindowEscapeKey(event)) return true;
+                if (handleWindowKey(event)) return true;
                 return super.dispatchKeyEvent(event);
             }
 
@@ -225,27 +233,57 @@ public final class VerifyOverlayController {
                 super.onDetachedFromWindow();
             }
 
-            private boolean handleWindowEscapeKey(KeyEvent event) {
+            @Override
+            protected void onConfigurationChanged(android.content.res.Configuration newConfig) {
+                super.onConfigurationChanged(newConfig);
+                post(VerifyOverlayController.this::onOverlayConfigChanged);
+            }
+
+            private boolean handleWindowKey(KeyEvent event) {
                 if (event == null || minimized || dismissed) return false;
                 int kc = event.getKeyCode();
-                if (kc != KeyEvent.KEYCODE_ESCAPE && kc != KeyEvent.KEYCODE_BACK) return false;
                 int act = event.getAction();
-                if (act == KeyEvent.ACTION_DOWN) {
-                    if (event.getRepeatCount() == 0) {
-                        consumedKeyCode = kc;
-                        handleEscape();
+                if (kc == KeyEvent.KEYCODE_ESCAPE || kc == KeyEvent.KEYCODE_BACK) {
+                    if (act == KeyEvent.ACTION_DOWN) {
+                        if (event.getRepeatCount() == 0) {
+                            consumedKeyCode = kc;
+                            handleEscape();
+                        }
+                        return true;
+                    }
+                    if (act == KeyEvent.ACTION_UP) {
+                        if (consumedKeyCode == kc) {
+                            consumedKeyCode = 0;
+                        } else {
+                            handleEscape();
+                        }
+                        return true;
                     }
                     return true;
                 }
-                if (act == KeyEvent.ACTION_UP) {
-                    if (consumedKeyCode == kc) {
-                        consumedKeyCode = 0;
-                    } else {
-                        handleEscape();
+                boolean noSubOverlay = (popupOverlay == null || popupOverlay.getVisibility() != View.VISIBLE)
+                        && (modelDrawer == null || !modelDrawer.isVisible());
+                boolean notEditing = !(findFocus() instanceof EditText);
+                if (noSubOverlay && notEditing) {
+                    boolean isEnterConfirm = (kc == KeyEvent.KEYCODE_ENTER || kc == KeyEvent.KEYCODE_NUMPAD_ENTER)
+                            && !event.isAltPressed() && !event.isShiftPressed() && !event.isCtrlPressed();
+                    boolean isCtrlC = (kc == KeyEvent.KEYCODE_C)
+                            && event.isCtrlPressed() && !event.isAltPressed() && !event.isShiftPressed();
+                    if (isEnterConfirm || isCtrlC) {
+                        if (act == KeyEvent.ACTION_DOWN) {
+                            if (event.getRepeatCount() == 0) {
+                                consumedConfirmKeyCode = kc;
+                            }
+                            return true;
+                        }
+                        if (act == KeyEvent.ACTION_UP && consumedConfirmKeyCode == kc) {
+                            consumedConfirmKeyCode = 0;
+                            confirmCopyAndClose();
+                            return true;
+                        }
                     }
-                    return true;
                 }
-                return true;
+                return false;
             }
         };
 
@@ -420,8 +458,13 @@ public final class VerifyOverlayController {
         btnMergeLines.setOnClickListener(v -> {
             clearEditorFocus();
             String merged = OcrRouter.mergeLineBreaks(etResult.getText().toString());
+            suppressTextWatcher = true;
             etResult.setText(merged);
             etResult.setSelection(merged.length());
+            suppressTextWatcher = false;
+            lastSyncedText = merged;
+            textModified = false;
+            if (tvCount != null) tvCount.setText(merged.length() + " 字 · 已复制");
             if (tapWordMode) rebuildTapWordChips();
             OcrHistoryStore.updateLatest(merged, currentShort, currentRouteKey);
             UiUtils.copyText(ctx, merged, "已合并多余换行并复制");
@@ -726,15 +769,15 @@ public final class VerifyOverlayController {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         explainPanel.addView(overlayDivider());
 
-        ScrollView scroll = new ScrollView(ctx);
+        explainScroll = new ScrollView(ctx);
         tvExplain = new TextView(ctx);
         tvExplain.setTextColor(Color.parseColor(UiKit.textMain(ctx)));
         tvExplain.setTextSize(14.5f);
         tvExplain.setLineSpacing(dp(3), 1.18f);
         tvExplain.setTextIsSelectable(true);
         tvExplain.setPadding(dp(14), dp(10), dp(14), dp(14));
-        scroll.addView(tvExplain);
-        explainPanel.addView(scroll, new LinearLayout.LayoutParams(
+        explainScroll.addView(tvExplain);
+        explainPanel.addView(explainScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         parent.addView(explainPanel, new LinearLayout.LayoutParams(
@@ -843,7 +886,10 @@ public final class VerifyOverlayController {
             @Override
             public void afterTextChanged(Editable s) {
                 String txt = s == null ? "" : s.toString();
-                tvCount.setText(txt.length() + " 字");
+                if (!suppressTextWatcher) {
+                    textModified = !txt.equals(lastSyncedText);
+                    tvCount.setText(txt.length() + (textModified ? " 字 · 已修改" : " 字 · 已复制"));
+                }
                 englishGroup.setVisibility(TtsHelper.containsEnglishWord(txt) ? View.VISIBLE : View.GONE);
                 refreshVocabButtons();
             }
@@ -941,7 +987,7 @@ public final class VerifyOverlayController {
 
         AppExecutors.runNetwork(() -> {
             try {
-                String raw = OcrRouter.callRoute(cachedImage, targetRoute, cfg, activeNetConnRef, () -> dismissed, true);
+                String raw = OcrRouter.callRoute(cachedImage, targetRoute, cfg, activeRetryConnRef, () -> dismissed, true);
                 if (OcrRouter.isExplicitNoTextResponse(raw)) {
                     throw new Exception("模型判断图片中无文字内容");
                 }
@@ -952,7 +998,12 @@ public final class VerifyOverlayController {
                     currentShort = targetRoute.shortLabel;
                     currentRouteKey = targetRoute.routeKey;
                     modelDrawer.updateCurrentRoute(currentRouteKey);
+                    suppressTextWatcher = true;
                     etResult.setText(cleaned);
+                    suppressTextWatcher = false;
+                    lastSyncedText = cleaned;
+                    textModified = false;
+                    if (tvCount != null) tvCount.setText(cleaned.length() + " 字 · 已复制");
                     OcrHistoryStore.updateLatest(cleaned, targetRoute.shortLabel, targetRoute.routeKey);
                     if (tapWordMode) rebuildTapWordChips();
                     tvModelChip.setText(currentShort + " ▾");
@@ -1004,7 +1055,7 @@ public final class VerifyOverlayController {
         clearEditorFocus();
         final int mySeq = ++explainSeq;
         if (explaining) {
-            AppExecutors.disconnectQuietly(activeNetConnRef.getAndSet(null));
+            AppExecutors.disconnectQuietly(activeExplainConnRef.getAndSet(null));
         }
         final String src = (explicitSrc != null && !explicitSrc.trim().isEmpty())
                 ? explicitSrc.trim() : getSelectedOrAll();
@@ -1033,6 +1084,7 @@ public final class VerifyOverlayController {
         tapWordScroll.setVisibility(View.GONE);
         explainPanel.setVisibility(View.VISIBLE);
         tvExplain.setText("⏳ 正在流式生成...");
+        if (explainScroll != null) explainScroll.scrollTo(0, 0);
         btnExplain.setText("返回原文");
         refreshVocabButtons();
 
@@ -1041,12 +1093,22 @@ public final class VerifyOverlayController {
             boolean ok = true;
             try {
                 finalOut = OcrRouter.explainTextStream(
-                        src, mode, role, chosenRoute, cfg, activeNetConnRef,
+                        src, mode, role, chosenRoute, cfg, activeExplainConnRef,
                         () -> dismissed || mySeq != explainSeq,
                         accumulated -> mainHandler.post(() -> {
                             if (dismissed || mySeq != explainSeq) return;
+                            boolean follow = isScrollNearBottom(explainScroll, dp(72));
                             lastExplainResult = accumulated;
                             tvExplain.setText(accumulated);
+                            if (follow && explainScroll != null) {
+                                explainScroll.post(() -> {
+                                    if (!dismissed && explainScroll != null && explainScroll.getChildCount() > 0) {
+                                        int targetY = Math.max(0, explainScroll.getChildAt(0).getHeight()
+                                                - explainScroll.getHeight() + explainScroll.getPaddingBottom());
+                                        explainScroll.scrollTo(0, targetY);
+                                    }
+                                });
+                            }
                         }));
             } catch (Exception e) {
                 ok = false;
@@ -1110,7 +1172,7 @@ public final class VerifyOverlayController {
     private void exitExplainView() {
         explainSeq++;
         if (explaining) {
-            AppExecutors.disconnectQuietly(activeNetConnRef.getAndSet(null));
+            AppExecutors.disconnectQuietly(activeExplainConnRef.getAndSet(null));
             explaining = false;
         }
         explainShowing = false;
@@ -1409,8 +1471,14 @@ public final class VerifyOverlayController {
                 ctx, popupSlots, this::hidePopupOverlay,
                 text -> {
                     if (explainShowing) exitExplainView();
+                    suppressTextWatcher = true;
                     etResult.setText(text);
                     etResult.setSelection(text.length());
+                    suppressTextWatcher = false;
+                    lastSyncedText = text;
+                    textModified = false;
+                    if (tvCount != null) tvCount.setText(text.length() + " 字 · 已复制");
+                    UiUtils.copyText(ctx, text, null);
                     if (tapWordMode) rebuildTapWordChips();
                 },
                 () -> btnHistory.setText("🕘 历史(0)"));
@@ -1583,8 +1651,105 @@ public final class VerifyOverlayController {
 
     /** 释放整个浮窗的窗口焦点（点窗外、最小化、关闭时调用），把键盘焦点交还下层应用。 */
     private void releaseWindowFocus() {
+        syncEditedTextIfNeeded(true);
         clearEditorFocus();
         controller.setFocusable(false);
+    }
+
+    private void syncEditedTextIfNeeded(boolean showToast) {
+        if (!textModified || etResult == null) return;
+        String raw = etResult.getText().toString();
+        String trimmed = raw.trim();
+        lastSyncedText = raw;
+        textModified = false;
+        if (!trimmed.isEmpty()) {
+            OcrHistoryStore.updateLatest(trimmed, currentShort, currentRouteKey);
+            com.shuatidazi.app.PhraseDockManager.refreshHistoryShortcut();
+            UiUtils.copyText(ctx, trimmed, showToast ? "已同步修改到剪贴板" : null);
+        }
+        if (tvCount != null) {
+            tvCount.setText(raw.length() + " 字 · 已复制");
+        }
+    }
+
+    private void confirmCopyAndClose() {
+        if (dismissed) return;
+        if (explainShowing && tvExplain != null) {
+            String txt = tvExplain.getText().toString().trim();
+            if (!txt.isEmpty() && !txt.startsWith("⏳")) {
+                UiUtils.copyText(ctx, txt, "已复制解析内容");
+            }
+            closeWindow();
+            return;
+        }
+        String toCopy = getSelectedOrAll();
+        if (textModified && etResult != null) {
+            String raw = etResult.getText().toString();
+            String trimmed = raw.trim();
+            lastSyncedText = raw;
+            textModified = false;
+            if (!trimmed.isEmpty()) {
+                OcrHistoryStore.updateLatest(trimmed, currentShort, currentRouteKey);
+                com.shuatidazi.app.PhraseDockManager.refreshHistoryShortcut();
+            }
+        }
+        UiUtils.copyText(ctx, toCopy, "已复制到剪贴板");
+        closeWindow();
+    }
+
+    private static boolean isScrollNearBottom(ScrollView sv, int thresholdPx) {
+        if (sv == null || sv.getChildCount() == 0) return true;
+        int diff = sv.getChildAt(0).getBottom() - (sv.getHeight() + sv.getScrollY());
+        return diff <= thresholdPx;
+    }
+
+    private void onOverlayConfigChanged() {
+        if (dismissed || rootContainer == null) return;
+        DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+        if (dm.widthPixels <= 0 || dm.heightPixels <= 0) return;
+        screenW = dm.widthPixels;
+        screenH = dm.heightPixels;
+        statusBarH = UiUtils.getStatusBarHeight(ctx);
+
+        int peek = dp(44);
+        int sw = UiUtils.clamp(savedExpandedBounds[2], dp(300), screenW - dp(12));
+        int sh = UiUtils.clamp(savedExpandedBounds[3], dp(220), screenH - statusBarH - dp(16));
+        int sx = UiUtils.clamp(savedExpandedBounds[0], -sw + peek, screenW - peek);
+        int sy = UiUtils.clamp(savedExpandedBounds[1], statusBarH, screenH - dp(42));
+        savedExpandedBounds[0] = sx;
+        savedExpandedBounds[1] = sy;
+        savedExpandedBounds[2] = sw;
+        savedExpandedBounds[3] = sh;
+
+        if (minimized) {
+            int spec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+            minimizedPill.measure(spec, spec);
+            int pillW = Math.max(minimizedPill.getMeasuredWidth(), dp(96));
+            int pillH = Math.max(minimizedPill.getMeasuredHeight(), dp(36));
+            boolean snapRight = controller.getX() > screenW / 3;
+            int targetX = snapRight ? Math.max(0, screenW - pillW - dp(4)) : dp(4);
+            int targetY = UiUtils.clamp(controller.getY(), statusBarH + dp(4),
+                    Math.max(statusBarH + dp(4), screenH - pillH - dp(16)));
+            controller.update(targetX, targetY, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        } else {
+            int nw = UiUtils.clamp(controller.getWidth(), dp(300), screenW - dp(12));
+            int nh = UiUtils.clamp(controller.getHeight(), dp(220), screenH - statusBarH - dp(16));
+            int nx = UiUtils.clamp(controller.getX(), -nw + peek, screenW - peek);
+            int ny = UiUtils.clamp(controller.getY(), statusBarH, screenH - dp(42));
+            controller.update(nx, ny, nw, nh);
+        }
+    }
+
+    public void onForceRemoved() {
+        if (dismissed) return;
+        dismissed = true;
+        explainSeq++;
+        vocabBannerSeq++;
+        syncEditedTextIfNeeded(false);
+        mainHandler.removeCallbacksAndMessages(null);
+        TtsHelper.stop();
+        AppExecutors.disconnectQuietly(activeRetryConnRef.getAndSet(null));
+        AppExecutors.disconnectQuietly(activeExplainConnRef.getAndSet(null));
     }
 
     private void attachEditableFocusGuard(EditText et, final boolean refreshVocabOnUp) {
@@ -1610,6 +1775,7 @@ public final class VerifyOverlayController {
 
     private void minimizeWindow() {
         if (dismissed || minimized) return;
+        syncEditedTextIfNeeded(true);
         minimized = true;
         savedExpandedBounds[0] = controller.getX();
         savedExpandedBounds[1] = controller.getY();
@@ -1652,10 +1818,15 @@ public final class VerifyOverlayController {
 
     private void closeWindow() {
         if (dismissed) return;
+        syncEditedTextIfNeeded(true);
         dismissed = true;
+        explainSeq++;
+        vocabBannerSeq++;
         releaseWindowFocus();
+        mainHandler.removeCallbacksAndMessages(null);
         TtsHelper.stop();
-        AppExecutors.disconnectQuietly(activeNetConnRef.getAndSet(null));
+        AppExecutors.disconnectQuietly(activeRetryConnRef.getAndSet(null));
+        AppExecutors.disconnectQuietly(activeExplainConnRef.getAndSet(null));
         controller.dismiss();
     }
 

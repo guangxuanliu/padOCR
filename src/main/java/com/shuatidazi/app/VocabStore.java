@@ -20,6 +20,8 @@ import java.util.regex.Pattern;
  */
 public final class VocabStore {
     private static final String KEY_VOCAB = "vocab_entries_v1";
+    private static List<Entry> cachedList = null;
+    private static java.util.Map<String, Entry> cachedMap = null;
 
     private VocabStore() {}
 
@@ -41,49 +43,89 @@ public final class VocabStore {
         }
     }
 
-    public static List<Entry> load(Context ctx) {
+    private static Entry copyEntry(Entry e) {
+        return new Entry(e.id, e.word, e.phonetic, e.meaning, e.mastered, e.createdAt);
+    }
+
+    public static synchronized void invalidateCache() {
+        cachedList = null;
+        cachedMap = null;
+    }
+
+    private static void ensureCacheLocked(Context ctx) {
+        if (cachedList != null && cachedMap != null) return;
         List<Entry> list = new ArrayList<>();
-        if (ctx == null) return list;
-        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
-        String json = sp.getString(KEY_VOCAB, "[]");
-        if (json != null && !json.trim().isEmpty()) {
-            try {
-                JSONArray arr = new JSONArray(json);
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject o = arr.optJSONObject(i);
-                    if (o == null) continue;
-                    String w = o.optString("w", "").trim();
-                    if (w.isEmpty()) continue;
-                    list.add(new Entry(
-                            o.optLong("id", System.nanoTime() + i),
-                            w,
-                            o.optString("ph", ""),
-                            o.optString("m", ""),
-                            o.optBoolean("ok", false),
-                            o.optLong("t", System.currentTimeMillis())));
+        java.util.Map<String, Entry> map = new java.util.HashMap<>();
+        if (ctx != null) {
+            SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+            String json = sp.getString(KEY_VOCAB, "[]");
+            if (json != null && !json.trim().isEmpty()) {
+                try {
+                    JSONArray arr = new JSONArray(json);
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject o = arr.optJSONObject(i);
+                        if (o == null) continue;
+                        String w = o.optString("w", "").trim();
+                        if (w.isEmpty()) continue;
+                        Entry entry = new Entry(
+                                o.optLong("id", System.nanoTime() + i),
+                                w,
+                                o.optString("ph", ""),
+                                o.optString("m", ""),
+                                o.optBoolean("ok", false),
+                                o.optLong("t", System.currentTimeMillis()));
+                        list.add(entry);
+                        String key = entry.word.toLowerCase(Locale.ROOT);
+                        if (!map.containsKey(key)) {
+                            map.put(key, entry);
+                        }
+                    }
+                } catch (Exception ignored) {
                 }
-            } catch (Exception ignored) {
             }
         }
-        return list;
+        cachedList = list;
+        cachedMap = map;
+    }
+
+    public static synchronized List<Entry> load(Context ctx) {
+        if (ctx == null) return new ArrayList<>();
+        ensureCacheLocked(ctx);
+        List<Entry> copy = new ArrayList<>(cachedList.size());
+        for (Entry e : cachedList) {
+            copy.add(copyEntry(e));
+        }
+        return copy;
     }
 
     public static void save(Context ctx, List<Entry> list) {
         if (ctx == null || list == null) return;
         JSONArray arr = new JSONArray();
+        List<Entry> newCache = new ArrayList<>(list.size());
+        java.util.Map<String, Entry> newMap = new java.util.HashMap<>(list.size() * 2);
         for (Entry e : list) {
             if (e == null || e.word == null || e.word.trim().isEmpty()) continue;
+            Entry copied = copyEntry(e);
+            newCache.add(copied);
+            String key = copied.word.toLowerCase(Locale.ROOT);
+            if (!newMap.containsKey(key)) {
+                newMap.put(key, copied);
+            }
             try {
                 JSONObject o = new JSONObject();
-                o.put("id", e.id);
-                o.put("w", e.word.trim());
-                o.put("ph", e.phonetic == null ? "" : e.phonetic.trim());
-                o.put("m", e.meaning == null ? "" : e.meaning.trim());
-                o.put("ok", e.mastered);
-                o.put("t", e.createdAt);
+                o.put("id", copied.id);
+                o.put("w", copied.word);
+                o.put("ph", copied.phonetic);
+                o.put("m", copied.meaning);
+                o.put("ok", copied.mastered);
+                o.put("t", copied.createdAt);
                 arr.put(o);
             } catch (Exception ignored) {
             }
+        }
+        synchronized (VocabStore.class) {
+            cachedList = newCache;
+            cachedMap = newMap;
         }
         ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
                 .edit()
@@ -114,16 +156,13 @@ public final class VocabStore {
         return s.substring(start, end).trim();
     }
 
-    /** 按词条查找生词（忽略大小写与首尾标点）。 */
-    public static Entry findByWord(Context ctx, String word) {
+    /** 按词条查找生词（忽略大小写与首尾标点，O(1) 缓存命中）。 */
+    public static synchronized Entry findByWord(Context ctx, String word) {
         String clean = normalizeWord(word);
         if (ctx == null || clean.isEmpty()) return null;
-        for (Entry e : load(ctx)) {
-            if (e.word.equalsIgnoreCase(clean)) {
-                return e;
-            }
-        }
-        return null;
+        ensureCacheLocked(ctx);
+        Entry found = cachedMap.get(clean.toLowerCase(Locale.ROOT));
+        return found == null ? null : copyEntry(found);
     }
 
     public static boolean contains(Context ctx, String word) {
@@ -148,16 +187,20 @@ public final class VocabStore {
         return removed;
     }
 
-    public static int countLearning(Context ctx) {
+    public static synchronized int countLearning(Context ctx) {
+        if (ctx == null) return 0;
+        ensureCacheLocked(ctx);
         int c = 0;
-        for (Entry e : load(ctx)) {
+        for (Entry e : cachedList) {
             if (!e.mastered) c++;
         }
         return c;
     }
 
-    public static int countTotal(Context ctx) {
-        return load(ctx).size();
+    public static synchronized int countTotal(Context ctx) {
+        if (ctx == null) return 0;
+        ensureCacheLocked(ctx);
+        return cachedList.size();
     }
 
     /** 添加或更新生词（同名单词置顶更新，不重复堆积）。返回 true 表示新增，false 表示已更新。 */

@@ -136,7 +136,12 @@ public final class ChatHistoryStore {
     }
 
     private static void saveSessions(Context ctx, List<Session> list) {
+        AppPrefs.get(ctx).edit().putString(KEY_SESSIONS_JSON, serializeSessions(list).toString()).apply();
+    }
+
+    private static JSONArray serializeSessions(List<Session> list) {
         JSONArray arr = new JSONArray();
+        if (list == null) return arr;
         for (Session s : list) {
             try {
                 JSONObject o = new JSONObject();
@@ -164,7 +169,45 @@ public final class ChatHistoryStore {
             } catch (Exception ignored) {
             }
         }
-        AppPrefs.get(ctx).edit().putString(KEY_SESSIONS_JSON, arr.toString()).apply();
+        return arr;
+    }
+
+    public static JSONArray toJsonArray(Context ctx) {
+        return serializeSessions(loadSessions(ctx));
+    }
+
+    public static void restoreFromJsonArray(Context ctx, JSONArray arr) {
+        if (ctx == null || arr == null) return;
+        List<Session> list = new ArrayList<>();
+        for (int i = 0; i < arr.length() && list.size() < MAX_SESSIONS; i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            Session s = new Session(
+                    o.optLong("id", System.currentTimeMillis() + i),
+                    o.optString("title", "对话"),
+                    o.optInt("scene", 0),
+                    o.optString("routeKey", ""),
+                    o.optLong("updatedAt", 0L));
+            JSONArray mArr = o.optJSONArray("msgs");
+            if (mArr != null) {
+                for (int j = 0; j < mArr.length(); j++) {
+                    JSONObject mo = mArr.optJSONObject(j);
+                    if (mo == null) continue;
+                    s.messages.add(new ChatMsg(
+                            mo.optString("r", "user"),
+                            mo.optString("t", ""),
+                            mo.optString("m", ""),
+                            mo.optBoolean("e", false),
+                            mo.optBoolean("img", false),
+                            mo.optLong("ms", 0L),
+                            mo.optString("raw", "")));
+                }
+            }
+            if (!s.messages.isEmpty()) {
+                list.add(s);
+            }
+        }
+        saveSessions(ctx, list);
     }
 
     public static String deriveTitle(String firstUserText) {

@@ -126,11 +126,13 @@ public final class VerifyWindowHost {
                 @Override
                 public void saveBounds() {
                     if (lp.width <= 0 || lp.height <= 0) return;
+                    DisplayMetrics curDm = appCtx.getResources().getDisplayMetrics();
+                    String curPrefix = (curDm.widthPixels > curDm.heightPixels) ? "float_l_" : "float_p_";
                     AppPrefs.get(appCtx).edit()
-                            .putInt(prefix + "x", lp.x)
-                            .putInt(prefix + "y", lp.y)
-                            .putInt(prefix + "w", lp.width)
-                            .putInt(prefix + "h", lp.height)
+                            .putInt(curPrefix + "x", lp.x)
+                            .putInt(curPrefix + "y", lp.y)
+                            .putInt(curPrefix + "w", lp.width)
+                            .putInt(curPrefix + "h", lp.height)
                             .apply();
                 }
 
@@ -207,11 +209,13 @@ public final class VerifyWindowHost {
                 @Override
                 public void saveBounds() {
                     if (flp.width <= 0 || flp.height <= 0) return;
+                    DisplayMetrics curDm = prefsCtx.getResources().getDisplayMetrics();
+                    String curPrefix = (curDm.widthPixels > curDm.heightPixels) ? "float_l_" : "float_p_";
                     AppPrefs.get(prefsCtx).edit()
-                            .putInt(prefix + "x", flp.leftMargin)
-                            .putInt(prefix + "y", flp.topMargin)
-                            .putInt(prefix + "w", flp.width)
-                            .putInt(prefix + "h", flp.height)
+                            .putInt(curPrefix + "x", flp.leftMargin)
+                            .putInt(curPrefix + "y", flp.topMargin)
+                            .putInt(curPrefix + "w", flp.width)
+                            .putInt(curPrefix + "h", flp.height)
                             .apply();
                 }
 
@@ -268,7 +272,11 @@ public final class VerifyWindowHost {
 
     /** 宿主 Activity 销毁时清理内嵌（非系统悬浮窗）模式下遗留的控制器引用。 */
     public static void onHostActivityDestroyed() {
-        if (activeOverlayView == null) activeController = null;
+        if (activeOverlayView == null) {
+            VerifyOverlayController old = activeController;
+            activeController = null;
+            if (old != null) old.onForceRemoved();
+        }
     }
 
     public static boolean isShowing() {
@@ -276,7 +284,9 @@ public final class VerifyWindowHost {
     }
 
     public static void removeActiveOverlay() {
+        VerifyOverlayController old = activeController;
         activeController = null;
+        if (old != null) old.onForceRemoved();
         if (activeOverlayView != null && activeOverlayWm != null) {
             try {
                 activeOverlayWm.removeView(activeOverlayView);

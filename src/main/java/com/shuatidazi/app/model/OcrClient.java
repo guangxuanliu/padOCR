@@ -520,6 +520,7 @@ public final class OcrClient {
             }
 
             StringBuilder full = new StringBuilder();
+            StringBuilder reasoning = new StringBuilder();
             StringBuilder fallbackBody = new StringBuilder();
             boolean sawSse = false;
             long lastNotifyAt = 0L;
@@ -549,20 +550,39 @@ public final class OcrClient {
                                 JSONObject c0 = choices.getJSONObject(0);
                                 JSONObject delta = c0.optJSONObject("delta");
                                 String piece = "";
-                                if (delta != null && !delta.isNull("content")) {
-                                    piece = delta.optString("content", "");
+                                String reasoningPiece = "";
+                                if (delta != null) {
+                                    if (!delta.isNull("content")) {
+                                        piece = delta.optString("content", "");
+                                    }
+                                    if (!delta.isNull("reasoning_content")) {
+                                        reasoningPiece = delta.optString("reasoning_content", "");
+                                    }
                                 } else {
                                     JSONObject msg = c0.optJSONObject("message");
-                                    if (msg != null && !msg.isNull("content")) {
-                                        piece = msg.optString("content", "");
+                                    if (msg != null) {
+                                        if (!msg.isNull("content")) {
+                                            piece = msg.optString("content", "");
+                                        }
+                                        if (!msg.isNull("reasoning_content")) {
+                                            reasoningPiece = msg.optString("reasoning_content", "");
+                                        }
                                     }
                                 }
                                 if (!piece.isEmpty()) {
                                     full.append(piece);
+                                }
+                                if (!reasoningPiece.isEmpty()) {
+                                    reasoning.append(reasoningPiece);
+                                }
+                                if (!piece.isEmpty() || !reasoningPiece.isEmpty()) {
                                     long nowMs = System.currentTimeMillis();
-                                    if (callback != null && (nowMs - lastNotifyAt >= 55L || full.length() < 40)) {
-                                        lastNotifyAt = nowMs;
-                                        callback.onUpdate(OcrTextUtils.cleanExplainDisplay(full.toString()));
+                                    if (callback != null && (nowMs - lastNotifyAt >= 55L || (full.length() > 0 && full.length() < 40))) {
+                                        String preview = OcrTextUtils.formatStreamingDisplay(full.toString(), reasoning.length());
+                                        if (!preview.isEmpty()) {
+                                            lastNotifyAt = nowMs;
+                                            callback.onUpdate(preview);
+                                        }
                                     }
                                 }
                             }
@@ -597,6 +617,9 @@ public final class OcrClient {
             }
 
             String cleaned = OcrTextUtils.cleanExplainDisplay(full.toString()).trim();
+            if (cleaned.isEmpty() && reasoning.length() > 0) {
+                cleaned = OcrTextUtils.cleanExplainDisplay(reasoning.toString()).trim();
+            }
             if (callback != null && !cleaned.isEmpty()) {
                 callback.onUpdate(cleaned);
             }

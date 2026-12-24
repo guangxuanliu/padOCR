@@ -3,6 +3,8 @@ package com.shuatidazi.app;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 
 import com.shuatidazi.app.core.AppPrefs;
 
@@ -15,6 +17,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -33,8 +36,8 @@ import javax.crypto.spec.SecretKeySpec;
 /**
  * 本地持久化存储（卸载重装后仍可自动恢复）。
  *
- * 将常用语、文字识别渠道/模型与 API Key、久坐提醒设置、倒数日、快捷开关
- * 统一保存在公共文档目录：Documents/Shuatidazi/shuatidazi_data.json。
+ * 将常用语、文字识别渠道/模型与 API Key、久坐提醒设置、倒数日、快捷开关、AI 对话历史
+ * 统一保存在公共文档目录：Documents/Shuatidazi/shuatidazi_data.json（自动落盘时 API Key 经 AES-256-GCM 混淆加密）。
  */
 public final class LocalDataStore {
     private LocalDataStore() {}
@@ -42,12 +45,18 @@ public final class LocalDataStore {
     private static final String DIR_NAME = "Shuatidazi";
     private static final String FILE_NAME = "shuatidazi_data.json";
     private static final String KEY_SYNCED = "local_store_synced_v1";
+    private static final long SAVE_DEBOUNCE_MS = 600L;
+    private static final String DISK_KEY_PREFIX = "enc:v1:";
+    private static final String DISK_KEY_SEED = "ShuatiBuddy::com.shuatidazi.app::LocalDiskKey::v1";
+    private static final char[] HEX_CHARS = "0123456789abcdef".toCharArray();
 
     private static final ExecutorService IO_EXEC = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "sb-local-store");
         t.setDaemon(true);
         return t;
     });
+    private static Handler debounceHandler;
+    private static Runnable pendingSaveTask;
     private static volatile boolean restoring = false;
 
     /** 返回公共文档目录下的持久化文件路径。 */
@@ -98,17 +107,44 @@ public final class LocalDataStore {
         return false;
     }
 
-    /** 异步保存全部配置到本地文件（防抖/单线程顺序写入，避免阻塞界面）。 */
+    private static synchronized Handler getDebounceHandler() {
+        if (debounceHandler == null) {
+            debounceHandler = new Handler(Looper.getMainLooper());
+        }
+        return debounceHandler;
+    }
+
+    private static synchronized void cancelPendingDebouncedSave() {
+        if (debounceHandler != null && pendingSaveTask != null) {
+            debounceHandler.removeCallbacks(pendingSaveTask);
+            pendingSaveTask = null;
+        }
+    }
+
+    /** 异步保存全部配置到本地文件（600ms 防抖合并高频修改 + 单线程顺序落盘）。 */
     public static void saveAsync(Context ctx) {
         if (ctx == null || restoring) return;
         final Context app = ctx.getApplicationContext();
         if (!PermissionHelper.isStorageGranted(app)) return;
-        IO_EXEC.execute(() -> saveSync(app));
+        synchronized (LocalDataStore.class) {
+            Handler h = getDebounceHandler();
+            if (pendingSaveTask != null) {
+                h.removeCallbacks(pendingSaveTask);
+            }
+            pendingSaveTask = () -> {
+                synchronized (LocalDataStore.class) {
+                    pendingSaveTask = null;
+                }
+                IO_EXEC.execute(() -> saveSync(app));
+            };
+            h.postDelayed(pendingSaveTask, SAVE_DEBOUNCE_MS);
+        }
     }
 
     /** 同步写出全部数据到公共文档目录（原子替换，防止写一半损坏）。 */
     public static synchronized boolean saveSync(Context ctx) {
         if (ctx == null || restoring) return false;
+        cancelPendingDebouncedSave();
         Context app = ctx.getApplicationContext();
         if (!PermissionHelper.isStorageGranted(app)) return false;
         try {
@@ -117,7 +153,7 @@ public final class LocalDataStore {
             if (dir != null && !dir.exists()) {
                 dir.mkdirs();
             }
-            String json = buildSnapshotJson(app);
+            String json = buildSnapshotJson(app, true, true);
             File tmp = new File(dir, FILE_NAME + ".tmp");
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
                 fos.write(json.getBytes(StandardCharsets.UTF_8));
@@ -151,7 +187,7 @@ public final class LocalDataStore {
 
     /** 生成供 SAF 导出使用的备份文本（支持剔除 API Key 与可选 AES-256-GCM 口令加密）。 */
     public static String buildExportPayload(Context ctx, boolean includeApiKeys, String passphrase) throws Exception {
-        String plainJson = buildSnapshotJson(ctx.getApplicationContext(), includeApiKeys);
+        String plainJson = buildSnapshotJson(ctx.getApplicationContext(), includeApiKeys, false);
         if (passphrase == null || passphrase.trim().isEmpty()) {
             return plainJson;
         }
@@ -237,11 +273,78 @@ public final class LocalDataStore {
         return new SecretKeySpec(encoded, "AES");
     }
 
-    private static String buildSnapshotJson(Context ctx) throws Exception {
-        return buildSnapshotJson(ctx, true);
+    /** 供自动落盘使用的透明 AES-256-GCM 混淆加密（纯 Java 十六进制输出，兼容 API 24 与单测）。 */
+    public static String protectApiKeyForDisk(String plainKey) {
+        if (plainKey == null || plainKey.isEmpty() || plainKey.startsWith(DISK_KEY_PREFIX)) {
+            return plainKey == null ? "" : plainKey;
+        }
+        try {
+            byte[] iv = new byte[12];
+            new SecureRandom().nextBytes(iv);
+            SecretKeySpec key = deriveDiskAesKey();
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
+            byte[] ct = cipher.doFinal(plainKey.getBytes(StandardCharsets.UTF_8));
+            byte[] combined = new byte[iv.length + ct.length];
+            System.arraycopy(iv, 0, combined, 0, iv.length);
+            System.arraycopy(ct, 0, combined, iv.length, ct.length);
+            return DISK_KEY_PREFIX + bytesToHex(combined);
+        } catch (Throwable ignored) {
+            return plainKey;
+        }
     }
 
-    private static String buildSnapshotJson(Context ctx, boolean includeApiKeys) throws Exception {
+    /** 解密自动落盘的 API Key（向后兼容旧版明文 Key 与用户明文 SAF 导出）。 */
+    public static String unprotectApiKeyFromDisk(String storedKey) {
+        if (storedKey == null || storedKey.isEmpty()) return "";
+        if (!storedKey.startsWith(DISK_KEY_PREFIX)) return storedKey;
+        try {
+            byte[] combined = hexToBytes(storedKey.substring(DISK_KEY_PREFIX.length()));
+            if (combined.length <= 12 + 16) return "";
+            byte[] iv = new byte[12];
+            byte[] ct = new byte[combined.length - 12];
+            System.arraycopy(combined, 0, iv, 0, 12);
+            System.arraycopy(combined, 12, ct, 0, ct.length);
+            SecretKeySpec key = deriveDiskAesKey();
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+            byte[] plain = cipher.doFinal(ct);
+            return new String(plain, StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static SecretKeySpec deriveDiskAesKey() throws Exception {
+        MessageDigest sha = MessageDigest.getInstance("SHA-256");
+        byte[] hash = sha.digest(DISK_KEY_SEED.getBytes(StandardCharsets.UTF_8));
+        return new SecretKeySpec(hash, "AES");
+    }
+
+    private static String bytesToHex(byte[] bytes) {
+        char[] out = new char[bytes.length * 2];
+        for (int i = 0; i < bytes.length; i++) {
+            int v = bytes[i] & 0xFF;
+            out[i * 2] = HEX_CHARS[v >>> 4];
+            out[i * 2 + 1] = HEX_CHARS[v & 0x0F];
+        }
+        return new String(out);
+    }
+
+    private static byte[] hexToBytes(String hex) {
+        int len = hex.length();
+        if ((len & 1) != 0) throw new IllegalArgumentException("Invalid hex length");
+        byte[] out = new byte[len / 2];
+        for (int i = 0; i < len; i += 2) {
+            int hi = Character.digit(hex.charAt(i), 16);
+            int lo = Character.digit(hex.charAt(i + 1), 16);
+            if (hi < 0 || lo < 0) throw new IllegalArgumentException("Invalid hex char");
+            out[i / 2] = (byte) ((hi << 4) + lo);
+        }
+        return out;
+    }
+
+    private static String buildSnapshotJson(Context ctx, boolean includeApiKeys, boolean encryptKeysForAutoDisk) throws Exception {
         SharedPreferences sp = AppPrefs.get(ctx);
         JSONObject root = new JSONObject();
         root.put("version", 2);
@@ -283,7 +386,10 @@ public final class LocalDataStore {
             o.put("id", p.id);
             o.put("name", p.name);
             o.put("baseUrl", p.baseUrl);
-            o.put("apiKey", includeApiKeys ? p.apiKey : "");
+            String storedKey = includeApiKeys
+                    ? (encryptKeysForAutoDisk ? protectApiKeyForDisk(p.apiKey) : p.apiKey)
+                    : "";
+            o.put("apiKey", storedKey);
             o.put("colorHex", p.colorHex);
             o.put("hint", p.hint);
             o.put("defaultThinkingStyle", p.defaultThinkingStyle);
@@ -416,6 +522,9 @@ public final class LocalDataStore {
         snObj.put("stampHeader", com.shuatidazi.app.redact.SaveNameStore.isStampHeader(ctx));
         root.put("saveNames", snObj);
 
+        // 4.8 AI 速问最近对话记录
+        root.put("chatSessions", ChatHistoryStore.toJsonArray(ctx));
+
         // 5. 快捷功能开关
         JSONObject prefs = new JSONObject();
         prefs.put("enableAltA", sp.getBoolean(MainActivity.KEY_ENABLE_ALT_A, true));
@@ -480,7 +589,7 @@ public final class LocalDataStore {
                         if (o == null) continue;
                         String id = o.optString("id", "").trim();
                         if (id.isEmpty()) continue;
-                        String apiKey = o.optString("apiKey", "").trim();
+                        String apiKey = unprotectApiKeyFromDisk(o.optString("apiKey", "").trim()).trim();
                         if (apiKey.isEmpty()) {
                             ModelStore.ProviderConfig old = ModelStore.findProvider(existingProvs, id);
                             if (old != null && !old.apiKey.isEmpty()) apiKey = old.apiKey;
@@ -712,6 +821,12 @@ public final class LocalDataStore {
                         snObj.optBoolean("appendTs", true),
                         snObj.optBoolean("stampHeader", false),
                         false);
+            }
+
+            // 4.8 AI 速问最近对话记录
+            JSONArray chatArr = root.optJSONArray("chatSessions");
+            if (chatArr != null) {
+                ChatHistoryStore.restoreFromJsonArray(ctx, chatArr);
             }
 
             // 5. 快捷开关

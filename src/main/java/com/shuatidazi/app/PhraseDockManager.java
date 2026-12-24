@@ -294,6 +294,7 @@ public class PhraseDockManager {
             }
         });
         root.setOrientation(LinearLayout.VERTICAL);
+        root.setOnConfigChangedListener(PhraseDockManager::onDockConfigurationChanged);
 
         collapsedView = buildCollapsedPill(app);
         expandedView = buildExpandedPanel(app);
@@ -325,6 +326,39 @@ public class PhraseDockManager {
             activeDockView = null;
             activeDockWm = null;
             activeDockLp = null;
+        }
+    }
+
+    private static void onDockConfigurationChanged() {
+        if (activeDockView == null || activeDockLp == null || dockAppCtx == null) return;
+        if (UiKit.isDark(dockAppCtx) != lastDockDark) {
+            Context c = dockAppCtx;
+            hide();
+            show(c);
+            return;
+        }
+        DisplayMetrics dm = dockAppCtx.getResources().getDisplayMetrics();
+        int screenW = dm.widthPixels;
+        int screenH = dm.heightPixels;
+        int statusBarH = MainActivity.getStatusBarHeight(dockAppCtx);
+        String prefix = (screenW > screenH) ? "dock_l_" : "dock_p_";
+        SharedPreferences sp = dockAppCtx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        int defX = Math.max(0, screenW - MainActivity.dp(dockAppCtx, 96));
+        int defY = Math.round(screenH * 0.42f);
+        collapsedX = MainActivity.clamp(sp.getInt(prefix + "x", defX), 0, Math.max(0, screenW - MainActivity.dp(dockAppCtx, 84)));
+        collapsedY = MainActivity.clamp(sp.getInt(prefix + "y", defY), statusBarH, Math.max(statusBarH, screenH - MainActivity.dp(dockAppCtx, 52)));
+        if (isExpanded) {
+            collapse(dockAppCtx);
+        } else if (isIdleTucked) {
+            activeDockLp.y = collapsedY;
+            applyIdleTuck();
+        } else {
+            activeDockLp.x = collapsedX;
+            activeDockLp.y = collapsedY;
+            try {
+                if (activeDockWm != null) activeDockWm.updateViewLayout(activeDockView, activeDockLp);
+            } catch (Exception ignored) {
+            }
         }
     }
 

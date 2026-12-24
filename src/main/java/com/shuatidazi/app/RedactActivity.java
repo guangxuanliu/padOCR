@@ -9,7 +9,6 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.DashPathEffect;
@@ -41,6 +40,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.shuatidazi.app.core.AppExecutors;
+import com.shuatidazi.app.core.BitmapDecodeUtils;
 import com.shuatidazi.app.core.CrashReporter;
 import com.shuatidazi.app.core.UiUtils;
 import com.shuatidazi.app.redact.DockToolButton;
@@ -50,7 +50,6 @@ import com.shuatidazi.app.redact.RedactExporter;
 import com.shuatidazi.app.redact.SaveNameDialog;
 
 import java.io.File;
-import java.io.InputStream;
 
 import static com.shuatidazi.app.redact.RedactTools.*;
 
@@ -88,6 +87,8 @@ public class RedactActivity extends Activity {
     private Button btnPanMode, btnZoomReset;
     private TextView tvHint;
     private UiKit.LoadingHud exportHud;
+    private UiKit.LoadingHud loadHud;
+    private int loadSeq = 0;
     private volatile boolean isExporting = false;
     private String ownedTempPath;
 
@@ -105,37 +106,71 @@ public class RedactActivity extends Activity {
         PhraseDockManager.refreshEditShortcut();
     }
 
-    private boolean loadFromIntent(Intent intent, boolean isInitial) {
+    private boolean loadFromIntent(Intent intent, final boolean isInitial) {
         if (intent == null) return false;
         if (!isInitial && intent.getBooleanExtra(EXTRA_RESUME_EDIT, false)) {
             return true;
         }
-        String localPath = intent.getStringExtra(MainActivity.EXTRA_LOCAL_IMAGE_PATH);
-        Uri imageUri = intent.getData();
-        if (imageUri == null) {
-            imageUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+        final String localPath = intent.getStringExtra(MainActivity.EXTRA_LOCAL_IMAGE_PATH);
+        Uri tmpUri = intent.getData();
+        if (tmpUri == null) {
+            tmpUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
         }
+        final Uri imageUri = tmpUri;
         if ((localPath == null || localPath.isEmpty()) && imageUri == null) {
             if (isInitial) Toast.makeText(this, "未获取到图片", Toast.LENGTH_SHORT).show();
             return false;
         }
 
-        Bitmap bmp = loadBitmapSafely(imageUri, localPath);
-        if (bmp == null) {
-            if (isInitial) Toast.makeText(this, "无法读取截屏图片", Toast.LENGTH_SHORT).show();
-            return false;
+        if (isInitial) {
+            View placeholder = new View(this);
+            placeholder.setBackgroundColor(Color.parseColor("#141820"));
+            setContentView(placeholder);
         }
 
-        if (!isInitial) {
-            if (ownedTempPath != null && !ownedTempPath.equals(localPath)) {
-                MainActivity.deleteTempCropFileIfOwned(this, ownedTempPath);
-            }
-            if (canvasView != null) {
-                canvasView.release();
-            }
+        final int mySeq = ++loadSeq;
+        if (loadHud != null) {
+            loadHud.dismiss();
+            loadHud = null;
         }
-        ownedTempPath = localPath;
-        buildUi(bmp);
+        final UiKit.LoadingHud hud = UiKit.showLoadingHud(this, "加载图片...", null);
+        loadHud = hud;
+
+        final Context appCtx = getApplicationContext();
+        AppExecutors.runIo(() -> {
+            Bitmap bmp = (localPath != null && !localPath.isEmpty())
+                    ? BitmapDecodeUtils.decodeSampledFromFile(localPath, 2400, 16000, 24_000_000L)
+                    : BitmapDecodeUtils.decodeSampledFromUri(appCtx, imageUri, 2400, 16000, 24_000_000L);
+            runOnUiThread(() -> {
+                if (mySeq != loadSeq) {
+                    if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+                    return;
+                }
+                if (loadHud == hud) {
+                    hud.dismiss();
+                    loadHud = null;
+                }
+                if (isFinishing() || isDestroyed()) {
+                    if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+                    return;
+                }
+                if (bmp == null) {
+                    Toast.makeText(RedactActivity.this, "无法读取截屏图片", Toast.LENGTH_SHORT).show();
+                    if (isInitial) finish();
+                    return;
+                }
+                if (!isInitial) {
+                    if (ownedTempPath != null && !ownedTempPath.equals(localPath)) {
+                        MainActivity.deleteTempCropFileIfOwned(RedactActivity.this, ownedTempPath);
+                    }
+                    if (canvasView != null) {
+                        canvasView.release();
+                    }
+                }
+                ownedTempPath = localPath;
+                buildUi(bmp);
+            });
+        });
         return true;
     }
 
@@ -188,6 +223,11 @@ public class RedactActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        loadSeq++;
+        if (loadHud != null) {
+            loadHud.dismiss();
+            loadHud = null;
+        }
         if (exportHud != null) {
             exportHud.dismiss();
             exportHud = null;
@@ -203,41 +243,6 @@ public class RedactActivity extends Activity {
             PhraseDockManager.refreshEditShortcut();
         }
         super.onDestroy();
-    }
-
-    private Bitmap loadBitmapSafely(Uri uri, String localPath) {
-        try {
-            Bitmap raw;
-            if (localPath != null && !localPath.isEmpty()) {
-                raw = BitmapFactory.decodeFile(localPath);
-            } else {
-                try (InputStream is = getContentResolver().openInputStream(uri)) {
-                    raw = BitmapFactory.decodeStream(is);
-                }
-            }
-            if (raw == null) return null;
-            int w = raw.getWidth();
-            int h = raw.getHeight();
-            int maxW = 2400;
-            int maxH = 16000;
-            long maxPixels = 24_000_000L;
-            float ratio = 1f;
-            if (w > maxW) ratio = Math.min(ratio, (float) maxW / w);
-            if (h > maxH) ratio = Math.min(ratio, (float) maxH / h);
-            long pixels = (long) w * h;
-            if (pixels > maxPixels) {
-                ratio = Math.min(ratio, (float) Math.sqrt((double) maxPixels / pixels));
-            }
-            if (ratio < 0.999f) {
-                Bitmap scaled = Bitmap.createScaledBitmap(
-                        raw, Math.max(1, Math.round(w * ratio)), Math.max(1, Math.round(h * ratio)), true);
-                if (scaled != raw) raw.recycle();
-                return scaled;
-            }
-            return raw;
-        } catch (Exception e) {
-            return null;
-        }
     }
 
     private void buildUi(Bitmap bmp) {
