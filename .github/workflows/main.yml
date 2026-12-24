@@ -42,3 +42,52 @@ jobs:
         with:
           name: ShuatiBuddy-APK
           path: build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      # Release 包必须签名后才能安装/覆盖升级。keystore 未还原（secret 未配置）
+      # 时直接报错失败，绝不把 unsigned APK 当成可用包上传。
+      - name: Verify Signing Keystore Present
+        run: |
+          if [ ! -s signing/shuatibuddy.jks ]; then
+            echo "::error::signing/shuatibuddy.jks missing or empty. Configure the SIGNING_KEYSTORE_BASE64 secret so the release APK can be signed; refusing to build/upload an unsigned release APK."
+            exit 1
+          fi
+
+      - name: Build Release APK
+        env:
+          REQUIRE_RELEASE_SIGNING: 'true'
+        run: gradle assembleRelease --no-daemon
+
+      - name: Verify Release APK Is Signed
+        run: |
+          shopt -s nullglob
+          apks=(build/outputs/apk/release/*.apk)
+          if [ ${#apks[@]} -eq 0 ]; then
+            echo "::error::No release APK produced under build/outputs/apk/release/"
+            exit 1
+          fi
+          for apk in "${apks[@]}"; do
+            case "$apk" in
+              *-unsigned.apk)
+                echo "::error::$apk is unsigned and cannot be installed; not uploading it as a usable release."
+                exit 1
+                ;;
+            esac
+          done
+          # 若 runner 上有 apksigner，再做一次真正的签名校验
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            for apk in "${apks[@]}"; do
+              "$APKSIGNER" verify --verbose "$apk"
+            done
+          else
+            echo "apksigner not found on runner; skipped cryptographic verify (filename check already passed)."
+          fi
+          ls -lh build/outputs/apk/release/
+
+      - name: Upload Release APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: ShuatiBuddy-Release-APK
+          path: build/outputs/apk/release/*.apk
+          if-no-files-found: error
