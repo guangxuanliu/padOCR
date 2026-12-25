@@ -380,6 +380,17 @@ public final class LocalDataStore {
         aiObj.put("url", aiTarget.url);
         ocr.put("aiTarget", aiObj);
 
+        JSONArray customAiArr = new JSONArray();
+        for (AiTargetStore.Target ct : AiTargetStore.loadCustomTargets(ctx)) {
+            JSONObject co = new JSONObject();
+            co.put("id", ct.id);
+            co.put("label", ct.label);
+            co.put("pkg", ct.packageName);
+            co.put("url", ct.url);
+            customAiArr.put(co);
+        }
+        ocr.put("aiCustomTargets", customAiArr);
+
         JSONArray pArr = new JSONArray();
         for (ModelStore.ProviderConfig p : ModelStore.loadProviders(ctx)) {
             JSONObject o = new JSONObject();
@@ -658,6 +669,23 @@ public final class LocalDataStore {
                 }
                 // 恢复旧版备份后立即触发一次幂等目录升级，防止失效预设复活
                 ModelStore.ensureCatalogSynced(ctx);
+
+                JSONArray customAiArr = ocr.optJSONArray("aiCustomTargets");
+                if (customAiArr != null) {
+                    List<AiTargetStore.Target> customTargets = new ArrayList<>();
+                    for (int i = 0; i < customAiArr.length(); i++) {
+                        JSONObject co = customAiArr.optJSONObject(i);
+                        if (co == null) continue;
+                        String cid = co.optString("id", "").trim();
+                        if (cid.isEmpty() || AiTargetStore.isPresetId(cid)) continue;
+                        String clbl = co.optString("label", "").trim();
+                        String cpkg = co.optString("pkg", "").trim();
+                        String curl = co.optString("url", "").trim();
+                        if (cpkg.isEmpty() && curl.isEmpty()) continue;
+                        customTargets.add(new AiTargetStore.Target(cid, clbl, cpkg, curl));
+                    }
+                    AiTargetStore.saveCustomTargets(ctx, customTargets);
+                }
 
                 JSONObject aiObj = ocr.optJSONObject("aiTarget");
                 if (aiObj != null) {

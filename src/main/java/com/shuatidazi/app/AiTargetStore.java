@@ -11,6 +11,9 @@ import android.net.Uri;
 import android.content.SharedPreferences;
 import android.widget.Toast;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -26,6 +29,8 @@ public final class AiTargetStore {
     private static final String KEY_LABEL = "ai_target_label_v1";
     private static final String KEY_PKG = "ai_target_pkg_v1";
     private static final String KEY_URL = "ai_target_url_v1";
+    private static final String KEY_CUSTOM_LIST = "ai_target_custom_list_v1";
+    static final int MAX_CUSTOM_TARGETS = 12;
 
     public static final String ID_AI_STUDIO = "ai_studio";
     public static final String ID_GEMINI = "gemini";
@@ -57,6 +62,155 @@ public final class AiTargetStore {
 
     private AiTargetStore() {}
 
+    public static boolean isPresetId(String id) {
+        return ID_AI_STUDIO.equals(id)
+                || ID_GEMINI.equals(id)
+                || ID_DEEPSEEK.equals(id)
+                || ID_QIANWEN.equals(id);
+    }
+
+    public static boolean sameTarget(Target a, Target b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        if (isPresetId(a.id) && isPresetId(b.id)) {
+            return a.id.equals(b.id);
+        }
+        if (isPresetId(a.id) != isPresetId(b.id)) {
+            return false;
+        }
+        if (!a.packageName.isEmpty() || !b.packageName.isEmpty()) {
+            return !a.packageName.isEmpty() && a.packageName.equalsIgnoreCase(b.packageName);
+        }
+        if (!a.url.isEmpty() || !b.url.isEmpty()) {
+            return !a.url.isEmpty() && a.url.equalsIgnoreCase(b.url);
+        }
+        return a.id.equals(b.id) && a.label.equalsIgnoreCase(b.label);
+    }
+
+    public static String formatChipLabel(Target t) {
+        String raw = (t == null || t.label == null || t.label.trim().isEmpty()) ? "AI Studio" : t.label.trim();
+        String shortLbl = raw.length() > 9 ? raw.substring(0, 8) + "…" : raw;
+        return shortLbl + " ▾";
+    }
+
+    public static String formatDockLabel(Target t) {
+        String raw = (t == null || t.label == null || t.label.trim().isEmpty()) ? "AI Studio" : t.label.trim();
+        String shortLbl = raw.length() > 9 ? raw.substring(0, 8) + "…" : raw;
+        return shortLbl + "▾";
+    }
+
+    static List<Target> upsertCustomTargetList(List<Target> existing, Target candidate) {
+        List<Target> out = new ArrayList<>();
+        if (candidate != null && !isPresetId(candidate.id)) {
+            out.add(candidate);
+        }
+        if (existing != null) {
+            for (Target item : existing) {
+                if (item == null || isPresetId(item.id)) continue;
+                if (candidate != null && sameTarget(item, candidate)) continue;
+                boolean dup = false;
+                for (Target kept : out) {
+                    if (sameTarget(kept, item)) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    out.add(item);
+                }
+                if (out.size() >= MAX_CUSTOM_TARGETS) break;
+            }
+        }
+        if (out.size() > MAX_CUSTOM_TARGETS) {
+            return new ArrayList<>(out.subList(0, MAX_CUSTOM_TARGETS));
+        }
+        return out;
+    }
+
+    static List<Target> mergeSelectableTargets(Target current, List<Target> customList) {
+        List<Target> out = new ArrayList<>();
+        Collections.addAll(out, PRESETS);
+        if (customList != null) {
+            for (Target item : customList) {
+                if (item == null || isPresetId(item.id)) continue;
+                boolean dup = false;
+                for (Target existing : out) {
+                    if (sameTarget(existing, item)) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    out.add(item);
+                }
+            }
+        }
+        if (current != null && !isPresetId(current.id)) {
+            boolean dup = false;
+            for (Target existing : out) {
+                if (sameTarget(existing, current)) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                out.add(current);
+            }
+        }
+        return out;
+    }
+
+    static String serializeCustomTargetsJson(List<Target> list) {
+        JSONArray arr = new JSONArray();
+        if (list != null) {
+            for (Target t : list) {
+                if (t == null || isPresetId(t.id)) continue;
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("id", t.id);
+                    o.put("label", t.label);
+                    o.put("pkg", t.packageName);
+                    o.put("url", t.url);
+                    arr.put(o);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return arr.toString();
+    }
+
+    static List<Target> parseCustomTargetsJson(String json) {
+        List<Target> out = new ArrayList<>();
+        if (json == null || json.trim().isEmpty()) return out;
+        try {
+            JSONArray arr = new JSONArray(json);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String id = o.optString("id", "").trim();
+                if (id.isEmpty() || isPresetId(id)) continue;
+                String label = o.optString("label", "").trim();
+                String pkg = o.optString("pkg", "").trim();
+                String url = o.optString("url", "").trim();
+                if (pkg.isEmpty() && url.isEmpty()) continue;
+                Target t = new Target(id, label, pkg, url);
+                boolean dup = false;
+                for (Target existing : out) {
+                    if (sameTarget(existing, t)) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    out.add(t);
+                }
+                if (out.size() >= MAX_CUSTOM_TARGETS) break;
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
     public static Target load(Context ctx) {
         if (ctx == null) return PRESETS[0];
         SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
@@ -67,14 +221,59 @@ public final class AiTargetStore {
         return new Target(id, label, pkg, url);
     }
 
+    public static List<Target> loadCustomTargets(Context ctx) {
+        if (ctx == null) return new ArrayList<>();
+        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        return parseCustomTargetsJson(sp.getString(KEY_CUSTOM_LIST, "[]"));
+    }
+
+    public static void saveCustomTargets(Context ctx, List<Target> targets) {
+        if (ctx == null) return;
+        ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_CUSTOM_LIST, serializeCustomTargetsJson(targets))
+                .apply();
+    }
+
+    public static void removeCustomTarget(Context ctx, Target target) {
+        if (ctx == null || target == null || isPresetId(target.id)) return;
+        List<Target> currentList = loadCustomTargets(ctx);
+        List<Target> filtered = new ArrayList<>();
+        for (Target item : currentList) {
+            if (!sameTarget(item, target)) {
+                filtered.add(item);
+            }
+        }
+        SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        SharedPreferences.Editor ed = sp.edit()
+                .putString(KEY_CUSTOM_LIST, serializeCustomTargetsJson(filtered));
+        if (sameTarget(load(ctx), target)) {
+            Target fallback = PRESETS[0];
+            ed.putString(KEY_ID, fallback.id)
+                    .putString(KEY_LABEL, fallback.label)
+                    .putString(KEY_PKG, fallback.packageName)
+                    .putString(KEY_URL, fallback.url);
+        }
+        ed.apply();
+        LocalDataStore.saveAsync(ctx);
+    }
+
+    public static List<Target> getSelectableTargets(Context ctx) {
+        if (ctx == null) return mergeSelectableTargets(PRESETS[0], null);
+        return mergeSelectableTargets(load(ctx), loadCustomTargets(ctx));
+    }
+
     public static void save(Context ctx, Target target) {
         if (ctx == null || target == null) return;
-        ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE).edit()
+        SharedPreferences.Editor ed = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE).edit()
                 .putString(KEY_ID, target.id)
                 .putString(KEY_LABEL, target.label)
                 .putString(KEY_PKG, target.packageName)
-                .putString(KEY_URL, target.url)
-                .apply();
+                .putString(KEY_URL, target.url);
+        if (!isPresetId(target.id)) {
+            List<Target> updated = upsertCustomTargetList(loadCustomTargets(ctx), target);
+            ed.putString(KEY_CUSTOM_LIST, serializeCustomTargetsJson(updated));
+        }
+        ed.apply();
         LocalDataStore.saveAsync(ctx);
     }
 

@@ -45,6 +45,7 @@ import java.util.Locale;
  * 3. 模型管理入口
  */
 public class OcrSettingsActivity extends Activity {
+    public static final String EXTRA_OPEN_AI_TARGET_PICKER = "open_ai_target_picker";
     private static final int REQ_EXPORT_BACKUP = 5101;
     private static final int REQ_IMPORT_BACKUP = 5102;
 
@@ -231,6 +232,11 @@ public class OcrSettingsActivity extends Activity {
 
         setContentView(root);
         CrashReporter.showLastCrashIfAny(this);
+
+        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_OPEN_AI_TARGET_PICKER, false)) {
+            getIntent().removeExtra(EXTRA_OPEN_AI_TARGET_PICKER);
+            root.post(this::showAiTargetPickerDialog);
+        }
     }
 
     @Override
@@ -449,170 +455,14 @@ public class OcrSettingsActivity extends Activity {
     }
 
     private void showAiTargetPickerDialog() {
-        String[] titles = {
-                "Google AI Studio（PWA / 网页）",
-                "Gemini App",
-                "DeepSeek App",
-                "千问 App（通义千问）",
-                "📱 从已安装应用选择（含桌面 PWA）...",
-                "🌐 自定义网址..."
-        };
-        String[] subs = {
-                "优先唤起已安装的 AI Studio PWA，否则打开网页",
-                "com.google.android.apps.bard（未安装时打开网页）",
-                "com.deepseek.chat（未安装时打开网页）",
-                "com.aliyun.tongyi（未安装时打开网页）",
-                "若你的 AI Studio PWA 或其他 AI 应用包名不同，可直接点选",
-                "填入任意 AI 网页地址与按钮名称"
-        };
-        UiKit.showOptionListDialog(this, "🚀 选择快捷跳转 AI 目标", titles, subs, idx -> {
-            if (idx < AiTargetStore.PRESETS.length) {
-                AiTargetStore.Target chosen = AiTargetStore.PRESETS[idx];
-                AiTargetStore.save(this, chosen);
-                refreshUi();
-                Toast.makeText(this, "✅ 快捷 AI 已设为：" + chosen.label, Toast.LENGTH_SHORT).show();
-            } else if (idx == 4) {
-                showInstalledAppPickerDialog();
-            } else {
-                showCustomAiUrlDialog();
-            }
-        });
-    }
-
-    private void showInstalledAppPickerDialog() {
-        final List<AiTargetStore.InstalledApp> apps = AiTargetStore.listLauncherApps(this);
-        if (apps.isEmpty()) {
-            Toast.makeText(this, "未获取到已安装应用列表，请改用上方预设或自定义网址", Toast.LENGTH_LONG).show();
-            return;
-        }
-        LinearLayout card = UiKit.createDialogCard(this, 320);
-        card.addView(UiKit.text(this, "📱 选择已安装应用 / PWA", 15f, UiKit.textMain(this), true));
-
-        final EditText etFilter = UiKit.input(this, "搜索应用名，如 AI Studio / Gemini / 千问");
-        card.addView(etFilter, UiKit.matchWrap(this, 8));
-
-        ScrollView sv = new ScrollView(this);
-        final LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        sv.addView(list);
-
-        final Dialog[] dlgRef = new Dialog[1];
-        final Runnable renderFilter = () -> {
-            list.removeAllViews();
-            String q = etFilter.getText().toString().trim().toLowerCase(Locale.ROOT);
-            int shown = 0;
-            for (final AiTargetStore.InstalledApp app : apps) {
-                if (!q.isEmpty()
-                        && !app.label.toLowerCase(Locale.ROOT).contains(q)
-                        && !app.packageName.toLowerCase(Locale.ROOT).contains(q)) {
-                    continue;
-                }
-                shown++;
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.VERTICAL);
-                row.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10), UiKit.dp(this, 8));
-                row.setBackground(UiKit.rounded(this, UiKit.bgSurface(this), 8, UiKit.border(this)));
-                row.addView(UiKit.text(this, app.label, 13.5f, UiKit.textMain(this), true));
-                TextView tvPkg = UiKit.text(this, app.packageName, 11f, UiKit.textSub(this), false);
-                tvPkg.setSingleLine(true);
-                tvPkg.setEllipsize(TextUtils.TruncateAt.END);
-                row.addView(tvPkg, UiKit.matchWrap(this, 1));
-                row.setOnClickListener(v -> {
-                    String shortLbl = app.label.length() > 10 ? app.label.substring(0, 10) : app.label;
-                    AiTargetStore.save(this, new AiTargetStore.Target(
-                            AiTargetStore.ID_CUSTOM_APP, shortLbl, app.packageName, ""));
-                    if (dlgRef[0] != null) dlgRef[0].dismiss();
+        AiTargetDialogs.showPickerDialog(
+                this,
+                "🚀 选择快捷跳转 AI 目标",
+                chosen -> {
                     refreshUi();
-                    Toast.makeText(this, "✅ 快捷 AI 已设为：" + app.label, Toast.LENGTH_SHORT).show();
-                });
-                list.addView(row, UiKit.matchWrap(this, 5));
-                if (shown >= 80) break;
-            }
-            if (shown == 0) {
-                TextView empty = UiKit.text(this, "未找到匹配应用", 13f, UiKit.textSub(this), false);
-                empty.setGravity(Gravity.CENTER);
-                empty.setPadding(0, UiKit.dp(this, 24), 0, UiKit.dp(this, 24));
-                list.addView(empty);
-            }
-        };
-        etFilter.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) { renderFilter.run(); }
-        });
-        renderFilter.run();
-
-        LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 300));
-        svLp.topMargin = UiKit.dp(this, 6);
-        card.addView(sv, svLp);
-
-        LinearLayout footer = new LinearLayout(this);
-        footer.setOrientation(LinearLayout.HORIZONTAL);
-        footer.setGravity(Gravity.END);
-        Button btnClose = UiKit.pillButton(this, "取消", UiKit.bgSubtle(this), UiKit.textBody(this), UiKit.border(this));
-        btnClose.setOnClickListener(v -> {
-            if (dlgRef[0] != null) dlgRef[0].dismiss();
-        });
-        footer.addView(btnClose, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 32)));
-        card.addView(footer, UiKit.matchWrap(this, 10));
-
-        Dialog dlg = UiKit.createCleanDialog(this, card, true, 0.30f);
-        dlgRef[0] = dlg;
-        dlg.show();
-    }
-
-    private void showCustomAiUrlDialog() {
-        AiTargetStore.Target cur = AiTargetStore.load(this);
-        LinearLayout card = UiKit.createDialogCard(this, 320);
-        card.addView(UiKit.text(this, "🌐 自定义快捷 AI 网址", 15.5f, UiKit.textMain(this), true));
-
-        card.addView(UiKit.text(this, "按钮简称（如：豆包 / Kimi）", 12.5f, UiKit.textBody(this), true), UiKit.matchWrap(this, 10));
-        final EditText etLabel = UiKit.input(this, "例如：AI Studio");
-        etLabel.setText(cur.label);
-        card.addView(etLabel, UiKit.matchWrap(this, 4));
-
-        card.addView(UiKit.text(this, "跳转网址 (URL)", 12.5f, UiKit.textBody(this), true), UiKit.matchWrap(this, 10));
-        final EditText etUrl = UiKit.input(this, "https://...");
-        etUrl.setText(cur.url.isEmpty() ? MainActivity.AI_STUDIO_URL : cur.url);
-        card.addView(etUrl, UiKit.matchWrap(this, 4));
-
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setGravity(Gravity.END);
-        final Dialog[] dlgRef = new Dialog[1];
-
-        Button btnCancel = UiKit.pillButton(this, "取消", UiKit.bgSubtle(this), UiKit.textBody(this), UiKit.border(this));
-        btnCancel.setOnClickListener(v -> {
-            if (dlgRef[0] != null) dlgRef[0].dismiss();
-        });
-        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34));
-        cLp.rightMargin = UiKit.dp(this, 8);
-        actions.addView(btnCancel, cLp);
-
-        Button btnSave = UiKit.pillButton(this, "保存", UiKit.BLUE, "#FFFFFF", null);
-        btnSave.setOnClickListener(v -> {
-            String lbl = etLabel.getText().toString().trim();
-            String u = etUrl.getText().toString().trim();
-            if (u.isEmpty()) {
-                Toast.makeText(this, "请输入跳转网址", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            if (lbl.isEmpty()) lbl = "AI";
-            AiTargetStore.save(this, new AiTargetStore.Target(AiTargetStore.ID_CUSTOM_URL, lbl, "", u));
-            if (dlgRef[0] != null) dlgRef[0].dismiss();
-            refreshUi();
-            Toast.makeText(this, "✅ 快捷 AI 已设为：" + lbl, Toast.LENGTH_SHORT).show();
-        });
-        actions.addView(btnSave, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34)));
-        card.addView(actions, UiKit.matchWrap(this, 14));
-
-        Dialog dlg = UiKit.createCleanDialog(this, card, true, 0.30f);
-        if (dlg.getWindow() != null) {
-            dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
-        }
-        dlgRef[0] = dlg;
-        dlg.show();
+                    Toast.makeText(this, "✅ 快捷 AI 已设为：" + chosen.label, Toast.LENGTH_SHORT).show();
+                },
+                null);
     }
 
     private void showEditProviderDialog(final String providerId) {

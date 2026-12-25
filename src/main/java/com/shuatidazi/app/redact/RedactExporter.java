@@ -1,10 +1,12 @@
 package com.shuatidazi.app.redact;
 
+import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -16,6 +18,9 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.widget.Toast;
+
+import com.shuatidazi.app.AiTargetStore;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -46,6 +51,32 @@ public final class RedactExporter {
         if (cm != null) {
             cm.setPrimaryClip(ClipData.newUri(context.getContentResolver(), "ShuatiBuddy", uri));
         }
+    }
+
+    public static void launchSystemImageShare(Context ctx, Uri imageUri) {
+        if (ctx == null || imageUri == null) return;
+        copyImageUriToClipboard(ctx, imageUri);
+        try {
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType("image/png");
+            share.putExtra(Intent.EXTRA_STREAM, imageUri);
+            share.setClipData(ClipData.newUri(ctx.getContentResolver(), "ShuatiBuddy", imageUri));
+            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser = Intent.createChooser(share, "分享图片");
+            if (!(ctx instanceof Activity)) {
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            }
+            ctx.startActivity(chooser);
+        } catch (Throwable t) {
+            Toast.makeText(ctx, "❌ 打开系统分享失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    public static void launchAiImageShare(Context ctx, Uri imageUri, AiTargetStore.Target target) {
+        if (ctx == null || imageUri == null) return;
+        copyImageUriToClipboard(ctx, imageUri);
+        AiTargetStore.Target t = (target != null) ? target : AiTargetStore.load(ctx);
+        AiTargetStore.launchWithImage(ctx, t, imageUri, "✅ 图片已复制，去 " + t.label + " 粘贴即可！");
     }
 
     public static Uri saveBitmapToGallery(Context context, Bitmap bitmap) throws Exception {

@@ -26,6 +26,7 @@ import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.WindowMetrics;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -33,6 +34,7 @@ import android.widget.Toast;
 import com.shuatidazi.app.capture.LongShotBorderView;
 import com.shuatidazi.app.capture.StitchEngine;
 import com.shuatidazi.app.core.UiUtils;
+import com.shuatidazi.app.redact.RedactExporter;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -50,6 +52,9 @@ public class LongScreenshotManager {
     public static final int EXPORT_SAVE_COPY = 2;
     public static final int EXPORT_PIN = 3;
     public static final int EXPORT_SAVE_AS = 4;
+    public static final int EXPORT_AI = 5;
+    public static final int EXPORT_SHARE = 6;
+    public static final int EXPORT_AI_PICK = 7;
 
     private static final int DIR_NONE = 0;
     private static final int DIR_DOWN = 1;
@@ -558,7 +563,10 @@ public class LongScreenshotManager {
         controlBar.addView(headerRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 与普通截图一致的仿 PixPin 紧凑图标工具栏：[撤回] | [OCR][编辑][贴图] | [✕ 取消][命名保存][✓ 保存复制]
+        // 与普通截图一致的仿 PixPin 紧凑图标工具栏：[撤回] | [OCR][编辑][贴图] | [AI][分享] | [✕ 取消][命名保存][✓ 保存复制]
+        HorizontalScrollView btnScroll = new HorizontalScrollView(appCtx);
+        btnScroll.setHorizontalScrollBarEnabled(false);
+
         LinearLayout btnRow = new LinearLayout(appCtx);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -588,6 +596,26 @@ public class LongScreenshotManager {
 
         addToolbarDivider(btnRow);
 
+        AiTargetStore.Target curAi = AiTargetStore.load(appCtx);
+        CaptureActionButton btnAi = new CaptureActionButton(
+                appCtx,
+                CaptureActionButton.ICON_AI,
+                Color.parseColor("#38BDF8"),
+                "发送到 " + curAi.label + " (A · 长按切换)");
+        btnAi.setOnClickListener(v -> finishAndExport(EXPORT_AI));
+        btnAi.setOnLongClickListener(v -> {
+            finishAndExport(EXPORT_AI_PICK);
+            return true;
+        });
+        addIconBtn(btnRow, btnAi, 2);
+
+        CaptureActionButton btnShare = new CaptureActionButton(
+                appCtx, CaptureActionButton.ICON_SHARE, Color.parseColor("#A5B4FC"), "系统分享 (H)");
+        btnShare.setOnClickListener(v -> finishAndExport(EXPORT_SHARE));
+        addIconBtn(btnRow, btnShare, 4);
+
+        addToolbarDivider(btnRow);
+
         CaptureActionButton btnCancel = new CaptureActionButton(
                 appCtx, CaptureActionButton.ICON_CANCEL, Color.parseColor("#F87171"), "取消 (Esc)");
         btnCancel.setOnClickListener(v -> cancel(true));
@@ -603,7 +631,9 @@ public class LongScreenshotManager {
         btnSaveCopy.setOnClickListener(v -> finishAndExport(EXPORT_SAVE_COPY));
         addIconBtn(btnRow, btnSaveCopy, 0);
 
-        controlBar.addView(btnRow, new LinearLayout.LayoutParams(
+        btnScroll.addView(btnRow, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        controlBar.addView(btnScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         final int dragSlop = android.view.ViewConfiguration.get(appCtx).getScaledTouchSlop();
@@ -1975,6 +2005,8 @@ public class LongScreenshotManager {
         Toast.makeText(appCtx,
                 exportMode == EXPORT_SAVE_COPY ? "⏳ 正在保存并复制长截图..."
                         : exportMode == EXPORT_PIN ? "⏳ 正在生成置顶贴图..."
+                        : (exportMode == EXPORT_AI || exportMode == EXPORT_SHARE || exportMode == EXPORT_AI_PICK)
+                        ? "⏳ 正在准备分享长截图..."
                         : "⏳ 正在合成长截图...",
                 Toast.LENGTH_SHORT).show();
 
@@ -2007,10 +2039,10 @@ public class LongScreenshotManager {
                     }
                 }
 
-                if (exportMode == EXPORT_PIN || exportMode == EXPORT_SAVE_AS) {
+                if (exportMode == EXPORT_PIN || exportMode == EXPORT_SAVE_AS || exportMode == EXPORT_AI_PICK) {
                     pinBmp = finalBmp;
-                    finalBmp = null; // 移交所有权给贴图或命名保存页
-                } else if (exportMode == EXPORT_SAVE_COPY) {
+                    finalBmp = null; // 移交所有权给贴图、命名保存或 AI 选择页
+                } else if (exportMode == EXPORT_SAVE_COPY || exportMode == EXPORT_AI || exportMode == EXPORT_SHARE) {
                     savedUri = RedactActivity.saveBitmapToGallery(appCtx, finalBmp);
                     if (savedUri == null) {
                         throw new Exception("保存图片到相册失败");
@@ -2057,6 +2089,12 @@ public class LongScreenshotManager {
                     }
                     return;
                 }
+                if (exportMode == EXPORT_AI_PICK) {
+                    if (resultPinBmp != null && !resultPinBmp.isRecycled()) {
+                        SaveAsActivity.launchAiPicker(appCtx, resultPinBmp);
+                    }
+                    return;
+                }
                 if (exportMode == EXPORT_SAVE_COPY) {
                     if (resultUri == null) {
                         Toast.makeText(appCtx, "❌ 保存图片失败", Toast.LENGTH_LONG).show();
@@ -2064,6 +2102,22 @@ public class LongScreenshotManager {
                     }
                     RedactActivity.copyImageUriToClipboard(appCtx, resultUri);
                     Toast.makeText(appCtx, "✅ 已保存到相册并复制图片到剪贴板", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (exportMode == EXPORT_AI) {
+                    if (resultUri == null) {
+                        Toast.makeText(appCtx, "❌ 保存图片失败", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    RedactExporter.launchAiImageShare(appCtx, resultUri, AiTargetStore.load(appCtx));
+                    return;
+                }
+                if (exportMode == EXPORT_SHARE) {
+                    if (resultUri == null) {
+                        Toast.makeText(appCtx, "❌ 保存图片失败", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    RedactExporter.launchSystemImageShare(appCtx, resultUri);
                     return;
                 }
                 if (resultFile == null) {

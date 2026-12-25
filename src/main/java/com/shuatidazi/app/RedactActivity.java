@@ -65,7 +65,7 @@ public class RedactActivity extends Activity {
     }
 
     private RedactCanvasView canvasView;
-    private DockToolButton btnCrop, btnRect, btnBrush, btnHighlight, btnArrow, btnStep, btnMosaic, btnText, btnStamp;
+    private DockToolButton btnCrop, btnRect, btnBrush, btnHighlight, btnArrow, btnStep, btnMosaic, btnText, btnStamp, btnAiStudio;
     private View cropSubBar, brushSubBar, highlightSubBar, arrowSubBar, stepSubBar, mosaicSubBar, textSubBar, stampSubBar;
     private TextView tvCropInfo, tvStepNext;
     private SeekBar brushSeek, highlightSeek, arrowSeek, mosaicSeek, textSeek;
@@ -190,6 +190,9 @@ public class RedactActivity extends Activity {
         super.onResume();
         UiKit.syncRecentsVisibility(this);
         sessionInBackground = false;
+        if (btnAiStudio != null) {
+            btnAiStudio.setLabel(AiTargetStore.formatDockLabel(AiTargetStore.load(this)));
+        }
         PhraseDockManager.refreshEditShortcut();
     }
 
@@ -434,13 +437,20 @@ public class RedactActivity extends Activity {
         addDockDivider(dock);
 
         DockToolButton btnOcr = new DockToolButton(this, DockToolButton.ICON_OCR, "识字", Color.parseColor("#60A5FA"));
-        DockToolButton btnAiStudio = new DockToolButton(this, DockToolButton.ICON_AI, "AI", Color.parseColor("#38BDF8"));
+        btnAiStudio = new DockToolButton(
+                this,
+                DockToolButton.ICON_AI,
+                AiTargetStore.formatDockLabel(AiTargetStore.load(this)),
+                Color.parseColor("#38BDF8"));
         DockToolButton btnPin = new DockToolButton(this, DockToolButton.ICON_PIN, "贴图", Color.parseColor("#38BDF8"));
         DockToolButton btnShare = new DockToolButton(this, DockToolButton.ICON_SHARE, "分享", Color.parseColor("#A5B4FC"));
         DockToolButton btnSaveAs = new DockToolButton(this, DockToolButton.ICON_SAVE_AS, "另存", Color.parseColor("#FBBF24"));
         DockToolButton btnSaveCopy = new DockToolButton(this, DockToolButton.ICON_CONFIRM, "保存", Color.parseColor("#4ADE80"));
         addDockItem(dock, btnOcr, 2);
-        addDockItem(dock, btnAiStudio, 2);
+        LinearLayout.LayoutParams aiLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(44));
+        aiLp.rightMargin = dp(2);
+        dock.addView(btnAiStudio, aiLp);
         addDockItem(dock, btnPin, 2);
         addDockItem(dock, btnShare, 2);
         addDockItem(dock, btnSaveAs, 2);
@@ -489,9 +499,22 @@ public class RedactActivity extends Activity {
 
         btnOcr.setOnClickListener(v -> sendCurrentImageToOcr());
         btnSaveAs.setOnClickListener(v -> promptSaveAs());
-        btnSaveCopy.setOnClickListener(v -> exportImage(false, false));
-        btnAiStudio.setOnClickListener(v -> exportImage(false, true));
-        btnShare.setOnClickListener(v -> exportImage(true, false));
+        btnSaveCopy.setOnClickListener(v -> exportImage(false, null));
+        btnAiStudio.setOnClickListener(v -> exportImage(false, AiTargetStore.load(this)));
+        btnAiStudio.setOnLongClickListener(v -> {
+            AiTargetDialogs.showPickerDialog(
+                    this,
+                    "🚀 发送图片到 AI（并设为默认）",
+                    chosen -> {
+                        if (btnAiStudio != null) {
+                            btnAiStudio.setLabel(AiTargetStore.formatDockLabel(chosen));
+                        }
+                        exportImage(false, chosen);
+                    },
+                    null);
+            return true;
+        });
+        btnShare.setOnClickListener(v -> exportImage(true, null));
         btnPin.setOnClickListener(v -> pinCurrentImage());
     }
 
@@ -606,7 +629,7 @@ public class RedactActivity extends Activity {
             if (event.isShiftPressed()) {
                 promptSaveAs();
             } else {
-                exportImage(false, false);
+                exportImage(false, null);
             }
             return true;
         }
@@ -1323,14 +1346,14 @@ public class RedactActivity extends Activity {
             selectTool(TOOL_NONE);
         }
         SaveNameDialog.show(this, null, (customName, appendTimestamp, stampHeader) ->
-                exportImageWithOptions(false, false, customName, appendTimestamp, stampHeader));
+                exportImageWithOptions(false, null, customName, appendTimestamp, stampHeader));
     }
 
-    private void exportImage(final boolean shareToApps, final boolean openAiStudio) {
-        exportImageWithOptions(shareToApps, openAiStudio, null, true, false);
+    private void exportImage(final boolean shareToApps, final AiTargetStore.Target aiTarget) {
+        exportImageWithOptions(shareToApps, aiTarget, null, true, false);
     }
 
-    private void exportImageWithOptions(final boolean shareToApps, final boolean openAiStudio,
+    private void exportImageWithOptions(final boolean shareToApps, final AiTargetStore.Target aiTarget,
                                         final String customName, final boolean appendTimestamp,
                                         final boolean stampHeader) {
         if (isExporting) return;
@@ -1382,28 +1405,18 @@ public class RedactActivity extends Activity {
 
                 Uri resultUri = finalRes.uri;
                 if (shareToApps) {
-                    Intent share = new Intent(Intent.ACTION_SEND);
-                    share.setType("image/png");
-                    share.putExtra(Intent.EXTRA_STREAM, resultUri);
-                    share.setClipData(ClipData.newUri(getContentResolver(), "ShuatiBuddy", resultUri));
-                    share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     Toast.makeText(RedactActivity.this, "✅ 已保存图片", Toast.LENGTH_SHORT).show();
-                    startActivity(Intent.createChooser(share, "分享处理后图片到 Gemini / DeepSeek"));
-                    finish();
+                    RedactExporter.launchSystemImageShare(RedactActivity.this, resultUri);
+                } else if (aiTarget != null) {
+                    RedactExporter.launchAiImageShare(RedactActivity.this, resultUri, aiTarget);
                 } else {
                     copyImageUriToClipboard(RedactActivity.this, resultUri);
-                    if (openAiStudio) {
-                        AiTargetStore.Target aiTarget = AiTargetStore.load(RedactActivity.this);
-                        AiTargetStore.launchWithImage(RedactActivity.this, aiTarget, resultUri,
-                                "✅ 图片已复制，去 " + aiTarget.label + " 粘贴即可！");
-                    } else {
-                        String tip = (customName != null && !customName.trim().isEmpty())
-                                ? "✅ 已保存并复制：" + finalRes.displayName
-                                : "✅ 已保存到相册并复制图片到剪贴板";
-                        Toast.makeText(RedactActivity.this, tip, Toast.LENGTH_LONG).show();
-                    }
-                    finish();
+                    String tip = (customName != null && !customName.trim().isEmpty())
+                            ? "✅ 已保存并复制：" + finalRes.displayName
+                            : "✅ 已保存到相册并复制图片到剪贴板";
+                    Toast.makeText(RedactActivity.this, tip, Toast.LENGTH_LONG).show();
                 }
+                finish();
             });
         });
     }

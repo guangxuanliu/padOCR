@@ -33,6 +33,8 @@ public class AboutActivity extends Activity {
                     {"R", "进入图片处理（遮框/荧光/印章/标注）"},
                     {"L", "开启滚动长截图"},
                     {"P", "贴图置顶到屏幕"},
+                    {"A / Shift+A", "发送到快捷 AI / 切换 AI 目标"},
+                    {"H", "调用系统分享到任意 App"},
                     {"C / S", "保存相册并复制图片到剪贴板"},
                     {"Esc", "取消截屏"}
             },
@@ -41,6 +43,8 @@ public class AboutActivity extends Activity {
                     {"Enter", "结束并提取文字（OCR）"},
                     {"R", "结束并进入图片处理"},
                     {"P", "结束并贴图置顶"},
+                    {"A / Shift+A", "结束并发送到快捷 AI / 切换 AI 目标"},
+                    {"H", "结束并调用系统分享到任意 App"},
                     {"C / S", "结束并保存复制"},
                     {"Z / Ctrl+Z", "撤回上一帧拼接"},
                     {"Esc", "取消长截图"}

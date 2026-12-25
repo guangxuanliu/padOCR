@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.os.Build;
 import android.view.MotionEvent;
 import android.view.View;
@@ -20,26 +21,38 @@ public class CaptureActionButton extends View {
     public static final int ICON_UNDO = 6;
     public static final int ICON_PIN = 7;
     public static final int ICON_SAVE_AS = 8;
+    public static final int ICON_AI = 9;
+    public static final int ICON_SHARE = 10;
 
     private final int iconType;
     private final int baseColor;
+    private String labelText;
     private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path iconPath = new Path();
     private final RectF bgRect = new RectF();
     private final float cornerRadius;
     private final float strokeNormal;
     private final float strokeBold;
+    private final float borderStrokeW;
     private boolean hovered = false;
 
     public CaptureActionButton(Context ctx, int iconType, int iconColor, String tooltip) {
+        this(ctx, iconType, iconColor, tooltip, null);
+    }
+
+    public CaptureActionButton(Context ctx, int iconType, int iconColor, String tooltip, String labelText) {
         super(ctx);
         this.iconType = iconType;
         this.baseColor = iconColor;
+        this.labelText = (labelText == null || labelText.trim().isEmpty()) ? null : labelText;
         this.cornerRadius = MainActivity.dp(ctx, 8);
         float density = ctx.getResources().getDisplayMetrics().density;
         this.strokeNormal = Math.max(2f, 1.9f * density);
         this.strokeBold = Math.max(2.5f, 2.4f * density);
+        this.borderStrokeW = Math.max(1f, 1.0f * density);
 
         iconPaint.setColor(iconColor);
         iconPaint.setStyle(Paint.Style.STROKE);
@@ -47,6 +60,16 @@ public class CaptureActionButton extends View {
         iconPaint.setStrokeJoin(Paint.Join.ROUND);
 
         bgPaint.setStyle(Paint.Style.FILL);
+
+        borderPaint.setStyle(Paint.Style.STROKE);
+        borderPaint.setStrokeWidth(borderStrokeW);
+        borderPaint.setColor(Color.parseColor("#5538BDF8"));
+
+        textPaint.setTextAlign(Paint.Align.LEFT);
+        textPaint.setTextSize(12f * density);
+        textPaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        textPaint.setColor(Color.parseColor("#E0F2FE"));
+
         setClickable(true);
         setFocusable(true);
         if (tooltip != null) {
@@ -55,6 +78,33 @@ public class CaptureActionButton extends View {
                 setTooltipText(tooltip);
             }
         }
+    }
+
+    public void setLabelText(String labelText, String tooltip) {
+        this.labelText = (labelText == null || labelText.trim().isEmpty()) ? null : labelText;
+        if (tooltip != null) {
+            setContentDescription(tooltip);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                setTooltipText(tooltip);
+            }
+        }
+        requestLayout();
+        invalidate();
+    }
+
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        if (labelText == null || labelText.isEmpty()) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            return;
+        }
+        Context ctx = getContext();
+        int padX = MainActivity.dp(ctx, 9);
+        int iconBox = MainActivity.dp(ctx, 16);
+        int gap = MainActivity.dp(ctx, 5);
+        int desiredH = MainActivity.dp(ctx, 38);
+        int desiredW = padX * 2 + iconBox + gap + Math.round(textPaint.measureText(labelText));
+        setMeasuredDimension(resolveSize(desiredW, widthMeasureSpec), resolveSize(desiredH, heightMeasureSpec));
     }
 
     @Override
@@ -95,6 +145,7 @@ public class CaptureActionButton extends View {
         int h = getHeight();
         if (w <= 0 || h <= 0) return;
 
+        boolean hasLabel = (labelText != null && !labelText.isEmpty());
         if (isEnabled()) {
             if (isPressed()) {
                 bgPaint.setColor(Color.parseColor("#475569"));
@@ -104,13 +155,32 @@ public class CaptureActionButton extends View {
                 bgPaint.setColor(Color.parseColor("#334155"));
                 bgRect.set(1f, 1f, w - 1f, h - 1f);
                 canvas.drawRoundRect(bgRect, cornerRadius, cornerRadius, bgPaint);
+            } else if (hasLabel) {
+                float half = borderStrokeW * 0.5f + 0.5f;
+                bgRect.set(half, half, w - half, h - half);
+                bgPaint.setColor(Color.parseColor("#2238BDF8"));
+                canvas.drawRoundRect(bgRect, cornerRadius, cornerRadius, bgPaint);
+                canvas.drawRoundRect(bgRect, cornerRadius, cornerRadius, borderPaint);
             }
         }
 
         iconPaint.setColor(baseColor);
-        float cx = w * 0.5f;
+        float cx;
         float cy = h * 0.5f;
-        float s = Math.min(w, h) * 0.27f;
+        float s;
+        if (hasLabel) {
+            int padX = MainActivity.dp(getContext(), 9);
+            int iconBox = MainActivity.dp(getContext(), 16);
+            int gap = MainActivity.dp(getContext(), 5);
+            cx = padX + iconBox * 0.5f;
+            s = iconBox * 0.48f;
+            Paint.FontMetrics fm = textPaint.getFontMetrics();
+            float baseline = cy - (fm.ascent + fm.descent) * 0.5f;
+            canvas.drawText(labelText, padX + iconBox + gap, baseline, textPaint);
+        } else {
+            cx = w * 0.5f;
+            s = Math.min(w, h) * 0.27f;
+        }
 
         iconPath.reset();
         switch (iconType) {
@@ -240,6 +310,37 @@ public class CaptureActionButton extends View {
                 iconPath.moveTo(cx - s * 0.80f, cy + s * 0.04f);
                 iconPath.lineTo(cx - s * 0.20f, cy + s * 0.64f);
                 iconPath.lineTo(cx + s * 0.86f, cy - s * 0.56f);
+                canvas.drawPath(iconPath, iconPaint);
+                break;
+            }
+            case ICON_AI: {
+                iconPaint.setStrokeWidth(hasLabel ? Math.max(1.5f, strokeNormal * 0.8f) : strokeNormal);
+                // 四角星闪光图标 + 右上小星点
+                iconPath.moveTo(cx, cy - s * 0.92f);
+                iconPath.quadTo(cx, cy, cx + s * 0.92f, cy);
+                iconPath.quadTo(cx, cy, cx, cy + s * 0.92f);
+                iconPath.quadTo(cx, cy, cx - s * 0.92f, cy);
+                iconPath.quadTo(cx, cy, cx, cy - s * 0.92f);
+                canvas.drawPath(iconPath, iconPaint);
+                float sx = cx + s * 0.66f;
+                float sy = cy - s * 0.66f;
+                float sr = s * 0.22f;
+                canvas.drawLine(sx - sr, sy, sx + sr, sy, iconPaint);
+                canvas.drawLine(sx, sy - sr, sx, sy + sr, iconPaint);
+                break;
+            }
+            case ICON_SHARE: {
+                iconPaint.setStrokeWidth(strokeNormal);
+                // 底部托盘 + 向上箭头（与 DockToolButton.ICON_SHARE 一致）
+                iconPath.moveTo(cx, cy + s * 0.20f);
+                iconPath.lineTo(cx, cy - s * 0.85f);
+                iconPath.moveTo(cx - s * 0.48f, cy - s * 0.38f);
+                iconPath.lineTo(cx, cy - s * 0.85f);
+                iconPath.lineTo(cx + s * 0.48f, cy - s * 0.38f);
+                iconPath.moveTo(cx - s * 0.80f, cy + s * 0.10f);
+                iconPath.lineTo(cx - s * 0.80f, cy + s * 0.78f);
+                iconPath.lineTo(cx + s * 0.80f, cy + s * 0.78f);
+                iconPath.lineTo(cx + s * 0.80f, cy + s * 0.10f);
                 canvas.drawPath(iconPath, iconPaint);
                 break;
             }

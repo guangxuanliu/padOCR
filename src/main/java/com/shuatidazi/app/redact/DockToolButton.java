@@ -34,7 +34,7 @@ public final class DockToolButton extends View {
     public static final int ICON_SAVE_AS = 16;
 
     private final int iconType;
-    private final String label;
+    private String label;
     private final int baseColor;
     private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -49,7 +49,7 @@ public final class DockToolButton extends View {
     public DockToolButton(Context ctx, int iconType, String label, int baseColor) {
         super(ctx);
         this.iconType = iconType;
-        this.label = label;
+        this.label = label == null ? "" : label;
         this.baseColor = baseColor;
         this.radius = UiUtils.dp(ctx, 10);
         float d = ctx.getResources().getDisplayMetrics().density;
@@ -67,10 +67,30 @@ public final class DockToolButton extends View {
         bgPaint.setStyle(Paint.Style.FILL);
         setClickable(true);
         setFocusable(true);
-        setContentDescription(label);
+        setContentDescription(this.label);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            setTooltipText(label);
+            setTooltipText(this.label);
         }
+    }
+
+    public void setLabel(String newLabel) {
+        String safe = newLabel == null ? "" : newLabel;
+        if (safe.equals(this.label)) return;
+        this.label = safe;
+        setContentDescription(safe);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            setTooltipText(safe);
+        }
+        requestLayout();
+        invalidate();
+    }
+
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        int minSide = UiUtils.dp(getContext(), 44);
+        int textNeed = Math.round(textPaint.measureText(label != null ? label : "") + UiUtils.dp(getContext(), 12));
+        int desiredW = Math.max(minSide, textNeed);
+        setMeasuredDimension(resolveSize(desiredW, widthMeasureSpec), resolveSize(minSide, heightMeasureSpec));
     }
 
     public void setSelectedState(boolean selected) {
@@ -216,11 +236,16 @@ public final class DockToolButton extends View {
                 break;
             }
             case ICON_PIN: {
-                // 图钉：圆头 + 斜针
-                canvas.drawCircle(cx + s * 0.28f, cy - s * 0.45f, s * 0.38f, iconPaint);
-                path.moveTo(cx + s * 0.05f, cy - s * 0.18f);
-                path.lineTo(cx - s * 0.80f, cy + s * 0.80f);
+                // 图钉：顶部横帽 + 梯形针身 + 底部垂直针尖（避免圆头+斜柄被误认为放大镜）
+                canvas.drawLine(cx - s * 0.56f, cy - s * 0.82f, cx + s * 0.56f, cy - s * 0.82f, iconPaint);
+                path.moveTo(cx - s * 0.38f, cy - s * 0.82f);
+                path.lineTo(cx - s * 0.38f, cy - s * 0.20f);
+                path.lineTo(cx - s * 0.72f, cy + s * 0.16f);
+                path.lineTo(cx + s * 0.72f, cy + s * 0.16f);
+                path.lineTo(cx + s * 0.38f, cy - s * 0.20f);
+                path.lineTo(cx + s * 0.38f, cy - s * 0.82f);
                 canvas.drawPath(path, iconPaint);
+                canvas.drawLine(cx, cy + s * 0.16f, cx, cy + s * 0.92f, iconPaint);
                 break;
             }
             case ICON_SHARE: {
@@ -354,6 +379,6 @@ public final class DockToolButton extends View {
                 || iconType == ICON_PIN || iconType == ICON_OCR || iconType == ICON_SAVE_AS) {
             textPaint.setColor(active ? Color.WHITE : baseColor);
         }
-        canvas.drawText(label, cx, h * 0.84f, textPaint);
+        canvas.drawText(label != null ? label : "", cx, h * 0.84f, textPaint);
     }
 }

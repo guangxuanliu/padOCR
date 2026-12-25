@@ -22,6 +22,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -40,7 +41,9 @@ public class CropActivity extends Activity {
     private Bitmap fullScreenBmp;
     private FrameLayout rootLayout;
     private CropOverlayView cropView;
+    private HorizontalScrollView actionBarScroll;
     private LinearLayout actionBar;
+    private CaptureActionButton btnAiTarget;
     private TextView tvTopTip;
     private volatile boolean isSaving = false;
 
@@ -86,13 +89,13 @@ public class CropActivity extends Activity {
 
         cropView = new CropOverlayView(this, fullScreenBmp, (hasValidSelection, isDragging, selRect) -> {
             if (hasValidSelection && !isDragging) {
-                actionBar.setVisibility(View.VISIBLE);
+                actionBarScroll.setVisibility(View.VISIBLE);
                 positionActionBar(selRect);
             } else {
-                actionBar.setVisibility(View.GONE);
+                actionBarScroll.setVisibility(View.GONE);
             }
             tvTopTip.setText(hasValidSelection
-                    ? "选区就绪：拖动微调 · ✓ 保存复制 · N 命名保存 · P 贴图 · Enter 提取 · R 处理 · L 长截图 · Esc 取消"
+                    ? "选区就绪：拖动微调 · A 发AI(长按切换) · H 分享 · ✓ 保存复制 · N 命名保存 · P 贴图 · Enter 提取 · R 处理 · L 长截图 · Esc 取消"
                     : "🖱️ 鼠标或手指拖拽框选题目区域 · 按 Esc 退出");
         });
         rootLayout.addView(cropView, new FrameLayout.LayoutParams(
@@ -115,18 +118,21 @@ public class CropActivity extends Activity {
         tipLp.topMargin = dp(20);
         rootLayout.addView(tvTopTip, tipLp);
 
-        // 仿 PixPin 紧凑图标浮动操作条（选区完成后贴合选区显示）
-        actionBar = new LinearLayout(this);
-        actionBar.setOrientation(LinearLayout.HORIZONTAL);
-        actionBar.setGravity(Gravity.CENTER_VERTICAL);
-        actionBar.setPadding(dp(6), dp(5), dp(6), dp(5));
-        actionBar.setElevation(dp(8));
+        // 仿 PixPin 紧凑图标浮动操作条（选区完成后贴合选区显示，窄屏可横滑不裁剪）
+        actionBarScroll = new HorizontalScrollView(this);
+        actionBarScroll.setHorizontalScrollBarEnabled(false);
+        actionBarScroll.setElevation(dp(8));
         GradientDrawable barBg = new GradientDrawable();
         barBg.setColor(Color.parseColor("#F01E293B"));
         barBg.setCornerRadius(dp(12));
         barBg.setStroke(dp(1), Color.parseColor("#475569"));
-        actionBar.setBackground(barBg);
-        actionBar.setVisibility(View.GONE);
+        actionBarScroll.setBackground(barBg);
+        actionBarScroll.setVisibility(View.GONE);
+
+        actionBar = new LinearLayout(this);
+        actionBar.setOrientation(LinearLayout.HORIZONTAL);
+        actionBar.setGravity(Gravity.CENTER_VERTICAL);
+        actionBar.setPadding(dp(6), dp(5), dp(6), dp(5));
 
         CaptureActionButton btnOcr = createToolbarIcon(
                 CaptureActionButton.ICON_OCR, Color.parseColor("#60A5FA"), "文字提取 (Enter)");
@@ -148,13 +154,40 @@ public class CropActivity extends Activity {
         btnPin.setOnClickListener(v -> pinCurrentCrop());
         addToolbarIcon(btnPin, 4);
 
-        // 分隔线（工具区 | 取消/完成区）
-        View divider = new View(this);
-        divider.setBackgroundColor(Color.parseColor("#475569"));
-        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(dp(1), dp(22));
-        divLp.leftMargin = dp(3);
-        divLp.rightMargin = dp(5);
-        actionBar.addView(divider, divLp);
+        // 分隔线（工具区 | 分享区）
+        addToolbarDivider();
+
+        AiTargetStore.Target curAi = AiTargetStore.load(this);
+        btnAiTarget = new CaptureActionButton(
+                this,
+                CaptureActionButton.ICON_AI,
+                Color.parseColor("#38BDF8"),
+                "发送到 " + curAi.label + " (A · 长按切换大模型)",
+                AiTargetStore.formatChipLabel(curAi));
+        btnAiTarget.setOnClickListener(v -> shareCropToAi(AiTargetStore.load(this)));
+        btnAiTarget.setOnLongClickListener(v -> {
+            AiTargetDialogs.showPickerDialog(
+                    this,
+                    "🚀 发送截图到 AI（并设为默认）",
+                    chosen -> {
+                        refreshAiTargetBtn();
+                        shareCropToAi(chosen);
+                    },
+                    null);
+            return true;
+        });
+        LinearLayout.LayoutParams aiBtnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
+        aiBtnLp.rightMargin = dp(2);
+        actionBar.addView(btnAiTarget, aiBtnLp);
+
+        CaptureActionButton btnShare = createToolbarIcon(
+                CaptureActionButton.ICON_SHARE, Color.parseColor("#A5B4FC"), "系统分享 (H)");
+        btnShare.setOnClickListener(v -> shareCropToSystem());
+        addToolbarIcon(btnShare, 4);
+
+        // 分隔线（分享区 | 取消/完成区）
+        addToolbarDivider();
 
         CaptureActionButton btnCancel = createToolbarIcon(
                 CaptureActionButton.ICON_CANCEL, Color.parseColor("#F87171"), "取消 (Esc)");
@@ -174,12 +207,29 @@ public class CropActivity extends Activity {
         btnSaveCopy.setOnClickListener(v -> saveAndCopyCrop());
         addToolbarIcon(btnSaveCopy, 0);
 
+        actionBarScroll.addView(actionBar, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         barLp.gravity = Gravity.TOP | Gravity.START;
-        rootLayout.addView(actionBar, barLp);
+        rootLayout.addView(actionBarScroll, barLp);
 
         setContentView(rootLayout);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshAiTargetBtn();
+    }
+
+    private void refreshAiTargetBtn() {
+        if (btnAiTarget == null) return;
+        AiTargetStore.Target cur = AiTargetStore.load(this);
+        btnAiTarget.setLabelText(
+                AiTargetStore.formatChipLabel(cur),
+                "发送到 " + cur.label + " (A · 长按切换大模型)");
     }
 
     private CaptureActionButton createToolbarIcon(int iconType, int iconColor, String tooltip) {
@@ -192,19 +242,29 @@ public class CropActivity extends Activity {
         actionBar.addView(btn, lp);
     }
 
+    private void addToolbarDivider() {
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.parseColor("#475569"));
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(dp(1), dp(22));
+        divLp.leftMargin = dp(3);
+        divLp.rightMargin = dp(5);
+        actionBar.addView(divider, divLp);
+    }
+
     private void positionActionBar(RectF selRect) {
-        if (actionBar == null || rootLayout == null || selRect == null) return;
+        if (actionBarScroll == null || rootLayout == null || selRect == null) return;
         int rootW = rootLayout.getWidth();
         int rootH = rootLayout.getHeight();
         if (rootW <= 0 || rootH <= 0) return;
 
-        actionBar.measure(
-                View.MeasureSpec.makeMeasureSpec(rootW, View.MeasureSpec.AT_MOST),
-                View.MeasureSpec.makeMeasureSpec(rootH, View.MeasureSpec.AT_MOST));
-        int barW = actionBar.getMeasuredWidth();
-        int barH = actionBar.getMeasuredHeight();
-        int gap = dp(10);
         int edgeMargin = dp(12);
+        int maxBarW = Math.max(1, rootW - edgeMargin * 2);
+        actionBarScroll.measure(
+                View.MeasureSpec.makeMeasureSpec(maxBarW, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(rootH, View.MeasureSpec.AT_MOST));
+        int barW = Math.min(maxBarW, actionBarScroll.getMeasuredWidth());
+        int barH = actionBarScroll.getMeasuredHeight();
+        int gap = dp(10);
 
         // 仿 PixPin：默认右对齐贴在选区下方，下方空间不足时贴在上方，否则贴在选区内右下角
         float targetX = selRect.right - barW;
@@ -219,10 +279,10 @@ public class CropActivity extends Activity {
             targetY = Math.max(edgeMargin, Math.min(rootH - barH - edgeMargin, selRect.bottom - gap - barH));
         }
 
-        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) actionBar.getLayoutParams();
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) actionBarScroll.getLayoutParams();
         lp.leftMargin = Math.round(targetX);
         lp.topMargin = Math.round(targetY);
-        actionBar.setLayoutParams(lp);
+        actionBarScroll.setLayoutParams(lp);
     }
 
     @Override
@@ -256,6 +316,30 @@ public class CropActivity extends Activity {
                 return true;
             }
         }
+        if (keyCode == KeyEvent.KEYCODE_A && event != null && !event.isAltPressed() && !event.isCtrlPressed()) {
+            if (cropView != null && cropView.hasValidSelection()) {
+                if (event.isShiftPressed()) {
+                    AiTargetDialogs.showPickerDialog(
+                            this,
+                            "🚀 发送截图到 AI（并设为默认）",
+                            chosen -> {
+                                refreshAiTargetBtn();
+                                shareCropToAi(chosen);
+                            },
+                            null);
+                } else {
+                    shareCropToAi(AiTargetStore.load(this));
+                }
+                return true;
+            }
+        }
+        if (keyCode == KeyEvent.KEYCODE_H && event != null
+                && !event.isAltPressed() && !event.isCtrlPressed() && !event.isShiftPressed()) {
+            if (cropView != null && cropView.hasValidSelection()) {
+                shareCropToSystem();
+                return true;
+            }
+        }
         if (keyCode == KeyEvent.KEYCODE_N && event != null && !event.isAltPressed() && !event.isCtrlPressed()) {
             if (cropView != null && cropView.hasValidSelection()) {
                 promptSaveAsCrop();
@@ -275,6 +359,14 @@ public class CropActivity extends Activity {
             }
         }
         return super.onKeyDown(keyCode, event);
+    }
+
+    private void shareCropToAi(final AiTargetStore.Target target) {
+        exportCropAndFinish(null, true, false, false, target != null ? target : AiTargetStore.load(this));
+    }
+
+    private void shareCropToSystem() {
+        exportCropAndFinish(null, true, false, true, null);
     }
 
     private void pinCurrentCrop() {
@@ -297,14 +389,16 @@ public class CropActivity extends Activity {
         }
         String sizeHint = pixelRect.width() + " × " + pixelRect.height();
         SaveNameDialog.show(this, sizeHint, (customName, appendTimestamp, stampHeader) ->
-                saveAndCopyCropWithOptions(customName, appendTimestamp, stampHeader));
+                exportCropAndFinish(customName, appendTimestamp, stampHeader, false, null));
     }
 
     private void saveAndCopyCrop() {
-        saveAndCopyCropWithOptions(null, true, false);
+        exportCropAndFinish(null, true, false, false, null);
     }
 
-    private void saveAndCopyCropWithOptions(final String customName, final boolean appendTimestamp, final boolean stampHeader) {
+    private void exportCropAndFinish(final String customName, final boolean appendTimestamp,
+                                     final boolean stampHeader, final boolean shareToSystem,
+                                     final AiTargetStore.Target aiTarget) {
         if (isSaving) return;
         Bitmap cropped = cropView != null ? cropView.cropSelectedBitmap() : null;
         if (cropped == null) {
@@ -335,11 +429,17 @@ public class CropActivity extends Activity {
                     Toast.makeText(appCtx, "❌ 保存失败: " + msg, Toast.LENGTH_LONG).show();
                     return;
                 }
-                RedactActivity.copyImageUriToClipboard(appCtx, result.uri);
-                String tip = (customName != null && !customName.trim().isEmpty())
-                        ? "✅ 已保存并复制：" + result.displayName
-                        : "✅ 已保存到相册并复制图片到剪贴板";
-                Toast.makeText(appCtx, tip, Toast.LENGTH_SHORT).show();
+                if (shareToSystem) {
+                    RedactExporter.launchSystemImageShare(CropActivity.this, result.uri);
+                } else if (aiTarget != null) {
+                    RedactExporter.launchAiImageShare(CropActivity.this, result.uri, aiTarget);
+                } else {
+                    RedactActivity.copyImageUriToClipboard(appCtx, result.uri);
+                    String tip = (customName != null && !customName.trim().isEmpty())
+                            ? "✅ 已保存并复制：" + result.displayName
+                            : "✅ 已保存到相册并复制图片到剪贴板";
+                    Toast.makeText(appCtx, tip, Toast.LENGTH_SHORT).show();
+                }
                 if (!isFinishing() && !isDestroyed()) {
                     finishAndRemoveTask();
                     overridePendingTransition(0, 0);
@@ -421,7 +521,7 @@ public class CropActivity extends Activity {
         if (cropView != null) {
             cropView.post(() -> {
                 if (cropView != null && cropView.hasValidSelection()
-                        && actionBar != null && actionBar.getVisibility() == View.VISIBLE) {
+                        && actionBarScroll != null && actionBarScroll.getVisibility() == View.VISIBLE) {
                     positionActionBar(cropView.getSelectionViewRect());
                 }
             });

@@ -524,6 +524,22 @@ public class ShortcutAccessibilityService extends AccessibilityService {
                 }
                 return true;
             }
+            if (keyCode == KeyEvent.KEYCODE_A
+                    && !event.isAltPressed() && !event.isCtrlPressed()) {
+                if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    LongScreenshotManager.finishFromShortcut(event.isShiftPressed()
+                            ? LongScreenshotManager.EXPORT_AI_PICK
+                            : LongScreenshotManager.EXPORT_AI);
+                }
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_H
+                    && !event.isAltPressed() && !event.isCtrlPressed() && !event.isShiftPressed()) {
+                if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    LongScreenshotManager.finishFromShortcut(LongScreenshotManager.EXPORT_SHARE);
+                }
+                return true;
+            }
             if (keyCode == KeyEvent.KEYCODE_N
                     && !event.isAltPressed() && !event.isCtrlPressed() && !event.isShiftPressed()) {
                 if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {

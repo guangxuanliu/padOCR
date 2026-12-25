@@ -171,28 +171,32 @@ final class VerifyPopupHelper {
             PopupSlots slots,
             AiTargetStore.Target cur,
             Runnable onHide,
-            Consumer<AiTargetStore.Target> onTargetPicked) {
+            Consumer<AiTargetStore.Target> onTargetPicked,
+            Runnable onOpenMore) {
 
         slots.clear();
         LinearLayout head = new LinearLayout(ctx);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        head.addView(UiKit.text(ctx, "🚀 切换快捷跳转 AI（点击直达）", 13f, UiKit.textMain(ctx), true),
+        head.addView(UiKit.text(ctx, "🚀 切换快捷跳转 AI", 13f, UiKit.textMain(ctx), true),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (onOpenMore != null) {
+            TextView tvMore = UiKit.text(ctx, "更多应用/网址 ›", 12f, UiKit.blueText(ctx), true);
+            tvMore.setPadding(UiUtils.dp(ctx, 8), UiUtils.dp(ctx, 4), UiUtils.dp(ctx, 6), UiUtils.dp(ctx, 4));
+            tvMore.setOnClickListener(v -> {
+                onHide.run();
+                onOpenMore.run();
+            });
+            head.addView(tvMore);
+        }
         head.addView(makeCloseX(ctx, onHide));
         slots.header.addView(head, UiKit.matchWrap(ctx, 0));
 
-        List<AiTargetStore.Target> list = new ArrayList<>();
-        for (AiTargetStore.Target p : AiTargetStore.PRESETS) list.add(p);
-        boolean curInPresets = false;
-        for (AiTargetStore.Target p : list) {
-            if (p.id.equals(cur.id)) curInPresets = true;
-        }
-        if (!curInPresets) list.add(cur);
+        List<AiTargetStore.Target> list = AiTargetStore.getSelectableTargets(ctx);
 
         for (int i = 0; i < list.size(); i++) {
             final AiTargetStore.Target t = list.get(i);
-            boolean sel = t.id.equals(cur.id) && t.label.equals(cur.label);
+            boolean sel = AiTargetStore.sameTarget(t, cur);
             LinearLayout row = new LinearLayout(ctx);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);

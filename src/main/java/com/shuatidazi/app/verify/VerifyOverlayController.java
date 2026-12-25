@@ -35,6 +35,7 @@ import com.shuatidazi.app.AiTargetStore;
 import com.shuatidazi.app.ModelStore;
 import com.shuatidazi.app.OcrHistoryStore;
 import com.shuatidazi.app.OcrRouter;
+import com.shuatidazi.app.OcrSettingsActivity;
 import com.shuatidazi.app.TtsHelper;
 import com.shuatidazi.app.UiKit;
 import com.shuatidazi.app.VocabActivity;
@@ -1517,6 +1518,15 @@ public final class VerifyOverlayController {
             String edited = etResult.getText().toString().trim();
             UiUtils.copyText(ctx, edited, null);
             AiTargetStore.launchWithText(ctx, t, edited, "已切换默认 AI 为 " + t.label + " 并复制");
+            closeWindow();
+        }, () -> {
+            try {
+                Intent i = new Intent(ctx, OcrSettingsActivity.class);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                i.putExtra(OcrSettingsActivity.EXTRA_OPEN_AI_TARGET_PICKER, true);
+                ctx.startActivity(i);
+            } catch (Throwable ignored) {
+            }
             closeWindow();
         });
         showPopupOverlay("ai_target");
