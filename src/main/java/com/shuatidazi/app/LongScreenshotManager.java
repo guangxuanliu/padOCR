@@ -23,6 +23,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.WindowMetrics;
@@ -45,6 +46,7 @@ import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class LongScreenshotManager {
     public static final int EXPORT_OCR = 0;
@@ -74,6 +76,10 @@ public class LongScreenshotManager {
     private static final long LEGACY_CAPTURE_INTERVAL_MS = 1050L;
     private static final long IDLE_POLL_INTERVAL_MS = 650L;
     private static final long STARTUP_SETTLE_MS = 240L;
+    private static final long AUTO_SCROLL_START_DELAY_MS = 450L;
+    private static final long AUTO_SCROLL_DRAG_MS = 400L;
+    private static final long AUTO_SCROLL_HOLD_MS = 160L;
+    private static final long AUTO_SCROLL_SETTLE_MS = 140L;
     private static final long SCROLL_TRAILING_SETTLE_MS = 180L;
     private static final long OVERLAP_BAR_RESTORE_DELAY_MS = 550L;
     private static final int MAX_TOTAL_HEIGHT = 16000;
@@ -86,6 +92,9 @@ public class LongScreenshotManager {
     private final Rect cropRectPx;
     private final int displayW;
     private final int displayH;
+    private final boolean enableHoverShield;
+    private final float initialHoverX;
+    private final float initialHoverY;
     private final boolean hidDock;
     private final long sessionStartTimeMs = SystemClock.uptimeMillis();
 
@@ -138,6 +147,7 @@ public class LongScreenshotManager {
     private volatile long lastCaptureRequestTimeMs = 0L;
     private volatile long lastSuccessfulCaptureRequestTimeMs = 0L;
     private volatile long lastScrollEventTimeMs = 0L;
+    private volatile long lastUserTouchHintTimeMs = 0L;
     private volatile int consecutiveUnchangedFrames = 0;
     private volatile boolean pendingConfirmedScroll = false;
     private volatile boolean barHiddenForOverlapCapture = false;
@@ -148,7 +158,10 @@ public class LongScreenshotManager {
     private volatile boolean autoScrolling = false;
     private volatile boolean autoScrollStepInFlight = false;
     private volatile long lastAutoGestureEndTimeMs = 0L;
+    private volatile boolean preferSingleStrokeGesture = false;
+    private volatile boolean preferNodeScroll = false;
     private int autoScrollNoMoveCount = 0;
+    private int autoScrollCancelRetryCount = 0;
     private boolean userDraggedBar = false;
     private boolean autoMovedBarForUpMode = false;
     private int topSystemOverlayRows = 0;
@@ -156,6 +169,8 @@ public class LongScreenshotManager {
     private int navBarInsetPx = 0;
 
     private LongShotBorderView borderView;
+    private View hoverShieldView;
+    private Rect hoverShieldRect;
     private LinearLayout controlBar;
     private GradientDrawable controlBarBg;
     private WindowManager.LayoutParams controlLp;
@@ -262,6 +277,12 @@ public class LongScreenshotManager {
     }
 
     public static boolean start(Context ctx, Bitmap initialCrop, Rect cropRectPx, int displayW, int displayH) {
+        return start(ctx, initialCrop, cropRectPx, displayW, displayH, false, -1f, -1f, null);
+    }
+
+    public static boolean start(Context ctx, Bitmap initialCrop, Rect cropRectPx, int displayW, int displayH,
+                                boolean enableHoverShield, float hoverX, float hoverY,
+                                final Runnable onOverlaysReady) {
         if (ctx == null || initialCrop == null || initialCrop.isRecycled() || cropRectPx == null) {
             return false;
         }
@@ -279,13 +300,44 @@ public class LongScreenshotManager {
 
         cancelActive();
 
-        LongScreenshotManager mgr = new LongScreenshotManager(svc, initialCrop, new Rect(cropRectPx), displayW, displayH);
+        final LongScreenshotManager mgr = new LongScreenshotManager(
+                svc, initialCrop, new Rect(cropRectPx), displayW, displayH,
+                enableHoverShield, hoverX, hoverY);
         if (!mgr.attachOverlays()) {
             mgr.cleanupResources();
             return false;
         }
         activeInstance = mgr;
         mgr.startPolling();
+
+        if (onOverlaysReady != null) {
+            final View shield = mgr.hoverShieldView;
+            if (shield != null) {
+                final AtomicBoolean fired = new AtomicBoolean(false);
+                final Runnable fireOnce = () -> {
+                    if (fired.compareAndSet(false, true)) {
+                        onOverlaysReady.run();
+                    }
+                };
+                try {
+                    shield.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                        @Override
+                        public boolean onPreDraw() {
+                            try {
+                                shield.getViewTreeObserver().removeOnPreDrawListener(this);
+                            } catch (Throwable ignored) {
+                            }
+                            mainHandler.postDelayed(fireOnce, 32L);
+                            return true;
+                        }
+                    });
+                } catch (Throwable ignored) {
+                }
+                mainHandler.postDelayed(fireOnce, 120L);
+            } else {
+                onOverlaysReady.run();
+            }
+        }
         return true;
     }
 
@@ -296,12 +348,17 @@ public class LongScreenshotManager {
         }
     }
 
-    private LongScreenshotManager(ShortcutAccessibilityService svc, Bitmap initialCrop, Rect cropRectPx, int displayW, int displayH) {
+    private LongScreenshotManager(ShortcutAccessibilityService svc, Bitmap initialCrop, Rect cropRectPx,
+                                  int displayW, int displayH, boolean enableHoverShield,
+                                  float initialHoverX, float initialHoverY) {
         this.appCtx = new ContextThemeWrapper(svc.getApplicationContext(), android.R.style.Theme_DeviceDefault_Light);
         this.wm = (WindowManager) svc.getSystemService(Context.WINDOW_SERVICE);
         this.cropRectPx = cropRectPx;
         this.displayW = displayW;
         this.displayH = displayH;
+        this.enableHoverShield = enableHoverShield;
+        this.initialHoverX = initialHoverX;
+        this.initialHoverY = initialHoverY;
         this.hidDock = PhraseDockManager.setTemporarilyHidden(true);
 
         synchronized (stitchLock) {
@@ -354,6 +411,74 @@ public class LongScreenshotManager {
                 borderLp.setFitInsetsTypes(0);
             }
             wm.addView(borderView, borderLp);
+
+            // 在 CropActivity 关闭前挂载透明鼠标悬停护盾，吸收当前光标坐标上的 hover 事件，
+            // 防止回到 Obsidian 时右侧 Floating TOC 因收到悬停事件而立即弹出遮挡截屏区。
+            if (enableHoverShield && initialHoverX >= 0f && initialHoverY >= 0f) {
+                int shieldSize = dp(64);
+                int sx = Math.max(0, Math.min(Math.max(0, displayW - shieldSize), Math.round(initialHoverX - shieldSize * 0.5f)));
+                int sy = Math.max(0, Math.min(Math.max(0, displayH - shieldSize), Math.round(initialHoverY - shieldSize * 0.5f)));
+                hoverShieldView = new View(appCtx) {
+                    @Override
+                    public boolean onHoverEvent(MotionEvent event) {
+                        return true;
+                    }
+
+                    @Override
+                    public boolean onTouchEvent(MotionEvent event) {
+                        if (event != null && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                            detachHoverShield();
+                            if (autoScrolling) {
+                                setAutoScrolling(false,
+                                        "⏸ 已暂停自动 · 可手动微调或点 ▶ 继续 (" + stitchedCount + "段)",
+                                        "#93C5FD",
+                                        LongShotBorderView.STATE_READY);
+                                scheduleCaptureAt(120L);
+                            }
+                        }
+                        return true;
+                    }
+
+                    @Override
+                    public boolean onGenericMotionEvent(MotionEvent event) {
+                        if (event != null && event.getAction() == MotionEvent.ACTION_SCROLL) {
+                            detachHoverShield();
+                            if (autoScrolling) {
+                                setAutoScrolling(false,
+                                        "⏸ 已暂停自动 · 可手动微调或点 ▶ 继续 (" + stitchedCount + "段)",
+                                        "#93C5FD",
+                                        LongShotBorderView.STATE_READY);
+                                scheduleCaptureAt(120L);
+                            }
+                        }
+                        return true;
+                    }
+                };
+                WindowManager.LayoutParams shieldLp = new WindowManager.LayoutParams(
+                        shieldSize,
+                        shieldSize,
+                        winType,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        PixelFormat.TRANSLUCENT);
+                shieldLp.gravity = Gravity.TOP | Gravity.START;
+                shieldLp.x = sx;
+                shieldLp.y = sy;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    shieldLp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    shieldLp.setFitInsetsTypes(0);
+                }
+                try {
+                    wm.addView(hoverShieldView, shieldLp);
+                    hoverShieldRect = new Rect(sx, sy, sx + shieldSize, sy + shieldSize);
+                } catch (Throwable ignored) {
+                    hoverShieldView = null;
+                    hoverShieldRect = null;
+                }
+            }
 
             buildControlBar();
             controlLp = new WindowManager.LayoutParams(
@@ -483,11 +608,17 @@ public class LongScreenshotManager {
     }
 
     /**
-     * 计算自动滚动手势的起止 Y 坐标（保证避开顶部控制栏与底部系统手势区，且每次位移约 42% 屏高保留充足重叠）。
+     * 计算自动滚动手势的起止 Y 坐标（保证避开顶部控制栏与底部系统手势区，默认每次位移约 34% 屏高保留充足重叠）。
      */
     static int[] computeAutoScrollSwipeY(
             int cropTop, int cropBottom, int displayH,
             int topBlockedBottomY, int navBarInsetPx, int minMarginPx) {
+        return computeAutoScrollSwipeY(cropTop, cropBottom, displayH, topBlockedBottomY, navBarInsetPx, minMarginPx, 0.34f);
+    }
+
+    static int[] computeAutoScrollSwipeY(
+            int cropTop, int cropBottom, int displayH,
+            int topBlockedBottomY, int navBarInsetPx, int minMarginPx, float stepRatio) {
         int safeTop = Math.max(cropTop + minMarginPx, topBlockedBottomY + minMarginPx);
         int safeBot = Math.min(cropBottom - minMarginPx, displayH - Math.max(navBarInsetPx, minMarginPx * 2) - minMarginPx);
         if (safeBot - safeTop < Math.max(40, minMarginPx * 2)) {
@@ -495,11 +626,61 @@ public class LongScreenshotManager {
             safeBot = cropTop + ((cropBottom - cropTop) * 4) / 5;
         }
         int effSpan = Math.max(1, safeBot - safeTop);
-        int step = Math.max(Math.min(effSpan, 80), Math.min(effSpan, Math.round((cropBottom - cropTop) * 0.42f)));
+        float clampedRatio = Math.max(0.18f, Math.min(0.45f, stepRatio));
+        int step = Math.max(Math.min(effSpan, 80), Math.min(effSpan, Math.round((cropBottom - cropTop) * clampedRatio)));
         int mid = (safeTop + safeBot) / 2;
         int startY = Math.min(safeBot, mid + step / 2);
         int endY = Math.max(safeTop, startY - step);
         return new int[]{startY, endY};
+    }
+
+    /**
+     * 计算自动滚动手势的落点 X 坐标：
+     * 1. 优先落在检测到的真实内容列 [contentSpanLFrac, contentSpanRFrac] 内（避免落在全屏小程序两侧黑边）；
+     * 2. 默认略偏左中位（0.46），远离 Obsidian 等应用右侧悬浮大纲触发区；
+     * 3. 自动避开控制栏和悬停护盾矩形。
+     */
+    static float computeAutoScrollTouchX(
+            int cropL, int cropR, int displayW,
+            float contentSpanLFrac, float contentSpanRFrac,
+            int attemptIndex, int startY, int endY,
+            int barL, int barT, int barR, int barB,
+            int shieldL, int shieldT, int shieldR, int shieldB,
+            int marginPx) {
+        float cropW = Math.max(1f, cropR - cropL);
+        float spanL = Math.max(0f, Math.min(1f, contentSpanLFrac));
+        float spanR = Math.max(0f, Math.min(1f, contentSpanRFrac));
+        if (spanR - spanL < 0.12f) {
+            spanL = 0f;
+            spanR = 1f;
+        }
+        float minX = Math.max(4f, cropL + 4f);
+        float maxX = Math.min(Math.max(4f, displayW - 4f), cropR - 4f);
+        if (maxX < minX) {
+            return Math.max(4f, Math.min(Math.max(4f, displayW - 4f), (cropL + cropR) * 0.5f));
+        }
+
+        float[] fracs = {0.46f, 0.54f, 0.36f, 0.62f, 0.28f};
+        int swipeTop = Math.min(startY, endY);
+        int swipeBot = Math.max(startY, endY);
+        boolean barOverlapsY = (barR > barL && barB > barT) && barT <= swipeBot && barB >= swipeTop;
+        boolean shieldOverlapsY = (shieldR > shieldL && shieldB > shieldT) && shieldT <= swipeBot && shieldB >= swipeTop;
+
+        float firstValid = -1f;
+        for (int i = 0; i < fracs.length; i++) {
+            float f = fracs[(Math.max(0, attemptIndex) + i) % fracs.length];
+            float mapped = spanL + (spanR - spanL) * f;
+            float cand = cropL + cropW * mapped;
+            cand = Math.max(minX, Math.min(maxX, cand));
+            if (firstValid < 0f) firstValid = cand;
+
+            boolean hitsBar = barOverlapsY && cand >= barL - marginPx && cand <= barR + marginPx;
+            boolean hitsShield = shieldOverlapsY && cand >= shieldL - marginPx && cand <= shieldR + marginPx;
+            if (!hitsBar && !hitsShield) {
+                return cand;
+            }
+        }
+        return firstValid >= 0f ? firstValid : (minX + maxX) * 0.5f;
     }
 
     private void buildControlBar() {
@@ -738,7 +919,10 @@ public class LongScreenshotManager {
         mainHandler.removeCallbacks(autoScrollStepRunnable);
         if (enable) {
             autoScrollNoMoveCount = 0;
+            autoScrollCancelRetryCount = 0;
             consecutiveUnalignedFrames = 0;
+        } else {
+            mainHandler.post(this::detachHoverShield);
         }
         mainHandler.post(() -> {
             if (!active || finishing) return;
@@ -806,6 +990,23 @@ public class LongScreenshotManager {
         });
     }
 
+    private float[] computeContentSpanFracs() {
+        StitchEngine.FrameFeature feat;
+        synchronized (stitchLock) {
+            feat = (bottomFeature != null) ? bottomFeature : topFeature;
+        }
+        if (feat == null) {
+            return new float[]{0f, 1f};
+        }
+        int[] spanCols = StitchEngine.detectOuterFlatPillarboxSpan(feat, feat, StitchEngine.OverlayMask.NONE);
+        // Feature sampling spans [2%, 94%] of frame width; map column indices back to [0, 1] crop fraction.
+        float sampleStart = 0.02f;
+        float sampleSpan = 0.92f;
+        float leftFrac = (spanCols[0] <= 0) ? 0f : (sampleStart + sampleSpan * ((float) spanCols[0] / StitchEngine.SAMPLE_COLS));
+        float rightFrac = (spanCols[1] >= StitchEngine.SAMPLE_COLS) ? 1f : (sampleStart + sampleSpan * ((float) spanCols[1] / StitchEngine.SAMPLE_COLS));
+        return new float[]{leftFrac, rightFrac};
+    }
+
     private void runAutoScrollStep() {
         if (!active || finishing || !autoScrolling || captureInFlight || autoScrollStepInFlight) {
             return;
@@ -819,28 +1020,59 @@ public class LongScreenshotManager {
                 return;
             }
         }
+
+        if (preferNodeScroll) {
+            autoScrollStepInFlight = true;
+            if (ShortcutAccessibilityService.performNodeScrollForward(cropRectPx)) {
+                lastAutoGestureEndTimeMs = SystemClock.uptimeMillis();
+                mainHandler.postDelayed(() -> {
+                    autoScrollStepInFlight = false;
+                    if (active && !finishing) {
+                        triggerCapture(true);
+                    }
+                }, 240L);
+                return;
+            }
+            preferNodeScroll = false;
+            autoScrollStepInFlight = false;
+        }
+
         Rect barRect = getControlBarScreenRect();
         int topBlockedBottomY = cropRectPx.top;
         if (barRect != null && Rect.intersects(barRect, cropRectPx)
                 && barRect.bottom < cropRectPx.top + cropRectPx.height() / 2) {
             topBlockedBottomY = barRect.bottom;
         }
+        float stepRatio = preferSingleStrokeGesture ? 0.28f : (autoScrollNoMoveCount >= 2 ? 0.40f : 0.34f);
         int[] ys = computeAutoScrollSwipeY(
                 cropRectPx.top, cropRectPx.bottom, displayH,
-                topBlockedBottomY, navBarInsetPx, dp(24));
+                topBlockedBottomY, navBarInsetPx, dp(24), stepRatio);
         int startY = ys[0];
         int endY = ys[1];
-        float touchX = (autoScrollNoMoveCount == 0)
-                ? (cropRectPx.left + cropRectPx.width() * 0.55f)
-                : (cropRectPx.left + cropRectPx.width() * 0.75f);
-        if (barRect != null && barRect.top <= startY && barRect.bottom >= endY
-                && touchX >= barRect.left - dp(12) && touchX <= barRect.right + dp(12)) {
-            touchX = cropRectPx.left + cropRectPx.width() * 0.35f;
-        }
+        float[] spanFracs = computeContentSpanFracs();
+        Rect shieldRect = hoverShieldRect;
+        float touchX = computeAutoScrollTouchX(
+                cropRectPx.left, cropRectPx.right, displayW,
+                spanFracs[0], spanFracs[1],
+                autoScrollNoMoveCount, startY, endY,
+                barRect != null ? barRect.left : 0,
+                barRect != null ? barRect.top : 0,
+                barRect != null ? barRect.right : 0,
+                barRect != null ? barRect.bottom : 0,
+                shieldRect != null ? shieldRect.left : 0,
+                shieldRect != null ? shieldRect.top : 0,
+                shieldRect != null ? shieldRect.right : 0,
+                shieldRect != null ? shieldRect.bottom : 0,
+                dp(12));
+
+        final boolean useContinueHold = !preferSingleStrokeGesture;
+        final long dragMs = useContinueHold ? AUTO_SCROLL_DRAG_MS : 560L;
+        final long holdMs = useContinueHold ? AUTO_SCROLL_HOLD_MS : 0L;
+        final long settleMs = useContinueHold ? AUTO_SCROLL_SETTLE_MS : 180L;
 
         autoScrollStepInFlight = true;
         boolean started = ShortcutAccessibilityService.performControlledScrollGesture(
-                touchX, startY, endY, 250L, 85L,
+                touchX, startY, endY, dragMs, holdMs, useContinueHold,
                 new ShortcutAccessibilityService.ScrollGestureCallback() {
                     @Override
                     public void onCompleted() {
@@ -850,32 +1082,64 @@ public class LongScreenshotManager {
                             if (active && !finishing) {
                                 triggerCapture(true);
                             }
-                        }, 70L);
+                        }, settleMs);
+                    }
+
+                    @Override
+                    public void onHoldStageFailed() {
+                        preferSingleStrokeGesture = true;
+                        lastAutoGestureEndTimeMs = SystemClock.uptimeMillis();
+                        mainHandler.postDelayed(() -> {
+                            autoScrollStepInFlight = false;
+                            if (active && !finishing) {
+                                triggerCapture(true);
+                            }
+                        }, 180L);
                     }
 
                     @Override
                     public void onCancelled() {
-                        lastAutoGestureEndTimeMs = SystemClock.uptimeMillis();
+                        long now = SystemClock.uptimeMillis();
+                        lastAutoGestureEndTimeMs = now;
                         autoScrollStepInFlight = false;
-                        if (active && !finishing && autoScrolling) {
-                            setAutoScrolling(false,
-                                    "⏸ 已暂停自动 · 可手动微调或点 ▶ 继续",
-                                    "#93C5FD",
-                                    LongShotBorderView.STATE_READY);
-                            scheduleCaptureAt(220L);
+                        if (!active || !autoScrolling || finishing) return;
+                        boolean userTouched = (now - lastUserTouchHintTimeMs < 500L);
+                        boolean canRetrySingleStroke = !userTouched
+                                && autoScrollCancelRetryCount == 0
+                                && !preferSingleStrokeGesture
+                                && stitchedCount == 1
+                                && (now - sessionStartTimeMs < 2500L);
+                        if (canRetrySingleStroke) {
+                            preferSingleStrokeGesture = true;
+                            autoScrollCancelRetryCount++;
+                            mainHandler.removeCallbacks(autoScrollStepRunnable);
+                            mainHandler.postDelayed(autoScrollStepRunnable, 250L);
+                            return;
                         }
+                        setAutoScrolling(false,
+                                "⏸ 已暂停自动 · 可手动微调或点 ▶ 继续",
+                                "#93C5FD",
+                                LongShotBorderView.STATE_READY);
+                        scheduleCaptureAt(220L);
                     }
                 });
         if (!started) {
             boolean nodeScrolled = ShortcutAccessibilityService.performNodeScrollForward(cropRectPx);
             if (nodeScrolled) {
+                preferNodeScroll = true;
                 lastAutoGestureEndTimeMs = SystemClock.uptimeMillis();
                 mainHandler.postDelayed(() -> {
                     autoScrollStepInFlight = false;
                     if (active && !finishing) {
                         triggerCapture(true);
                     }
-                }, 220L);
+                }, 240L);
+            } else if (autoScrollCancelRetryCount == 0) {
+                autoScrollStepInFlight = false;
+                preferSingleStrokeGesture = true;
+                autoScrollCancelRetryCount++;
+                mainHandler.removeCallbacks(autoScrollStepRunnable);
+                mainHandler.postDelayed(autoScrollStepRunnable, 300L);
             } else {
                 autoScrollStepInFlight = false;
                 setAutoScrolling(false,
@@ -891,6 +1155,7 @@ public class LongScreenshotManager {
         if (ShortcutAccessibilityService.canPerformGestures()) {
             autoScrolling = true;
             autoScrollNoMoveCount = 0;
+            autoScrollCancelRetryCount = 0;
             mainHandler.post(() -> {
                 if (!active || finishing) return;
                 updateAutoToggleUi(true);
@@ -900,7 +1165,7 @@ public class LongScreenshotManager {
                 }
                 setBorderAndBarState(LongShotBorderView.STATE_ALIGNED);
             });
-            mainHandler.postDelayed(autoScrollStepRunnable, STARTUP_SETTLE_MS + 60L);
+            mainHandler.postDelayed(autoScrollStepRunnable, Math.max(STARTUP_SETTLE_MS + 60L, AUTO_SCROLL_START_DELAY_MS));
         } else {
             autoScrolling = false;
             mainHandler.post(() -> {
@@ -920,16 +1185,18 @@ public class LongScreenshotManager {
         if (autoScrolling && (autoScrollStepInFlight || now - lastAutoGestureEndTimeMs < 260L)) {
             return;
         }
-        if (autoScrolling && !confirmedScroll) {
-            return;
-        }
         if (confirmedScroll) {
+            lastUserTouchHintTimeMs = now;
             lastScrollEventTimeMs = now;
             pendingConfirmedScroll = true;
             consecutiveUnchangedFrames = 0;
         } else {
             // 用户正在操作工具栏本身时，忽略通用触摸提示，避免工具栏被触发隐藏
             if (userInteractingWithBar || (now - lastBarInteractionTimeMs < 350L)) {
+                return;
+            }
+            lastUserTouchHintTimeMs = now;
+            if (autoScrolling) {
                 return;
             }
             consecutiveUnchangedFrames = 0;
@@ -1157,14 +1424,44 @@ public class LongScreenshotManager {
                                         mainHandler.postDelayed(autoScrollStepRunnable, 65L);
                                     } else if (res == RESULT_UNCHANGED) {
                                         autoScrollNoMoveCount++;
-                                        if (autoScrollNoMoveCount == 1) {
-                                            mainHandler.removeCallbacks(autoScrollStepRunnable);
-                                            mainHandler.postDelayed(autoScrollStepRunnable, 90L);
+                                        if (stitchedCount == 1) {
+                                            if (autoScrollNoMoveCount == 1) {
+                                                preferSingleStrokeGesture = true;
+                                                mainHandler.removeCallbacks(autoScrollStepRunnable);
+                                                mainHandler.postDelayed(autoScrollStepRunnable, 120L);
+                                            } else if (autoScrollNoMoveCount == 2) {
+                                                autoScrollStepInFlight = true;
+                                                boolean nodeOk = ShortcutAccessibilityService.performNodeScrollForward(cropRectPx);
+                                                if (nodeOk) {
+                                                    preferNodeScroll = true;
+                                                    lastAutoGestureEndTimeMs = SystemClock.uptimeMillis();
+                                                    mainHandler.postDelayed(() -> {
+                                                        autoScrollStepInFlight = false;
+                                                        if (active && !finishing) {
+                                                            triggerCapture(true);
+                                                        }
+                                                    }, 240L);
+                                                } else {
+                                                    autoScrollStepInFlight = false;
+                                                    mainHandler.removeCallbacks(autoScrollStepRunnable);
+                                                    mainHandler.postDelayed(autoScrollStepRunnable, 120L);
+                                                }
+                                            } else {
+                                                setAutoScrolling(false,
+                                                        "📜 当前页面未检测到自动滚动，请手动下滑",
+                                                        "#93C5FD",
+                                                        LongShotBorderView.STATE_READY);
+                                            }
                                         } else {
-                                            setAutoScrolling(false,
-                                                    "✅ 已到底部 · 共 " + stitchedCount + "段 (" + frameWidth + "×" + totalHeight + ")",
-                                                    "#86EFAC",
-                                                    LongShotBorderView.STATE_ALIGNED);
+                                            if (autoScrollNoMoveCount == 1) {
+                                                mainHandler.removeCallbacks(autoScrollStepRunnable);
+                                                mainHandler.postDelayed(autoScrollStepRunnable, 110L);
+                                            } else {
+                                                setAutoScrolling(false,
+                                                        "✅ 已到底部 · 共 " + stitchedCount + "段 (" + frameWidth + "×" + totalHeight + ")",
+                                                        "#86EFAC",
+                                                        LongShotBorderView.STATE_ALIGNED);
+                                            }
                                         }
                                     } else {
                                         setAutoScrolling(false,
@@ -1771,10 +2068,10 @@ public class LongScreenshotManager {
 
                 StitchEngine.FrameFeature nextFeature = StitchEngine.extractFrameFeature(nextFrame);
                 StitchEngine.FrameFeature refFeature = (addedTopHeight > 0) ? topFeature : bottomFeature;
-                float madBottom = StitchEngine.computeFrameMad(bottomFeature.lumaGrid, nextFeature.lumaGrid, frameHeight);
+                float madBottom = StitchEngine.computeActiveFrameMad(bottomFeature, nextFeature, safeMask);
                 float madTop = (topFeature == bottomFeature)
                         ? madBottom
-                        : StitchEngine.computeFrameMad(topFeature.lumaGrid, nextFeature.lumaGrid, frameHeight);
+                        : StitchEngine.computeActiveFrameMad(topFeature, nextFeature, safeMask);
                 float madRef = (addedTopHeight > 0) ? madTop : madBottom;
                 if (madRef < 1.5f || StitchEngine.isEffectivelyUnchanged(refFeature, nextFeature, safeMask)) {
                     consecutiveUnchangedFrames++;
@@ -2172,7 +2469,20 @@ public class LongScreenshotManager {
         }
     }
 
+    private void detachHoverShield() {
+        View shield = hoverShieldView;
+        hoverShieldView = null;
+        hoverShieldRect = null;
+        if (wm != null && shield != null) {
+            try {
+                wm.removeViewImmediate(shield);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
     private void detachOverlays() {
+        detachHoverShield();
         if (wm != null) {
             if (borderView != null) {
                 try {

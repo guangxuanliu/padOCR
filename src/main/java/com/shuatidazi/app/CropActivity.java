@@ -16,6 +16,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -46,6 +47,10 @@ public class CropActivity extends Activity {
     private CaptureActionButton btnAiTarget;
     private TextView tvTopTip;
     private volatile boolean isSaving = false;
+    private float lastPointerRawX = -1f;
+    private float lastPointerRawY = -1f;
+    private boolean lastPointerHoverCapable = false;
+    private boolean launchingLongShot = false;
 
     public static synchronized void setPendingBitmap(Bitmap bmp) {
         if (pendingBitmap != null && !pendingBitmap.isRecycled() && pendingBitmap != bmp) {
@@ -448,6 +453,33 @@ public class CropActivity extends Activity {
         });
     }
 
+    private void recordPointer(MotionEvent ev) {
+        if (ev == null) return;
+        lastPointerRawX = ev.getRawX();
+        lastPointerRawY = ev.getRawY();
+        int toolType = ev.getToolType(0);
+        int src = ev.getSource();
+        boolean isMouseOrStylus = (toolType == MotionEvent.TOOL_TYPE_MOUSE)
+                || (toolType == MotionEvent.TOOL_TYPE_STYLUS)
+                || ((src & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE)
+                || ((src & InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD);
+        if (isMouseOrStylus) {
+            lastPointerHoverCapable = true;
+        }
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        recordPointer(ev);
+        return super.dispatchTouchEvent(ev);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent ev) {
+        recordPointer(ev);
+        return super.dispatchGenericMotionEvent(ev);
+    }
+
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
         if (event != null
@@ -464,6 +496,7 @@ public class CropActivity extends Activity {
     }
 
     private void startLongScreenshot() {
+        if (launchingLongShot) return;
         if (cropView == null || !cropView.hasValidSelection() || fullScreenBmp == null || fullScreenBmp.isRecycled()) {
             Toast.makeText(this, "请先框选区域", Toast.LENGTH_SHORT).show();
             return;
@@ -474,11 +507,18 @@ public class CropActivity extends Activity {
             Toast.makeText(this, "选区过小，请重新框选", Toast.LENGTH_SHORT).show();
             return;
         }
+        launchingLongShot = true;
         boolean started = LongScreenshotManager.start(
-                this, initialCrop, pixelRect, fullScreenBmp.getWidth(), fullScreenBmp.getHeight());
-        if (started) {
-            finishAndRemoveTask();
-            overridePendingTransition(0, 0);
+                this, initialCrop, pixelRect, fullScreenBmp.getWidth(), fullScreenBmp.getHeight(),
+                lastPointerHoverCapable, lastPointerRawX, lastPointerRawY,
+                () -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        finishAndRemoveTask();
+                        overridePendingTransition(0, 0);
+                    }
+                });
+        if (!started) {
+            launchingLongShot = false;
         }
     }
 

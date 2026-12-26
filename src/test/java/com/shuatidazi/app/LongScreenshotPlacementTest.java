@@ -89,4 +89,60 @@ public class LongScreenshotPlacementTest {
         int dist = startY - endY;
         assertTrue("swipe distance should stay controlled (< 50% screen): " + dist, dist > 200 && dist < 800);
     }
+
+    @Test
+    public void testComputeAutoScrollTouchXStaysInsideCenteredMiniProgramColumn() {
+        int displayW = 2560;
+        float spanL = 0.32f;
+        float spanR = 0.68f;
+        int minAllowed = Math.round(displayW * spanL);
+        int maxAllowed = Math.round(displayW * spanR);
+        for (int attempt = 0; attempt < 5; attempt++) {
+            float tx = LongScreenshotManager.computeAutoScrollTouchX(
+                    0, displayW, displayW,
+                    spanL, spanR,
+                    attempt, 1100, 500,
+                    1800, 40, 2520, 180,
+                    0, 0, 0, 0,
+                    24);
+            assertTrue("attempt " + attempt + " landed outside Mini Program column: " + tx,
+                    tx >= minAllowed && tx <= maxAllowed);
+        }
+    }
+
+    @Test
+    public void testComputeAutoScrollTouchXBiasesCenterLeftAndAvoidsObstacles() {
+        int displayW = 2560;
+        float defaultTx = LongScreenshotManager.computeAutoScrollTouchX(
+                0, displayW, displayW,
+                0f, 1f,
+                0, 1100, 500,
+                1800, 40, 2520, 180,
+                0, 0, 0, 0,
+                24);
+        assertTrue("default attempt should stay left of center to avoid Obsidian right TOC: " + defaultTx,
+                defaultTx < displayW * 0.50f && defaultTx > displayW * 0.35f);
+
+        // Place hover shield directly over default 0.46 * 2560 = 1177.6 inside swipe Y [500, 1100]
+        float avoidedShieldTx = LongScreenshotManager.computeAutoScrollTouchX(
+                0, displayW, displayW,
+                0f, 1f,
+                0, 1100, 500,
+                0, 0, 0, 0,
+                1100, 700, 1260, 860,
+                24);
+        assertTrue("should dodge hover shield: " + avoidedShieldTx,
+                avoidedShieldTx < 1100 - 24 || avoidedShieldTx > 1260 + 24);
+
+        // Place overlapping control bar across [1050, 1500] x [600, 900]
+        float avoidedBarTx = LongScreenshotManager.computeAutoScrollTouchX(
+                0, displayW, displayW,
+                0f, 1f,
+                0, 1100, 500,
+                1050, 600, 1500, 900,
+                0, 0, 0, 0,
+                24);
+        assertTrue("should dodge overlapping control bar: " + avoidedBarTx,
+                avoidedBarTx < 1050 - 24 || avoidedBarTx > 1500 + 24);
+    }
 }

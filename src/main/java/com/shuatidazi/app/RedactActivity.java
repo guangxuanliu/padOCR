@@ -465,7 +465,20 @@ public class RedactActivity extends Activity {
         stackLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         root.addView(bottomDockStack, stackLp);
 
+        final Runnable syncCanvasInsets = () -> {
+            if (canvasView == null) return;
+            int topInset = Math.max(0, topOverlay.getBottom());
+            int bottomInset = Math.max(0, root.getHeight() - bottomDockStack.getTop());
+            canvasView.setOverlayInsets(topInset, bottomInset);
+        };
+        final View.OnLayoutChangeListener insetListener =
+                (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> syncCanvasInsets.run();
+        root.addOnLayoutChangeListener(insetListener);
+        topOverlay.addOnLayoutChangeListener(insetListener);
+        bottomDockStack.addOnLayoutChangeListener(insetListener);
+
         setContentView(root);
+        root.post(syncCanvasInsets);
 
         int savedStampCount = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE).getInt(PREF_STAMP_COUNT, 4);
         canvasView.setStampOptionCount(savedStampCount == 5 ? 5 : 4);
@@ -1096,6 +1109,15 @@ public class RedactActivity extends Activity {
     }
 
     private void selectTool(int tool) {
+        cropSubBar.setVisibility(tool == TOOL_CROP ? View.VISIBLE : View.GONE);
+        brushSubBar.setVisibility(tool == TOOL_BRUSH ? View.VISIBLE : View.GONE);
+        highlightSubBar.setVisibility(tool == TOOL_HIGHLIGHT ? View.VISIBLE : View.GONE);
+        arrowSubBar.setVisibility(tool == TOOL_ARROW ? View.VISIBLE : View.GONE);
+        stepSubBar.setVisibility(tool == TOOL_STEP ? View.VISIBLE : View.GONE);
+        mosaicSubBar.setVisibility(tool == TOOL_MOSAIC ? View.VISIBLE : View.GONE);
+        textSubBar.setVisibility(tool == TOOL_TEXT ? View.VISIBLE : View.GONE);
+        stampSubBar.setVisibility(tool == TOOL_STAMP ? View.VISIBLE : View.GONE);
+
         canvasView.setTool(tool);
         canvasView.setPanMode(tool == TOOL_NONE);
         btnCrop.setSelectedState(tool == TOOL_CROP);
@@ -1108,15 +1130,6 @@ public class RedactActivity extends Activity {
         btnText.setSelectedState(tool == TOOL_TEXT);
         btnStamp.setSelectedState(tool == TOOL_STAMP);
         refreshPanModeBtn();
-
-        cropSubBar.setVisibility(tool == TOOL_CROP ? View.VISIBLE : View.GONE);
-        brushSubBar.setVisibility(tool == TOOL_BRUSH ? View.VISIBLE : View.GONE);
-        highlightSubBar.setVisibility(tool == TOOL_HIGHLIGHT ? View.VISIBLE : View.GONE);
-        arrowSubBar.setVisibility(tool == TOOL_ARROW ? View.VISIBLE : View.GONE);
-        stepSubBar.setVisibility(tool == TOOL_STEP ? View.VISIBLE : View.GONE);
-        mosaicSubBar.setVisibility(tool == TOOL_MOSAIC ? View.VISIBLE : View.GONE);
-        textSubBar.setVisibility(tool == TOOL_TEXT ? View.VISIBLE : View.GONE);
-        stampSubBar.setVisibility(tool == TOOL_STAMP ? View.VISIBLE : View.GONE);
 
         if (tool == TOOL_NONE) {
             tvHint.setText("预览移动 · 滚轮/双指缩放");

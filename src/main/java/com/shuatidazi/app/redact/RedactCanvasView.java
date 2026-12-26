@@ -9,6 +9,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.os.Build;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
@@ -101,7 +102,10 @@ public class RedactCanvasView extends View {
     private float zoomFactor = 1f;
     private float panX = 0f;
     private float panY = 0f;
+    private int overlayTopInsetPx = 0;
+    private int overlayBottomInsetPx = 0;
     private final ScaleGestureDetector scaleDetector;
+    private int touchPointerCount = 0;
     private boolean multiTouchPanning = false;
     private boolean singlePanning = false;
     private float lastPanX = 0f;
@@ -184,11 +188,21 @@ public class RedactCanvasView extends View {
 
         this.scaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override
+            public boolean onScaleBegin(ScaleGestureDetector detector) {
+                return touchPointerCount >= 2;
+            }
+
+            @Override
             public boolean onScale(ScaleGestureDetector detector) {
+                if (touchPointerCount < 2) return false;
                 applyZoomAt(detector.getScaleFactor(), detector.getFocusX(), detector.getFocusY());
                 return true;
             }
         });
+        this.scaleDetector.setQuickScaleEnabled(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            this.scaleDetector.setStylusScaleEnabled(false);
+        }
 
         fillPaint.setColor(Color.WHITE);
         fillPaint.setStyle(Paint.Style.FILL);
@@ -372,6 +386,67 @@ public class RedactCanvasView extends View {
         applyZoomAt(factor, getWidth() * 0.5f, getHeight() * 0.5f);
     }
 
+    public void setOverlayInsets(int topInsetPx, int bottomInsetPx) {
+        int safeTop = Math.max(0, topInsetPx);
+        int safeBottom = Math.max(0, bottomInsetPx);
+        if (this.overlayTopInsetPx == safeTop && this.overlayBottomInsetPx == safeBottom) return;
+        this.overlayTopInsetPx = safeTop;
+        this.overlayBottomInsetPx = safeBottom;
+        if (getWidth() > 0 && getHeight() > 0) {
+            computeImageRect(getWidth(), getHeight());
+            invalidate();
+        }
+    }
+
+    /**
+     * 计算画布可用视口边界 {left, top, right, bottom}。
+     * 裁剪模式下扣除顶部悬浮栏和底部工具坞+裁剪尺寸条高度，确保四边/底边手柄始终可拖拽。
+     */
+    public static float[] computeViewportBounds(
+            int vw, int vh, boolean cropMode,
+            int overlayTopPx, int overlayBottomPx,
+            int defaultPadPx, int cropPadPx,
+            int cropTopGapPx, int cropBottomGapPx, int minViewportPx) {
+        if (vw <= 0 || vh <= 0) {
+            return new float[]{0f, 0f, Math.max(1f, vw), Math.max(1f, vh)};
+        }
+        if (!cropMode) {
+            float pad = Math.min(Math.max(0, defaultPadPx), Math.min(vw, vh) * 0.25f);
+            return new float[]{pad, pad, Math.max(pad + 1f, vw - pad), Math.max(pad + 1f, vh - pad)};
+        }
+        float padX = Math.min(Math.max(0, cropPadPx), vw * 0.2f);
+        float top = Math.max(cropPadPx, Math.max(0, overlayTopPx) + Math.max(0, cropTopGapPx));
+        float bottomMargin = Math.max(cropPadPx, Math.max(0, overlayBottomPx) + Math.max(0, cropBottomGapPx));
+        float bottom = vh - bottomMargin;
+        float minH = Math.min(Math.max(1, minViewportPx), vh * 0.5f);
+        if (bottom - top < minH) {
+            top = Math.min(top, Math.max(cropPadPx * 0.5f, Math.max(0, overlayTopPx) + cropTopGapPx * 0.25f));
+            bottomMargin = Math.min(bottomMargin, Math.max(cropPadPx * 0.5f, Math.max(0, overlayBottomPx) + cropBottomGapPx * 0.35f));
+            bottom = vh - bottomMargin;
+        }
+        if (bottom - top < minH) {
+            float deficit = minH - (bottom - top);
+            top = Math.max(4f, top - deficit * 0.5f);
+            bottom = Math.min(vh - 4f, top + minH);
+            top = Math.max(4f, bottom - minH);
+        }
+        return new float[]{padX, top, Math.max(padX + 1f, vw - padX), Math.max(top + 1f, bottom)};
+    }
+
+    private float[] getViewportBounds(int vw, int vh) {
+        Context ctx = getContext();
+        return computeViewportBounds(
+                vw, vh,
+                currentTool == TOOL_CROP,
+                overlayTopInsetPx,
+                overlayBottomInsetPx,
+                UiUtils.dp(ctx, 8),
+                UiUtils.dp(ctx, 22),
+                UiUtils.dp(ctx, 18),
+                UiUtils.dp(ctx, 22),
+                UiUtils.dp(ctx, 96));
+    }
+
     public void toggleFitWidthOrReset() {
         if (originalBmp == null || originalBmp.isRecycled() || getWidth() <= 0 || getHeight() <= 0) return;
         if (zoomFactor > 1.05f) {
@@ -382,8 +457,9 @@ public class RedactCanvasView extends View {
             notifyZoom();
             invalidate();
         } else {
-            int pad = UiUtils.dp(getContext(), 8);
-            float availW = Math.max(1f, getWidth() - pad * 2);
+            float[] vp = getViewportBounds(getWidth(), getHeight());
+            float availW = Math.max(1f, vp[2] - vp[0]);
+            float availH = Math.max(1f, vp[3] - vp[1]);
             float fitWidthScale = availW / originalBmp.getWidth();
             float targetZoom = (baseScale > 0f) ? (fitWidthScale / baseScale) : 2f;
             if (targetZoom < 1.25f) targetZoom = 2f;
@@ -391,7 +467,7 @@ public class RedactCanvasView extends View {
             // 适宽放大时自动定位到图片顶部，方便从头预览长截图
             float drawH = originalBmp.getHeight() * baseScale * zoomFactor;
             panX = 0f;
-            panY = Math.max(0f, (drawH - (getHeight() - pad * 2)) * 0.5f);
+            panY = Math.max(0f, (drawH - availH) * 0.5f);
             computeImageRect(getWidth(), getHeight());
             notifyZoom();
             invalidate();
@@ -416,8 +492,11 @@ public class RedactCanvasView extends View {
         float newLeft = focusX - bmpFocusX * newScale;
         float newTop = focusY - bmpFocusY * newScale;
 
-        float centeredLeft = (getWidth() - drawW) * 0.5f;
-        float centeredTop = (getHeight() - drawH) * 0.5f;
+        float[] vp = getViewportBounds(getWidth(), getHeight());
+        float vpCenterX = (vp[0] + vp[2]) * 0.5f;
+        float vpCenterY = (vp[1] + vp[3]) * 0.5f;
+        float centeredLeft = vpCenterX - drawW * 0.5f;
+        float centeredTop = vpCenterY - drawH * 0.5f;
         panX = newLeft - centeredLeft;
         panY = newTop - centeredTop;
 
@@ -1092,9 +1171,11 @@ public class RedactCanvasView extends View {
 
     private void computeImageRect(int vw, int vh) {
         if (vw <= 0 || vh <= 0 || originalBmp == null || originalBmp.isRecycled()) return;
-        int pad = UiUtils.dp(getContext(), currentTool == TOOL_CROP ? 22 : 8);
-        float availW = Math.max(1f, vw - pad * 2);
-        float availH = Math.max(1f, vh - pad * 2);
+        float[] vp = getViewportBounds(vw, vh);
+        float availW = Math.max(1f, vp[2] - vp[0]);
+        float availH = Math.max(1f, vp[3] - vp[1]);
+        float vpCenterX = (vp[0] + vp[2]) * 0.5f;
+        float vpCenterY = (vp[1] + vp[3]) * 0.5f;
         float bw = originalBmp.getWidth();
         float bh = originalBmp.getHeight();
         baseScale = Math.min(availW / bw, availH / bh);
@@ -1104,11 +1185,22 @@ public class RedactCanvasView extends View {
 
         float maxPanX = Math.max(0f, (drawW - availW) * 0.5f);
         float maxPanY = Math.max(0f, (drawH - availH) * 0.5f);
+        float minPanYBound = -maxPanY;
+        float maxPanYBound = maxPanY;
+        if (currentTool != TOOL_CROP && zoomFactor > 1.01f) {
+            int clearPad = UiUtils.dp(getContext(), 12);
+            float bottomClearTop = vh - overlayBottomInsetPx - clearPad;
+            float topClearBottom = overlayTopInsetPx + clearPad;
+            float centeredTop = vpCenterY - drawH * 0.5f;
+            float centeredBottom = vpCenterY + drawH * 0.5f;
+            minPanYBound = Math.min(minPanYBound, bottomClearTop - centeredBottom);
+            maxPanYBound = Math.max(maxPanYBound, topClearBottom - centeredTop);
+        }
         panX = Math.max(-maxPanX, Math.min(maxPanX, panX));
-        panY = Math.max(-maxPanY, Math.min(maxPanY, panY));
+        panY = Math.max(minPanYBound, Math.min(maxPanYBound, panY));
 
-        float left = (vw - drawW) / 2f + panX;
-        float top = (vh - drawH) / 2f + panY;
+        float left = vpCenterX - drawW * 0.5f + panX;
+        float top = vpCenterY - drawH * 0.5f + panY;
         imageRect.set(left, top, left + drawW, top + drawH);
     }
 
@@ -1255,7 +1347,10 @@ public class RedactCanvasView extends View {
         float pad = UiUtils.dp(getContext(), 6);
         float boxH = UiUtils.dp(getContext(), 22);
         float bx = Math.max(8f, Math.min(l, getWidth() - tw - pad * 2 - 8f));
-        float by = (t > boxH + 10f) ? (t - boxH - 6f) : (t + 8f);
+        float minBadgeY = overlayTopInsetPx + UiUtils.dp(getContext(), 6);
+        float maxBadgeY = Math.max(minBadgeY, getHeight() - overlayBottomInsetPx - boxH - UiUtils.dp(getContext(), 6));
+        float by = (t - boxH - 6f >= minBadgeY) ? (t - boxH - 6f) : (t + 8f);
+        by = Math.max(minBadgeY, Math.min(maxBadgeY, by));
         canvas.drawRoundRect(bx, by, bx + tw + pad * 2, by + boxH, 8f, 8f, cropBadgeBgPaint);
         canvas.drawText(dimText, bx + pad, by + boxH - UiUtils.dp(getContext(), 6), cropBadgeTextPaint);
     }
@@ -1308,12 +1403,15 @@ public class RedactCanvasView extends View {
         activeRect = null;
         activePath = null;
         activeHighlightPath = null;
+        activeHighlightIsStraight = false;
         drawingArrow = false;
         activeMosaicRect = null;
         activeMosaicCount = 0;
         activeMosaicVisited.clear();
         closeMosaicSource();
         draggingTextAction = null;
+        textTouchMoved = false;
+        singlePanning = false;
         cropDragMode = CROP_MODE_NONE;
         cropResizeMask = 0;
     }
@@ -1322,36 +1420,46 @@ public class RedactCanvasView extends View {
     public boolean onTouchEvent(MotionEvent event) {
         if (released || originalBmp == null || originalBmp.isRecycled()) return false;
 
-        // 双指捏合缩放 + 双指平移
-        scaleDetector.onTouchEvent(event);
         int actionMasked = event.getActionMasked();
-        if (event.getPointerCount() >= 2) {
+        // 仅在多指手势下允许缩放，防止鼠标双击拖动误触发 QuickScale 导致边缩放边涂鸦/裁剪
+        touchPointerCount = event.getPointerCount();
+        scaleDetector.onTouchEvent(event);
+        if (event.getPointerCount() >= 2 || scaleDetector.isInProgress()) {
             cancelInProgressDraw();
-            float fx = 0f, fy = 0f;
-            int cnt = event.getPointerCount();
-            for (int i = 0; i < cnt; i++) {
-                fx += event.getX(i);
-                fy += event.getY(i);
-            }
-            fx /= cnt;
-            fy /= cnt;
-            if (!multiTouchPanning || actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            if (event.getPointerCount() >= 2) {
+                float fx = 0f, fy = 0f;
+                int cnt = event.getPointerCount();
+                for (int i = 0; i < cnt; i++) {
+                    fx += event.getX(i);
+                    fy += event.getY(i);
+                }
+                fx /= cnt;
+                fy /= cnt;
+                if (!multiTouchPanning || actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                    multiTouchPanning = true;
+                    lastPanX = fx;
+                    lastPanY = fy;
+                } else if (actionMasked == MotionEvent.ACTION_MOVE) {
+                    panX += (fx - lastPanX);
+                    panY += (fy - lastPanY);
+                    lastPanX = fx;
+                    lastPanY = fy;
+                    computeImageRect(getWidth(), getHeight());
+                    invalidate();
+                }
+            } else {
                 multiTouchPanning = true;
-                lastPanX = fx;
-                lastPanY = fy;
-            } else if (actionMasked == MotionEvent.ACTION_MOVE) {
-                panX += (fx - lastPanX);
-                panY += (fy - lastPanY);
-                lastPanX = fx;
-                lastPanY = fy;
-                computeImageRect(getWidth(), getHeight());
-                invalidate();
+            }
+            if (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_CANCEL) {
+                multiTouchPanning = false;
+                touchPointerCount = 0;
             }
             return true;
         }
         if (multiTouchPanning) {
             if (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_CANCEL) {
                 multiTouchPanning = false;
+                touchPointerCount = 0;
             }
             return true;
         }

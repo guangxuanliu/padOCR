@@ -692,6 +692,96 @@ public class StitchEngineTest {
         assertEquals(trueDy, match.dy);
     }
 
+    @Test
+    public void testCenteredNarrowMiniProgramWithBlackPillarboxesAndStaticHeaderFooter() {
+        int h = 1600;
+        int trueDy = 540;
+        int totalH = h + trueDy + 80;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int colL = 31;
+        int colR = 65;
+
+        int[] page = new int[totalH * cols];
+        Arrays.fill(page, 12); // 外侧暗黑边
+        for (int y = 0; y < totalH; y++) {
+            Arrays.fill(page, y * cols + colL, y * cols + colR, 250);
+        }
+        for (int band = 0; band < 18; band++) {
+            int y0 = 130 + band * 115;
+            if (y0 + 36 >= totalH) break;
+            drawDistinctTextBlock(page, y0, y0 + 36, colL + 2, colR - 2, 50 + band);
+        }
+
+        int[] prevLuma = new int[h * cols];
+        int[] nextLuma = new int[h * cols];
+        System.arraycopy(page, 0, prevLuma, 0, h * cols);
+        System.arraycopy(page, trueDy * cols, nextLuma, 0, h * cols);
+
+        // 100px 固定顶栏 + 80px 固定底栏（仅在居中竖栏内）
+        for (int y = 0; y < 100; y++) {
+            for (int c = colL; c < colR; c++) {
+                int v = ((c * 3 + y) % 5 == 0) ? 70 : 230;
+                prevLuma[y * cols + c] = v;
+                nextLuma[y * cols + c] = v;
+            }
+        }
+        for (int y = h - 80; y < h; y++) {
+            for (int c = colL; c < colR; c++) {
+                int v = ((c * 7 + y) % 6 == 0) ? 80 : 235;
+                prevLuma[y * cols + c] = v;
+                nextLuma[y * cols + c] = v;
+            }
+        }
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(prevLuma, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(nextLuma, 0, h);
+
+        int[] span = StitchEngine.detectOuterFlatPillarboxSpan(prev, next, StitchEngine.OverlayMask.NONE);
+        assertEquals(colL, span[0]);
+        assertEquals(colR, span[1]);
+
+        float activeMad = StitchEngine.computeActiveFrameMad(prev, next, StitchEngine.OverlayMask.NONE);
+        assertTrue("剥离黑边后有效区域 MAD 应明显大于 1.5f，实际=" + activeMad, activeMad > 1.5f);
+        assertFalse("居中竖栏滚动后不应误判为未变化", StitchEngine.isEffectivelyUnchanged(prev, next));
+
+        StitchEngine.StitchMatch match = StitchEngine.findVerticalScrollOffset(prev, next);
+        assertNotNull("全屏黑边居中竖栏小程序含固定顶/底栏应精确对齐", match);
+        assertEquals(trueDy, match.dy);
+    }
+
+    @Test
+    public void testCenteredNarrowMiniProgramWithWhitePillarboxes() {
+        int h = 1600;
+        int trueDy = 520;
+        int totalH = h + trueDy + 80;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int colL = 31;
+        int colR = 65;
+
+        int[] page = new int[totalH * cols];
+        Arrays.fill(page, 248); // 外侧浅白留白
+        for (int band = 0; band < 18; band++) {
+            int y0 = 90 + band * 120;
+            if (y0 + 30 >= totalH) break;
+            drawSparseTextBand(page, y0, y0 + 30, colL + 2, colR - 2, 7 + band);
+        }
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(page, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(page, trueDy, h);
+
+        int[] span = StitchEngine.detectOuterFlatPillarboxSpan(prev, next, StitchEngine.OverlayMask.NONE);
+        assertTrue("白边左侧检测应接近 colL=" + colL + "，实际=" + span[0], span[0] >= colL);
+        assertTrue("白边右侧检测应接近 colR=" + colR + "，实际=" + span[1], span[1] <= colR);
+
+        float activeMad = StitchEngine.computeActiveFrameMad(prev, next, StitchEngine.OverlayMask.NONE);
+        assertTrue("白边居中竖栏有效区域 MAD 应大于 1.5f，实际=" + activeMad, activeMad > 1.5f);
+        assertFalse("白边居中竖栏滚动后不应误判为未变化", StitchEngine.isEffectivelyUnchanged(prev, next));
+
+        StitchEngine.StitchMatch match = StitchEngine.findVerticalScrollOffset(prev, next);
+        assertNotNull("白边居中竖栏小程序含稀疏文字应精确对齐", match);
+        assertEquals(trueDy, match.dy);
+    }
+
     private static int[][] buildRichPage(int totalH) {
         int cols = StitchEngine.SAMPLE_COLS;
         int[] pageLuma = new int[totalH * cols];
