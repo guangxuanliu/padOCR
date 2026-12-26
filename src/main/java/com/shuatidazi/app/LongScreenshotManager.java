@@ -1043,7 +1043,7 @@ public class LongScreenshotManager {
                 && barRect.bottom < cropRectPx.top + cropRectPx.height() / 2) {
             topBlockedBottomY = barRect.bottom;
         }
-        float stepRatio = preferSingleStrokeGesture ? 0.28f : (autoScrollNoMoveCount >= 2 ? 0.40f : 0.34f);
+        float stepRatio = (autoScrollNoMoveCount >= 2) ? 0.40f : (preferSingleStrokeGesture ? 0.28f : 0.34f);
         int[] ys = computeAutoScrollSwipeY(
                 cropRectPx.top, cropRectPx.bottom, displayH,
                 topBlockedBottomY, navBarInsetPx, dp(24), stepRatio);

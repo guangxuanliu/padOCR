@@ -454,9 +454,7 @@ public class CropActivity extends Activity {
     }
 
     private void recordPointer(MotionEvent ev) {
-        if (ev == null) return;
-        lastPointerRawX = ev.getRawX();
-        lastPointerRawY = ev.getRawY();
+        if (ev == null || ev.getPointerCount() <= 0) return;
         int toolType = ev.getToolType(0);
         int src = ev.getSource();
         boolean isMouseOrStylus = (toolType == MotionEvent.TOOL_TYPE_MOUSE)
@@ -464,6 +462,8 @@ public class CropActivity extends Activity {
                 || ((src & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE)
                 || ((src & InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD);
         if (isMouseOrStylus) {
+            lastPointerRawX = ev.getRawX();
+            lastPointerRawY = ev.getRawY();
             lastPointerHoverCapable = true;
         }
     }
