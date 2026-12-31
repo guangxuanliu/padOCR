@@ -303,6 +303,23 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         return instance;
     }
 
+    /** 优先通过运行中的无障碍服务启动页面（规避后台 Application.startActivity 延迟或拦截）。 */
+    public static void startActivityCompat(Context fallbackCtx, Intent intent) {
+        if (intent == null) return;
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ShortcutAccessibilityService svc = instance;
+        if (svc != null) {
+            try {
+                svc.startActivity(intent);
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+        if (fallbackCtx != null) {
+            fallbackCtx.getApplicationContext().startActivity(intent);
+        }
+    }
+
     /** 供悬浮球/触屏入口调用的一键净化并直接粘贴纯文本（无输入框光标时自动退化为仅净化剪贴板）。 */
     public static void triggerCleanClipboardFromUi(Context ctx) {
         ShortcutAccessibilityService svc = instance;
@@ -544,13 +561,15 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         if (action == KeyEvent.ACTION_DOWN) HealthReminder.onInteraction();
 
         boolean isEscOrBack = (keyCode == KeyEvent.KEYCODE_ESCAPE || keyCode == KeyEvent.KEYCODE_BACK);
-        if (isEscOrBack && (com.shuatidazi.app.verify.VerifyWindowHost.isShowing()
+        if (isEscOrBack && (SaveAsActivity.isOverlayShowing()
+                || com.shuatidazi.app.verify.VerifyWindowHost.isShowing()
                 || LongScreenshotManager.isActive()
                 || PhraseDockManager.isKeyboardPickActive()
                 || PinOverlayManager.hasEscapablePin())) {
             android.util.Log.d("ShuatiEsc", "key=" + KeyEvent.keyCodeToString(keyCode)
                     + " action=" + action + " repeat=" + event.getRepeatCount()
                     + " src=0x" + Integer.toHexString(event.getSource())
+                    + " saveAsOverlay=" + SaveAsActivity.isOverlayShowing()
                     + " verify{" + com.shuatidazi.app.verify.VerifyWindowHost.debugState() + "}"
                     + " longShot=" + LongScreenshotManager.isActive()
                     + " dockPick=" + PhraseDockManager.isKeyboardPickActive()
@@ -860,6 +879,7 @@ public class ShortcutAccessibilityService extends AccessibilityService {
     /** 识别中提示 / 识别结果窗口 / 置顶贴图显示时，Esc 由此处理（兜底防止窗口失焦时透传到下层应用）。 */
     private static boolean handleEscapeForOcrUi() {
         try {
+            if (SaveAsActivity.handleOverlayEscape()) return true;
             if (com.shuatidazi.app.verify.VerifyWindowHost.handleEscape()) return true;
             if (UiKit.cancelActiveLoadingHud()) return true;
             return PinOverlayManager.handleEscape();

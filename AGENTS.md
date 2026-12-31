@@ -14,7 +14,7 @@
 | `src/main/AndroidManifest.xml` | 声明全部 Activity、桌面小部件 Receiver、无障碍与快捷磁贴 Service 及权限/包可见性 |
 | `src/main/assets/model_catalog.json` | 声明式 AI 渠道与模型目录清单（供 `ModelCatalog` / `ModelStore` 加载及远端热更新） |
 | `src/main/res/` | 应用资源（`layout/` 5 套桌面小部件布局，`xml/` 无障碍与小部件配置，`values*/` 主题与文案） |
-| `src/test/java/com/shuatidazi/app/` | 纯 Java / 核心逻辑单元测试（拼接、文本清洗、路由熔断、目录、加密备份、画布视口、艾宾浩斯、常用语拼接、倒数日、生词本、专注统计等 16 个测试类） |
+| `src/test/java/com/shuatidazi/app/` | 纯 Java / 核心逻辑单元测试（拼接、异步结果交接、提示词模板、文本清洗、路由熔断、目录、加密备份、画布视口、艾宾浩斯、常用语拼接、倒数日、生词本、专注统计等 18 个测试类） |
 
 ### 入口文件（均位于 `src/main/java/com/shuatidazi/app/`）
 - **应用主入口**：`HomeActivity.java`（`MAIN`/`LAUNCHER`，备考仪表盘、常用工具箱、权限向导与全模块导航）
@@ -25,7 +25,7 @@
 ### 核心业务模块（包前缀 `com.shuatidazi.app`）
 | 模块 / 子包 | 核心文件 | 职责 |
 |---|---|---|
-| **截屏 / 长图 / 贴图** | `CropActivity`, `LongScreenshotManager`, `capture/StitchEngine`, `capture/LongShotBorderView`, `PinOverlayManager`, `CaptureActionButton`, `SaveAsActivity` | 区域框选、无损像素内点长图拼接与静态光标擦除、仿 PixPin 屏幕贴图、悬浮窗命名保存 |
+| **截屏 / 长图 / 贴图** | `CropActivity`, `LongScreenshotManager`, `capture/StitchEngine`, `capture/LongShotBorderView`, `capture/AsyncResultHolder`, `PinOverlayManager`, `CaptureActionButton`, `SaveAsActivity` | 区域框选、无损像素内点长图拼接与静态光标擦除、渐进式合图、仿 PixPin 屏幕贴图、0ms 悬浮窗命名保存（含后台异步合成与取消自动释放） |
 | **图片遮挡与导出** | `RedactActivity`, `redact/{RedactCanvasView, RedactExporter, RedactTools, MaskAction, DockToolButton, SaveNameDialog, SaveNameStore}` | 裁剪/自适应遮框/涂鸦/高亮/马赛克/文字/选项印章画布、图顶来源栏合成、相册导出与双层 AI/系统分享 |
 | **OCR 路由与模型层** | `OcrRouter`, `ModelStore`, `OcrSettingsActivity`, `ModelManagerActivity`, `OcrHistoryStore`, `model/{OcrClient, ModelCatalog, ModelHealthTracker, ModelPricing, OcrTextUtils, PromptTemplates, BitmapBlankDetector, EncodedImage}` | 多渠道配置、原生 HTTP/SSE 调用、思考参数自愈重试、熔断降权、空白图检测与文本清洗 |
 | **核对浮窗 (`verify/`)** | `verify/{VerifyWindowHost, VerifyOverlayController, VerifyModelDrawer, VerifyPopupHelper, VerifyPhraseHelper, WordFlowLayout}` | 识别结果悬浮编辑、合并换行、常用语快捷拼接与复制、英文分词点选、原生 TTS（`TtsHelper`）、SSE 流式讲解、右侧模型抽屉与生词快编 |

@@ -32,6 +32,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.shuatidazi.app.capture.AsyncResultHolder;
 import com.shuatidazi.app.capture.LongShotBorderView;
 import com.shuatidazi.app.capture.StitchEngine;
 import com.shuatidazi.app.core.UiUtils;
@@ -2361,6 +2362,101 @@ public class LongScreenshotManager {
         });
     }
 
+    private static boolean containsBitmapRef(List<Bitmap> list, Bitmap target) {
+        if (list == null || target == null) return false;
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i) == target) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 在分配整张长图前提前释放 undo 历史帧、首尾锚点帧及检查点特征，大幅降低峰值内存抖动。 */
+    private void releaseNonStripBitmapsLocked() {
+        while (!undoStack.isEmpty()) {
+            UndoStep step = undoStack.pop();
+            if (step.restoredEdge != null && !step.restoredEdge.isRecycled()) {
+                step.restoredEdge.recycle();
+            }
+            if (step.prevEdgeFrame != null && !step.prevEdgeFrame.isRecycled()
+                    && !containsBitmapRef(strips, step.prevEdgeFrame)) {
+                step.prevEdgeFrame.recycle();
+            }
+        }
+        if (topFrame != null && !topFrame.isRecycled() && !containsBitmapRef(strips, topFrame)) {
+            topFrame.recycle();
+        }
+        if (bottomFrame != null && bottomFrame != topFrame && !bottomFrame.isRecycled()
+                && !containsBitmapRef(strips, bottomFrame)) {
+            bottomFrame.recycle();
+        }
+        topFrame = null;
+        topFeature = null;
+        bottomFrame = null;
+        bottomFeature = null;
+        lastUnalignedLumaGrid = null;
+        downCheckpoints.clear();
+        upCheckpoints.clear();
+    }
+
+    /** 渐进式拼接所有条带并在每段绘制后立即 recycle，避免同时保留完整原图集与目标大图。 */
+    private Bitmap stitchStripsIncrementally() throws Exception {
+        final int width;
+        final List<Bitmap> localStrips;
+        int actualHeight = 0;
+        synchronized (stitchLock) {
+            releaseNonStripBitmapsLocked();
+            if (strips.isEmpty() || frameWidth <= 0 || totalHeight <= 0) {
+                throw new Exception("无有效截图内容");
+            }
+            width = frameWidth;
+            localStrips = new ArrayList<>(strips.size());
+            for (Bitmap strip : strips) {
+                if (strip != null && !strip.isRecycled()) {
+                    localStrips.add(strip);
+                    actualHeight += strip.getHeight();
+                }
+            }
+            strips.clear();
+        }
+        if (actualHeight <= 0 || localStrips.isEmpty()) {
+            throw new Exception("无有效截图内容");
+        }
+        Bitmap finalBmp = null;
+        try {
+            finalBmp = Bitmap.createBitmap(width, actualHeight, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(finalBmp);
+            int y = 0;
+            for (int i = 0; i < localStrips.size(); i++) {
+                Bitmap strip = localStrips.get(i);
+                if (strip != null && !strip.isRecycled()) {
+                    int sh = strip.getHeight();
+                    canvas.drawBitmap(strip, 0, y, null);
+                    y += sh;
+                    strip.recycle();
+                }
+                localStrips.set(i, null);
+            }
+            return finalBmp;
+        } catch (Throwable t) {
+            if (finalBmp != null && !finalBmp.isRecycled()) {
+                finalBmp.recycle();
+            }
+            for (int i = 0; i < localStrips.size(); i++) {
+                Bitmap strip = localStrips.get(i);
+                if (strip != null && !strip.isRecycled()) {
+                    strip.recycle();
+                }
+                localStrips.set(i, null);
+            }
+            if (t instanceof Exception) {
+                throw (Exception) t;
+            }
+            throw new Exception("长截图合成失败: " + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName()), t);
+        }
+    }
+
     private void finishAndExport(int exportMode) {
         if (!active || finishing) return;
         finishing = true;
@@ -2379,6 +2475,31 @@ public class LongScreenshotManager {
         detachOverlays();
         if (hidDock) PhraseDockManager.setTemporarilyHidden(false);
 
+        if (exportMode == EXPORT_SAVE_AS) {
+            // 立即弹出命名保存悬浮窗，同时在后台并行渐进式合图
+            int estW = Math.max(0, frameWidth);
+            int estH = Math.max(0, totalHeight);
+            String sizeHint = (estW > 0 && estH > 0) ? (estW + " × " + estH) : null;
+            final AsyncResultHolder<Bitmap> holder = AsyncResultHolder.forBitmap();
+            SaveAsActivity.launchAsync(appCtx, sizeHint, holder);
+
+            stitchExecutor.execute(() -> {
+                try {
+                    if (holder.isCancelled()) {
+                        return;
+                    }
+                    Bitmap stitched = stitchStripsIncrementally();
+                    holder.complete(stitched);
+                } catch (Throwable t) {
+                    holder.fail(t);
+                } finally {
+                    cleanupBitmapsOnly();
+                    stitchExecutor.shutdown();
+                }
+            });
+            return;
+        }
+
         Toast.makeText(appCtx,
                 exportMode == EXPORT_SAVE_COPY ? "⏳ 正在保存并复制长截图..."
                         : exportMode == EXPORT_PIN ? "⏳ 正在生成置顶贴图..."
@@ -2394,31 +2515,11 @@ public class LongScreenshotManager {
             Uri savedUri = null;
             Exception error = null;
             try {
-                synchronized (stitchLock) {
-                    if (strips.isEmpty() || frameWidth <= 0 || totalHeight <= 0) {
-                        throw new Exception("无有效截图内容");
-                    }
-                    int actualHeight = 0;
-                    for (Bitmap strip : strips) {
-                        if (strip != null && !strip.isRecycled()) {
-                            actualHeight += strip.getHeight();
-                        }
-                    }
-                    if (actualHeight <= 0) throw new Exception("无有效截图内容");
-                    finalBmp = Bitmap.createBitmap(frameWidth, actualHeight, Bitmap.Config.ARGB_8888);
-                    Canvas canvas = new Canvas(finalBmp);
-                    int y = 0;
-                    for (Bitmap strip : strips) {
-                        if (strip != null && !strip.isRecycled()) {
-                            canvas.drawBitmap(strip, 0, y, null);
-                            y += strip.getHeight();
-                        }
-                    }
-                }
+                finalBmp = stitchStripsIncrementally();
 
-                if (exportMode == EXPORT_PIN || exportMode == EXPORT_SAVE_AS || exportMode == EXPORT_AI_PICK) {
+                if (exportMode == EXPORT_PIN || exportMode == EXPORT_AI_PICK) {
                     pinBmp = finalBmp;
-                    finalBmp = null; // 移交所有权给贴图、命名保存或 AI 选择页
+                    finalBmp = null; // 移交所有权给贴图或 AI 选择页
                 } else if (exportMode == EXPORT_SAVE_COPY || exportMode == EXPORT_AI || exportMode == EXPORT_SHARE) {
                     savedUri = RedactActivity.saveBitmapToGallery(appCtx, finalBmp);
                     if (savedUri == null) {
@@ -2457,12 +2558,6 @@ public class LongScreenshotManager {
                 if (exportMode == EXPORT_PIN) {
                     if (resultPinBmp != null && !resultPinBmp.isRecycled()) {
                         PinOverlayManager.pinBitmap(appCtx, resultPinBmp);
-                    }
-                    return;
-                }
-                if (exportMode == EXPORT_SAVE_AS) {
-                    if (resultPinBmp != null && !resultPinBmp.isRecycled()) {
-                        SaveAsActivity.launch(appCtx, resultPinBmp);
                     }
                     return;
                 }
@@ -2512,7 +2607,7 @@ public class LongScreenshotManager {
                 }
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 try {
-                    appCtx.startActivity(intent);
+                    ShortcutAccessibilityService.startActivityCompat(appCtx, intent);
                 } catch (Exception e) {
                     Toast.makeText(appCtx, "❌ 打开结果界面失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
                 }
