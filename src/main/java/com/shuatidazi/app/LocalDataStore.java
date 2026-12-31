@@ -648,11 +648,15 @@ public final class LocalDataStore {
         // 4.8 AI 速问最近对话记录
         root.put("chatSessions", ChatHistoryStore.toJsonArray(ctx));
 
+        // 4.9 自定义 AI 角色与提示词模板
+        root.put("prompts", PromptStore.toBackupJson(ctx));
+
         // 5. 快捷功能开关
         JSONObject prefs = new JSONObject();
         prefs.put("enableAltA", sp.getBoolean(MainActivity.KEY_ENABLE_ALT_A, true));
         prefs.put("enablePhraseDock", sp.getBoolean(MainActivity.KEY_ENABLE_PHRASE_DOCK, true));
-        prefs.put("hideFromRecents", sp.getBoolean(MainActivity.KEY_HIDE_FROM_RECENTS, true));
+        prefs.put("hideFromRecentsV2", sp.getBoolean(MainActivity.KEY_HIDE_FROM_RECENTS, false));
+        prefs.put("keepAliveFgs", sp.getBoolean(MainActivity.KEY_KEEP_ALIVE_FGS, true));
         root.put("prefs", prefs);
 
         return root.toString(2);
@@ -977,6 +981,12 @@ public final class LocalDataStore {
                 ChatHistoryStore.restoreFromJsonArray(ctx, chatArr);
             }
 
+            // 4.9 自定义 AI 角色与提示词模板（兼容旧版无 prompts 字段的备份）
+            JSONObject promptsObj = root.optJSONObject("prompts");
+            if (promptsObj != null) {
+                PromptStore.restoreFromBackupJson(ctx, promptsObj, false);
+            }
+
             // 5. 快捷开关
             JSONObject prefs = root.optJSONObject("prefs");
             if (prefs != null) {
@@ -986,11 +996,14 @@ public final class LocalDataStore {
                         .putBoolean(MainActivity.KEY_ENABLE_PHRASE_DOCK,
                                 prefs.optBoolean("enablePhraseDock", true))
                         .putBoolean(MainActivity.KEY_HIDE_FROM_RECENTS,
-                                prefs.optBoolean("hideFromRecents", true))
+                                prefs.optBoolean("hideFromRecentsV2", false))
+                        .putBoolean(MainActivity.KEY_KEEP_ALIVE_FGS,
+                                prefs.optBoolean("keepAliveFgs", true))
                         .apply();
             }
 
             PhraseDockManager.refreshIfVisible(ctx);
+            KeepAliveForegroundService.syncWithPreference(ctx);
             return true;
         } catch (Throwable ignored) {
             return false;

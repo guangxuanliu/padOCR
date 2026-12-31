@@ -6,6 +6,9 @@
     <!-- 无障碍看门狗：开机后重新注册定时检查；申请加入电池优化白名单以减少后台被杀 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 轻量前台常驻守护服务（Android 14 specialUse）：保持 Alt+Tab 可见的同时防误杀 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- 可选：仅当用户主动开启「艾宾浩斯每日定时通知」时在 Android 13+ 请求 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 本地数据持久化：卸载重装后自动从公共文档目录恢复配置与倒数日 -->
@@ -161,6 +164,12 @@
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation"
             android:theme="@style/AppTheme" />
+        <activity
+            android:name=".PromptManagerActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation"
+            android:theme="@style/AppTheme" />
         <receiver
             android:name=".CountdownWidgetProvider"
             android:label="倒数日 (2×2)"
@@ -249,8 +258,18 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="com.shuatidazi.app.A11Y_WATCHDOG" />
+                <action android:name="com.shuatidazi.app.A11Y_QUICK_RECOVER" />
             </intent-filter>
         </receiver>
+        <service
+            android:name=".KeepAliveForegroundService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="刷题辅助悬浮球、全局快捷键与久坐护脊计时后台守护" />
+        </service>
         <service
             android:name=".ShortcutAccessibilityService"
             android:label="@string/a11y_service_label"

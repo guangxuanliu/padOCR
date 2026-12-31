@@ -24,8 +24,13 @@ import com.shuatidazi.app.core.AppPrefs;
  */
 public final class A11yWatchdog {
     private static final String ACTION_CHECK = "com.shuatidazi.app.A11Y_WATCHDOG";
+    public static final String ACTION_QUICK_RECOVER = "com.shuatidazi.app.A11Y_QUICK_RECOVER";
+    private static final int REQ_CHECK = 7001;
+    private static final int REQ_QUICK = 7002;
     private static final long INTERVAL_MS = 15L * 60L * 1000L;
+    private static final long QUICK_DELAY_MS = 2200L;
     private static final long MIN_RESTART_GAP_MS = 60L * 1000L;
+    private static final long MIN_QUICK_RESTART_GAP_MS = 3L * 1000L;
     private static final String KEY_LAST_RESTART = "a11y_watchdog_last_restart";
 
     private A11yWatchdog() {}
@@ -42,9 +47,33 @@ public final class A11yWatchdog {
         }
     }
 
+    /** 任务卡片被划掉时调度一次 2.2 秒后的快速唤醒自恢复（无需精确闹钟权限）。 */
+    public static void scheduleQuickRecovery(Context ctx) {
+        if (ctx == null) return;
+        try {
+            Context app = ctx.getApplicationContext();
+            AlarmManager am = (AlarmManager) app.getSystemService(Context.ALARM_SERVICE);
+            if (am == null) return;
+            long triggerAt = SystemClock.elapsedRealtime() + QUICK_DELAY_MS;
+            PendingIntent pi = quickPendingIntent(app);
+            try {
+                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi);
+            } catch (Throwable inner) {
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static PendingIntent pendingIntent(Context app) {
         Intent i = new Intent(app, Receiver.class).setAction(ACTION_CHECK);
-        return PendingIntent.getBroadcast(app, 7001, i,
+        return PendingIntent.getBroadcast(app, REQ_CHECK, i,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private static PendingIntent quickPendingIntent(Context app) {
+        Intent i = new Intent(app, Receiver.class).setAction(ACTION_QUICK_RECOVER);
+        return PendingIntent.getBroadcast(app, REQ_QUICK, i,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
@@ -56,7 +85,7 @@ public final class A11yWatchdog {
         final Context app = ctx.getApplicationContext();
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             try {
-                checkNow(app);
+                checkNow(app, false);
             } finally {
                 if (afterCheck != null) afterCheck.run();
             }
@@ -67,14 +96,19 @@ public final class A11yWatchdog {
         checkSoon(ctx, null);
     }
 
-    private static void checkNow(Context app) {
+    private static void checkNow(Context app, boolean quickMode) {
         try {
+            PhraseDockManager.syncWithPreference(app);
+            if (quickMode) {
+                KeepAliveForegroundService.syncWithPreference(app);
+            }
             if (ShortcutAccessibilityService.isRunning()) return;
             if (!PermissionHelper.isA11yEnabled(app)) return; // 用户已主动关闭，不干预
             if (!PermissionHelper.canSelfEnable(app)) return; // 无 WRITE_SECURE_SETTINGS，无法自愈
             long now = System.currentTimeMillis();
             long last = AppPrefs.get(app).getLong(KEY_LAST_RESTART, 0L);
-            if (now - last < MIN_RESTART_GAP_MS) return;
+            long minGap = quickMode ? MIN_QUICK_RESTART_GAP_MS : MIN_RESTART_GAP_MS;
+            if (now - last < minGap) return;
             AppPrefs.get(app).edit().putLong(KEY_LAST_RESTART, now).apply();
             PermissionHelper.restartA11yService(app);
         } catch (Throwable ignored) {
@@ -94,9 +128,22 @@ public final class A11yWatchdog {
     public static final class Receiver extends BroadcastReceiver {
         @Override
         public void onReceive(Context context, Intent intent) {
-            schedule(context);
+            Context app = context.getApplicationContext();
+            schedule(app);
+            String action = intent == null ? "" : intent.getAction();
+            if (ACTION_QUICK_RECOVER.equals(action)) {
+                final PendingResult pr = goAsync();
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    try {
+                        checkNow(app, true);
+                    } finally {
+                        pr.finish();
+                    }
+                });
+                return;
+            }
             final PendingResult pr = goAsync();
-            checkSoon(context, pr::finish);
+            checkSoon(app, pr::finish);
         }
     }
 }

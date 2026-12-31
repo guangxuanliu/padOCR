@@ -56,6 +56,7 @@ public class AiChatActivity extends Activity {
     public static final String EXTRA_INITIAL_SOURCE = "chat_initial_source";
     public static final String EXTRA_INITIAL_EXPLAIN = "chat_initial_explain";
     public static final String EXTRA_INITIAL_SCENE = "chat_initial_scene";
+    public static final String EXTRA_INITIAL_SCENE_ID = "chat_initial_scene_id";
     public static final String EXTRA_INITIAL_ROUTE = "chat_initial_route";
 
     private static final int REQ_PICK_IMAGE = 6201;
@@ -63,6 +64,9 @@ public class AiChatActivity extends Activity {
 
     private OcrRouter.Config cfg;
     private OcrRouter.Route currentRoute;
+    private List<PromptStore.ChatSceneItem> scenes = new ArrayList<>();
+    private List<PromptStore.QuickPromptItem> quickPrompts = new ArrayList<>();
+    private String currentSceneId = "free";
     private int currentScene = PromptTemplates.CHAT_SCENE_FREE;
     private boolean fastMode = true;
 
@@ -97,6 +101,7 @@ public class AiChatActivity extends Activity {
         CrashReporter.install(this);
 
         cfg = OcrRouter.loadConfig(this);
+        reloadPromptConfigs();
         initRoute(getIntent() != null ? getIntent().getStringExtra(EXTRA_INITIAL_ROUTE) : null);
 
         LinearLayout root = new LinearLayout(this);
@@ -235,8 +240,17 @@ public class AiChatActivity extends Activity {
         btnPickImg.setPadding(dp(10), 0, dp(10), 0);
         btnPickImg.setOnClickListener(v -> launchImagePicker());
         LinearLayout.LayoutParams piLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
-        piLp.rightMargin = dp(8);
+        piLp.rightMargin = dp(6);
         inputRow.addView(btnPickImg, piLp);
+
+        Button btnQuickPrompt = UiKit.pillButton(this, "⚡", UiKit.amberSoftBg(this), UiKit.amberText(this), UiKit.amberSoftStroke(this));
+        btnQuickPrompt.setTextSize(14f);
+        btnQuickPrompt.setPadding(dp(9), 0, dp(9), 0);
+        btnQuickPrompt.setContentDescription("快捷指令");
+        btnQuickPrompt.setOnClickListener(v -> showQuickPromptPickerDialog());
+        LinearLayout.LayoutParams qpLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
+        qpLp.rightMargin = dp(8);
+        inputRow.addView(btnQuickPrompt, qpLp);
 
         etInput = UiKit.multilineInput(this, "输入问题，或发「你好」实测当前模型...", 1);
         etInput.setMaxLines(5);
@@ -281,6 +295,7 @@ public class AiChatActivity extends Activity {
     protected void onResume() {
         super.onResume();
         cfg = OcrRouter.loadConfig(this);
+        reloadPromptConfigs();
         if (currentRoute != null) {
             OcrRouter.Route refreshed = OcrRouter.findRouteByKey(currentRoute.routeKey, cfg);
             if (refreshed != null && cfg.isProviderReady(cfg.getProvider(refreshed.providerId)) && refreshed.supportsChat()) {
@@ -292,6 +307,25 @@ public class AiChatActivity extends Activity {
             initRoute(null);
         }
         refreshTopControls();
+        if (currentSession != null && currentSession.messages.isEmpty()) {
+            renderMessages();
+        }
+    }
+
+    private void reloadPromptConfigs() {
+        scenes = PromptStore.loadChatScenes(this);
+        quickPrompts = PromptStore.loadQuickPrompts(this);
+        PromptStore.ChatSceneItem active = PromptStore.findSceneById(scenes, currentSceneId);
+        if (active != null) {
+            currentSceneId = active.id;
+            currentScene = PromptStore.legacyIndexForSceneId(active.id);
+        }
+    }
+
+    private void openPromptManager(int tab) {
+        Intent i = new Intent(this, PromptManagerActivity.class);
+        i.putExtra(PromptManagerActivity.EXTRA_INITIAL_TAB, tab);
+        startActivity(i);
     }
 
     private void applyResponsiveWidth() {
@@ -333,23 +367,39 @@ public class AiChatActivity extends Activity {
 
     private void applyInitialFollowUpIntent(Intent intent) {
         if (intent == null) return;
-        int scene = intent.getIntExtra(EXTRA_INITIAL_SCENE, -1);
-        if (scene >= 0 && scene < PromptTemplates.CHAT_SCENE_NAMES.length) {
-            currentScene = scene;
-            currentSession.scene = scene;
+        String sceneIdExtra = intent.getStringExtra(EXTRA_INITIAL_SCENE_ID);
+        if (sceneIdExtra != null && !sceneIdExtra.trim().isEmpty()) {
+            PromptStore.ChatSceneItem matched = PromptStore.findSceneById(scenes, sceneIdExtra.trim());
+            if (matched != null) {
+                currentSceneId = matched.id;
+                currentScene = PromptStore.legacyIndexForSceneId(matched.id);
+                currentSession.scene = currentScene;
+            }
+        } else {
+            int scene = intent.getIntExtra(EXTRA_INITIAL_SCENE, -1);
+            if (scene >= 0 && scene < PromptTemplates.CHAT_SCENE_NAMES.length) {
+                String mappedId = PromptStore.sceneIdForLegacyIndex(scene);
+                PromptStore.ChatSceneItem matched = PromptStore.findSceneById(scenes, mappedId);
+                currentSceneId = matched != null ? matched.id : mappedId;
+                currentScene = scene;
+                currentSession.scene = scene;
+            }
         }
         String src = intent.getStringExtra(EXTRA_INITIAL_SOURCE);
         String exp = intent.getStringExtra(EXTRA_INITIAL_EXPLAIN);
         if (src != null && !src.trim().isEmpty()) {
             currentSession.messages.add(new ChatHistoryStore.ChatMsg("user", src.trim()));
-            if (exp != null && !exp.trim().isEmpty()) {
+            boolean hasExplain = (exp != null && !exp.trim().isEmpty());
+            if (hasExplain) {
                 String tag = currentRoute != null ? (currentRoute.providerName + " · " + currentRoute.shortLabel) : "AI 讲解";
                 currentSession.messages.add(new ChatHistoryStore.ChatMsg("assistant", exp.trim(), tag, false, false, 0L, ""));
+                etInput.setHint("继续追问这道题，比如：为什么不选 B？再举个易混例子...");
+            } else {
+                etInput.setHint("可直接点「发送」求解，或补充具体问题后再发...");
             }
             currentSession.title = ChatHistoryStore.deriveTitle(src);
             currentSession.updatedAt = System.currentTimeMillis();
             ChatHistoryStore.upsertSession(this, currentSession);
-            etInput.setHint("继续追问这道题，比如：为什么不选 B？再举个易混例子...");
         }
     }
 
@@ -408,21 +458,22 @@ public class AiChatActivity extends Activity {
 
     private void renderSceneChips() {
         sceneRow.removeAllViews();
-        for (int i = 0; i < PromptTemplates.CHAT_SCENE_NAMES.length; i++) {
-            final int sceneIdx = i;
-            boolean sel = (currentScene == sceneIdx);
+        for (int i = 0; i < scenes.size(); i++) {
+            final PromptStore.ChatSceneItem sc = scenes.get(i);
+            boolean sel = sc.id.equals(currentSceneId);
             Button b = UiKit.pillButton(
                     this,
-                    PromptTemplates.CHAT_SCENE_NAMES[i],
+                    sc.name,
                     sel ? UiKit.BLUE : UiKit.bgSurface(this),
                     sel ? "#FFFFFF" : UiKit.textSub(this),
                     sel ? null : UiKit.border(this));
             b.setTextSize(11f);
             b.setPadding(dp(10), 0, dp(10), 0);
             b.setOnClickListener(v -> {
-                if (currentScene == sceneIdx) return;
-                currentScene = sceneIdx;
-                if (currentSession != null) currentSession.scene = sceneIdx;
+                if (sc.id.equals(currentSceneId)) return;
+                currentSceneId = sc.id;
+                currentScene = PromptStore.legacyIndexForSceneId(sc.id);
+                if (currentSession != null) currentSession.scene = currentScene;
                 renderSceneChips();
                 refreshInputHint();
             });
@@ -431,20 +482,33 @@ public class AiChatActivity extends Activity {
             lp.rightMargin = dp(5);
             sceneRow.addView(b, lp);
         }
+
+        Button btnEditPrompts = UiKit.pillButton(
+                this, "⚙ 提示词", UiKit.bgSubtle(this), UiKit.textBody(this), UiKit.border(this));
+        btnEditPrompts.setTextSize(11f);
+        btnEditPrompts.setPadding(dp(9), 0, dp(9), 0);
+        btnEditPrompts.setOnClickListener(v -> openPromptManager(PromptManagerActivity.TAB_CHAT_SCENES));
+        sceneRow.addView(btnEditPrompts, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(27)));
     }
 
     private void refreshInputHint() {
-        if (currentScene == PromptTemplates.CHAT_SCENE_TRANSLATE) {
-            etInput.setHint("输入中文或英文，直接翻译并附重点术语...");
-        } else if (currentScene == PromptTemplates.CHAT_SCENE_POLISH) {
-            etInput.setHint("粘贴需要润色的申论句子、公文或英文段落...");
-        } else if (currentScene == PromptTemplates.CHAT_SCENE_CIVIL) {
-            etInput.setHint("输入行测题干、成语辨析或申论考点...");
-        } else if (currentScene == PromptTemplates.CHAT_SCENE_MEDICAL) {
-            etInput.setHint("输入医考病例题干、鉴别诊断或药物机制...");
+        if (hasUnansweredUserMessage()) {
+            etInput.setHint("可直接点「发送」求解，或补充具体问题后再发...");
+            return;
+        }
+        PromptStore.ChatSceneItem sc = PromptStore.findSceneById(scenes, currentSceneId);
+        if (sc != null && sc.hint != null && !sc.hint.trim().isEmpty()) {
+            etInput.setHint(sc.hint.trim());
         } else {
             etInput.setHint("输入问题，或发「你好」实测当前模型...");
         }
+    }
+
+    private boolean hasUnansweredUserMessage() {
+        if (currentSession == null || currentSession.messages.isEmpty()) return false;
+        ChatHistoryStore.ChatMsg last = currentSession.messages.get(currentSession.messages.size() - 1);
+        return "user".equals(last.role);
     }
 
     private void refreshSendButton() {
@@ -567,7 +631,8 @@ public class AiChatActivity extends Activity {
             return;
         }
         String text = etInput.getText().toString().trim();
-        if (text.isEmpty() && pendingImage == null) {
+        boolean canSendUnanswered = hasUnansweredUserMessage();
+        if (text.isEmpty() && pendingImage == null && !canSendUnanswered) {
             return;
         }
         if (currentRoute == null) {
@@ -588,6 +653,14 @@ public class AiChatActivity extends Activity {
                 Toast.makeText(this, "当前没有可用的多模态模型，请先配置支持识图的模型或移除图片", Toast.LENGTH_LONG).show();
                 return;
             }
+        }
+
+        if (text.isEmpty() && pendingImage == null && canSendUnanswered) {
+            currentSession.updatedAt = System.currentTimeMillis();
+            currentSession.routeKey = currentRoute.routeKey;
+            currentSession.scene = currentScene;
+            sendConversationToModel(currentRoute);
+            return;
         }
 
         EncodedImage attached = pendingImage;
@@ -639,7 +712,8 @@ public class AiChatActivity extends Activity {
             turns.add(new OcrClient.ChatTurn(m.role, m.text, sessionImages.get(i)));
         }
 
-        final String sysPrompt = PromptTemplates.systemPromptForChatScene(currentScene);
+        PromptStore.ChatSceneItem activeScene = PromptStore.findSceneById(scenes, currentSceneId);
+        final String sysPrompt = activeScene != null ? activeScene.systemPrompt : "";
         final boolean useFast = fastMode;
         final int mySeq = ++requestSeq;
         generating = true;
@@ -725,6 +799,106 @@ public class AiChatActivity extends Activity {
                 addAssistantBubble(msg, isLast);
             }
         }
+
+        // 从 OCR 原文直达且尚未发送求解时，提供一键提问胶囊条
+        if (!generating && hasUnansweredUserMessage()) {
+            renderUnansweredQuickActions();
+        }
+    }
+
+    private void renderUnansweredQuickActions() {
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(2), 0, dp(4));
+
+        Button btnSolve = UiKit.pillButton(
+                this, "🚀 直接发送求解", UiKit.BLUE, "#FFFFFF", null);
+        btnSolve.setTextSize(11.5f);
+        btnSolve.setOnClickListener(v -> {
+            etInput.setText("");
+            handleSendOrStop();
+        });
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+        sLp.rightMargin = dp(6);
+        row.addView(btnSolve, sLp);
+
+        Button btnAnalyze = UiKit.pillButton(
+                this, "📖 逐项解析考点", UiKit.blueSoftBg(this), UiKit.blueText(this), UiKit.blueSoftStroke(this));
+        btnAnalyze.setTextSize(11.5f);
+        btnAnalyze.setOnClickListener(v -> {
+            etInput.setText("请逐项解析这道题的考点、正确思路与易错干扰项。");
+            handleSendOrStop();
+        });
+        LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+        aLp.rightMargin = dp(6);
+        row.addView(btnAnalyze, aLp);
+
+        Button btnTranslate = UiKit.pillButton(
+                this, "🔤 翻译全文", UiKit.bgSurface(this), UiKit.textBody(this), UiKit.border(this));
+        btnTranslate.setTextSize(11.5f);
+        btnTranslate.setOnClickListener(v -> {
+            PromptStore.ChatSceneItem tr = PromptStore.findSceneById(scenes, "translate");
+            if (tr != null) {
+                currentSceneId = tr.id;
+                currentScene = PromptStore.legacyIndexForSceneId(tr.id);
+                refreshTopControls();
+            }
+            etInput.setText("请将上述内容准确翻译为自然流畅的简体中文，并附关键术语说明。");
+            handleSendOrStop();
+        });
+        row.addView(btnTranslate, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
+
+        hsv.addView(row);
+        msgContainer.addView(hsv, UiKit.matchWrap(this, 6));
+    }
+
+    private void applyQuickPrompt(PromptStore.QuickPromptItem item) {
+        if (item == null) return;
+        if (item.sceneId != null && !item.sceneId.trim().isEmpty()) {
+            PromptStore.ChatSceneItem sc = PromptStore.findSceneById(scenes, item.sceneId);
+            if (sc != null) {
+                currentSceneId = sc.id;
+                currentScene = PromptStore.legacyIndexForSceneId(sc.id);
+                if (currentSession != null) currentSession.scene = currentScene;
+            }
+        }
+        refreshTopControls();
+        if (item.autoSend) {
+            etInput.setText(item.content);
+            handleSendOrStop();
+        } else {
+            String existing = etInput.getText() == null ? "" : etInput.getText().toString();
+            String next = existing.trim().isEmpty() ? item.content : (item.content + existing);
+            etInput.setText(next);
+            etInput.setSelection(etInput.getText().length());
+            etInput.requestFocus();
+        }
+    }
+
+    private void showQuickPromptPickerDialog() {
+        quickPrompts = PromptStore.loadQuickPrompts(this);
+        String[] names = new String[quickPrompts.size() + 1];
+        String[] subs = new String[quickPrompts.size() + 1];
+        for (int i = 0; i < quickPrompts.size(); i++) {
+            PromptStore.QuickPromptItem qp = quickPrompts.get(i);
+            names[i] = qp.title + (qp.autoSend ? "（直发）" : "");
+            subs[i] = !qp.desc.isEmpty() ? qp.desc : qp.content.replaceAll("\\s+", " ").trim();
+        }
+        names[quickPrompts.size()] = "⚙ 管理快捷指令与提示词...";
+        subs[quickPrompts.size()] = "新增、编辑、排序或恢复默认指令";
+        UiKit.showOptionListDialog(this, "⚡ 插入快捷指令", names, subs, which -> {
+            if (which == quickPrompts.size()) {
+                openPromptManager(PromptManagerActivity.TAB_QUICK_PROMPTS);
+            } else {
+                applyQuickPrompt(quickPrompts.get(which));
+            }
+        });
     }
 
     private void renderEmptyWelcome() {
@@ -744,34 +918,33 @@ public class AiChatActivity extends Activity {
         sLp.bottomMargin = dp(18);
         wrap.addView(tvSub, sLp);
 
-        String[][] starters = {
-                {"⚡ 测活", "你好，请只回复「连通正常」四个字", "直接实测当前所选模型是否可用及响应耗时"},
-                {"🔤 英语翻译", "请把下面句子译成自然中文并标出重点生词：\n", "填入英文句子，适合四六级/本科/医学英语"},
-                {"✍️ 申论润色", "请帮我润色下面这段表述，更精炼规范：\n", "适合考公申论、公文写作与英文作文提分"},
-                {"🩺 医考鉴别", "请对比区分下面两个易混知识点并给一句口诀：\n", "适合执业/助理医师备考高频易混鉴别"}
-        };
-
-        for (final String[] st : starters) {
+        for (final PromptStore.QuickPromptItem item : quickPrompts) {
             LinearLayout card = UiKit.card(this);
             card.setPadding(dp(12), dp(10), dp(12), dp(10));
-            card.addView(UiKit.text(this, st[0], 13.5f, UiKit.textMain(this), true));
-            card.addView(UiKit.text(this, st[2], 11.5f, UiKit.textSub(this), false), UiKit.matchWrap(this, 2));
-            card.setOnClickListener(v -> {
-                if (st[0].contains("测活")) {
-                    etInput.setText(st[1]);
-                    handleSendOrStop();
-                } else {
-                    if (st[0].contains("翻译")) currentScene = PromptTemplates.CHAT_SCENE_TRANSLATE;
-                    else if (st[0].contains("润色")) currentScene = PromptTemplates.CHAT_SCENE_POLISH;
-                    else if (st[0].contains("医考")) currentScene = PromptTemplates.CHAT_SCENE_MEDICAL;
-                    refreshTopControls();
-                    etInput.setText(st[1]);
-                    etInput.setSelection(etInput.getText().length());
-                    etInput.requestFocus();
-                }
-            });
+            card.setBackground(UiKit.rippleBg(this,
+                    UiKit.rounded(this, UiKit.bgCard(this), 14, UiKit.border(this)), 14));
+            LinearLayout head = new LinearLayout(this);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.addView(UiKit.text(this, item.title, 13.5f, UiKit.textMain(this), true),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            head.addView(UiKit.text(this, item.autoSend ? "直发" : "填入", 10.5f,
+                    item.autoSend ? UiKit.greenText(this) : UiKit.textMuted(this), true));
+            card.addView(head);
+            String desc = !item.desc.isEmpty() ? item.desc : item.content.replaceAll("\\s+", " ").trim();
+            card.addView(UiKit.text(this, desc, 11.5f, UiKit.textSub(this), false), UiKit.matchWrap(this, 2));
+            card.setOnClickListener(v -> applyQuickPrompt(item));
             wrap.addView(card, UiKit.matchWrap(this, 8));
         }
+
+        Button btnManagePrompts = UiKit.pillButton(
+                this, "⚙ 编辑快捷指令与提示词 ›", UiKit.bgSubtle(this), UiKit.textBody(this), UiKit.border(this));
+        btnManagePrompts.setTextSize(12f);
+        btnManagePrompts.setOnClickListener(v -> openPromptManager(PromptManagerActivity.TAB_QUICK_PROMPTS));
+        LinearLayout.LayoutParams mpLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
+        mpLp.topMargin = dp(12);
+        wrap.addView(btnManagePrompts, mpLp);
 
         msgContainer.addView(wrap);
     }
@@ -1116,6 +1289,7 @@ public class AiChatActivity extends Activity {
                     currentSession = s;
                     if (s.scene >= 0 && s.scene < PromptTemplates.CHAT_SCENE_NAMES.length) {
                         currentScene = s.scene;
+                        currentSceneId = PromptStore.sceneIdForLegacyIndex(s.scene);
                     }
                     if (s.routeKey != null && !s.routeKey.isEmpty()) {
                         OcrRouter.Route r = OcrRouter.findRouteByKey(s.routeKey, cfg);

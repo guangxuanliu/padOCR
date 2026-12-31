@@ -491,6 +491,7 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         });
         mainHandler.post(() -> PhraseDockManager.syncWithPreference(getApplicationContext()));
         mainHandler.post(() -> HealthReminder.start(getApplicationContext()));
+        mainHandler.post(() -> KeepAliveForegroundService.syncWithPreference(getApplicationContext()));
     }
 
     @Override
@@ -534,6 +535,8 @@ public class ShortcutAccessibilityService extends AccessibilityService {
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
+        HealthReminder.flushStateIfStarted();
+        A11yWatchdog.scheduleQuickRecovery(getApplicationContext());
         A11yWatchdog.schedule(getApplicationContext());
         super.onTaskRemoved(rootIntent);
     }

@@ -42,14 +42,14 @@ public class HomeActivity extends Activity {
     private SharedPreferences sp;
     private Switch swAltA;
     private Switch swPhraseDock;
+    private Switch swKeepAlive;
     private Switch swHideRecents;
     private TextView tvToolHistorySub;
+    private TextView tvToolVocabSub;
     private TextView tvToolTimerSub;
     private TextView tvOcrMenuSub;
+    private TextView tvPromptMenuSub;
     private TextView tvPhraseMenuSub;
-    private TextView tvVocabMenuSub;
-    private TextView tvCountdownMenuSub;
-    private TextView tvReviewMenuSub;
     private boolean syncingUi = false;
     private boolean autoReboundTried = false;
     private int a11yPollCount = 0;
@@ -95,23 +95,12 @@ public class HomeActivity extends Activity {
         int pad = UiKit.dp(this, 16);
         body.setPadding(pad, UiKit.dp(this, 18), pad, UiKit.dp(this, 24));
 
-        // 标题 + 快捷键速查 + 快捷截屏入口（统一轻量矢量图标）
+        // 顶部标题栏：左侧品牌标题 + 右侧单一最高频动作「区域截屏」（快捷键入口统一归位至下方配置区）
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
         titleRow.addView(UiKit.text(this, "刷题搭子", 26, UiKit.textMain(this), true),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button btnShortcuts = UiKit.pillButton(
-                this, "快捷键", UiKit.bgCard(this), UiKit.textBody(this), UiKit.border(this));
-        btnShortcuts.setCompoundDrawables(
-                UiKit.inlineIconDrawable(this, UiKit.ICON_KEYBOARD, UiKit.textBody(this), 15), null, null, null);
-        btnShortcuts.setCompoundDrawablePadding(UiKit.dp(this, 5));
-        btnShortcuts.setOnClickListener(v -> AboutActivity.showShortcutsDialog(this));
-        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, UiKit.dp(this, 34));
-        scLp.rightMargin = UiKit.dp(this, 8);
-        titleRow.addView(btnShortcuts, scLp);
 
         Button btnQuickShot = UiKit.pillButton(
                 this, "区域截屏", UiKit.bluePillBg(this), UiKit.bluePillText(this), UiKit.blueSoftStroke(this));
@@ -127,21 +116,21 @@ public class HomeActivity extends Activity {
         permWizardContainer = new LinearLayout(this);
         permWizardContainer.setOrientation(LinearLayout.VERTICAL);
 
-        // 备考仪表盘容器
+        // 高频执行区 1：今日备考看板（点击各区直达倒数日 / 久坐统计 / 艾宾浩斯复习日历）
         dashboardContainer = new LinearLayout(this);
         dashboardContainer.setOrientation(LinearLayout.VERTICAL);
 
-        // 常用工具箱（2×2 快捷网格）
+        // 高频执行区 2：常用工具箱（3×2 快捷网格，聚合看板外的高频执行入口）
         LinearLayout toolboxCard = buildToolboxCard();
 
-        // 权限全部就绪后的紧凑可交互备份状态条
+        // 权限全部就绪后的紧凑可交互备份状态条（归位于低频配置区底部）
         permReadyContainer = new LinearLayout(this);
         permReadyContainer.setOrientation(LinearLayout.VERTICAL);
 
-        // 快捷开关卡片（统一使用现代 UiKit.toggle + 水波纹反馈）
+        // 低频配置区 1：核心快捷开关卡片
         LinearLayout toggles = UiKit.card(this);
         toggles.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 6));
-        toggles.addView(UiKit.text(this, "快捷功能", 14.5f, UiKit.textMain(this), true));
+        toggles.addView(UiKit.text(this, "核心快捷开关", 14.5f, UiKit.textMain(this), true));
         swAltA = UiKit.addSwitchRow(this, toggles, "键盘快捷键（截屏 · 常用语 · 纯文本粘贴）",
                 "Alt+A 截屏 · Alt+Q 常用语 · Ctrl+Shift+V 纯文本粘贴 · Alt+C 净化剪贴板",
                 sp.getBoolean(MainActivity.KEY_ENABLE_ALT_A, true),
@@ -152,23 +141,30 @@ public class HomeActivity extends Activity {
                 sp.getBoolean(MainActivity.KEY_ENABLE_PHRASE_DOCK, true),
                 checked -> onSwitchChanged(MainActivity.KEY_ENABLE_PHRASE_DOCK, checked, true));
         toggles.addView(UiKit.hairline(this, 0));
-        swHideRecents = UiKit.addSwitchRow(this, toggles, "后台多任务隐藏卡片",
-                "从最近任务列表隐藏，清理后台时不易误杀无障碍与悬浮球",
-                sp.getBoolean(MainActivity.KEY_HIDE_FROM_RECENTS, true),
+        swKeepAlive = UiKit.addSwitchRow(this, toggles, "后台常驻防杀守护",
+                "静音前台通知守护 + 误划卡片后自动重连恢复，提升后台存活率",
+                sp.getBoolean(MainActivity.KEY_KEEP_ALIVE_FGS, true),
+                checked -> onKeepAliveChanged(checked));
+        toggles.addView(UiKit.hairline(this, 0));
+        swHideRecents = UiKit.addSwitchRow(this, toggles, "隐藏多任务卡片",
+                "默认关闭以支持外接键盘 Alt+Tab 切屏（建议在多任务给卡片加锁防清）；开启后隐藏卡片但无法 Alt+Tab 切回",
+                sp.getBoolean(MainActivity.KEY_HIDE_FROM_RECENTS, false),
                 checked -> onHideRecentsChanged(checked));
 
-        // 功能入口卡片（统一纯 Canvas 矢量图标徽章 + 水波纹反馈 + 动态摘要）
+        // 低频配置区 2：模型与偏好设置（已消除与左侧看板和工具箱的全部重复项）
         LinearLayout menu = UiKit.card(this);
         menu.setPadding(UiKit.dp(this, 4), UiKit.dp(this, 4), UiKit.dp(this, 4), UiKit.dp(this, 4));
 
         View ocrRow = menuRow(UiKit.ICON_OCR, UiKit.blueSoftBg(this), UiKit.blueText(this),
-                "文字识别设置", "API Key 测速 · 快捷 AI 目标 · 译/释角色", OcrSettingsActivity.class);
+                "文字识别与模型渠道", "API Key 测速 · 模型排序 · 快捷 AI 目标", OcrSettingsActivity.class);
         tvOcrMenuSub = (TextView) ocrRow.getTag();
         menu.addView(ocrRow);
         menu.addView(divider());
 
-        menu.addView(menuRow(UiKit.ICON_SPARKLE, UiKit.amberSoftBg(this), UiKit.amberText(this),
-                "AI 速问", "多轮问答 · 翻译润色 · 实测模型连通性", AiChatActivity.class));
+        View promptRow = menuRow(UiKit.ICON_PROMPT_TUNE, UiKit.amberSoftBg(this), UiKit.amberText(this),
+                "AI 角色与提示词管理", "译/释角色 · 速问场景 · 快捷指令 · 一键恢复默认", PromptManagerActivity.class);
+        tvPromptMenuSub = (TextView) promptRow.getTag();
+        menu.addView(promptRow);
         menu.addView(divider());
 
         View phraseRow = menuRow(UiKit.ICON_CHAT_PHRASE, UiKit.violetSoftBg(this), UiKit.violetText(this),
@@ -177,58 +173,40 @@ public class HomeActivity extends Activity {
         menu.addView(phraseRow);
         menu.addView(divider());
 
-        View vocabRow = menuRow(UiKit.ICON_BOOK, UiKit.roseSoftBg(this), UiKit.roseText(this),
-                "生词速记本", "英语发音 · 遮挡自测 · 导出 CSV/Markdown", VocabActivity.class);
-        tvVocabMenuSub = (TextView) vocabRow.getTag();
-        menu.addView(vocabRow);
-        menu.addView(divider());
+        menu.addView(menuRow(UiKit.ICON_KEYBOARD, UiKit.bgSubtle(this), UiKit.textBody(this),
+                "快捷键速查与关于", "全局快捷键 · 触屏手势说明 · 版本信息", AboutActivity.class));
 
-        menu.addView(menuRow(UiKit.ICON_HEALTH_CLOCK, UiKit.greenSoftBg(this), UiKit.greenText(this),
-                "久坐提醒与掐表", "专注热力图 · 模块掐表预设 · 考场倒计时", HealthSettingsActivity.class));
-        menu.addView(divider());
-
-        View countdownRow = menuRow(UiKit.ICON_TARGET_CAL, UiKit.cyanSoftBg(this), UiKit.cyanText(this),
-                "倒数日", "星标主目标 · 备考进度 · 桌面小部件", CountdownActivity.class);
-        tvCountdownMenuSub = (TextView) countdownRow.getTag();
-        menu.addView(countdownRow);
-        menu.addView(divider());
-
-        View reviewRow = menuRow(UiKit.ICON_CURVE_CAL, UiKit.redSoftBg(this), UiKit.redText(this),
-                "艾宾浩斯复习", "曲线周期配置 · 模块备忘 · 每日提醒与桌面小部件", ReviewCalendarActivity.class);
-        tvReviewMenuSub = (TextView) reviewRow.getTag();
-        menu.addView(reviewRow);
-        menu.addView(divider());
-
-        menu.addView(menuRow(UiKit.ICON_INFO, UiKit.bgSubtle(this), UiKit.textBody(this),
-                "关于与快捷键", "快捷键速查 · 手势说明 · 版本信息", AboutActivity.class));
+        body.addView(permWizardContainer, UiKit.matchWrap(this, 12));
 
         if (twoCol) {
-            // 平板横屏/大屏均衡双栏：左栏仪表盘 + 工具箱 + 紧凑备份条，右栏开关 + 菜单
+            // 平板横屏/大屏双栏：左栏「高频执行 · 今日工作台」，右栏「快捷开关 · 模型与偏好设置」
             LinearLayout columns = new LinearLayout(this);
             columns.setOrientation(LinearLayout.HORIZONTAL);
 
             LinearLayout leftCol = new LinearLayout(this);
             leftCol.setOrientation(LinearLayout.VERTICAL);
-            leftCol.addView(permWizardContainer, UiKit.matchWrap(this, 0));
-            leftCol.addView(dashboardContainer, UiKit.matchWrap(this, 0));
+            leftCol.addView(sectionLabel("高频执行 · 今日工作台"), UiKit.matchWrap(this, 0));
+            leftCol.addView(dashboardContainer, UiKit.matchWrap(this, 6));
             leftCol.addView(toolboxCard, UiKit.matchWrap(this, 12));
-            leftCol.addView(permReadyContainer, UiKit.matchWrap(this, 12));
 
             LinearLayout rightCol = new LinearLayout(this);
             rightCol.setOrientation(LinearLayout.VERTICAL);
-            rightCol.addView(toggles, UiKit.matchWrap(this, 0));
+            rightCol.addView(sectionLabel("快捷开关 · 模型与偏好设置"), UiKit.matchWrap(this, 0));
+            rightCol.addView(toggles, UiKit.matchWrap(this, 6));
             rightCol.addView(menu, UiKit.matchWrap(this, 12));
+            rightCol.addView(permReadyContainer, UiKit.matchWrap(this, 12));
 
-            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.04f);
+            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f);
             lLp.rightMargin = UiKit.dp(this, 14);
             columns.addView(leftCol, lLp);
-            columns.addView(rightCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.96f));
+            columns.addView(rightCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f));
             body.addView(columns, UiKit.matchWrap(this, 14));
         } else {
-            body.addView(permWizardContainer, UiKit.matchWrap(this, 12));
-            body.addView(dashboardContainer, UiKit.matchWrap(this, 0));
+            body.addView(sectionLabel("高频执行 · 今日工作台"), UiKit.matchWrap(this, 10));
+            body.addView(dashboardContainer, UiKit.matchWrap(this, 6));
             body.addView(toolboxCard, UiKit.matchWrap(this, 12));
-            body.addView(toggles, UiKit.matchWrap(this, 12));
+            body.addView(sectionLabel("快捷开关 · 模型与偏好设置"), UiKit.matchWrap(this, 16));
+            body.addView(toggles, UiKit.matchWrap(this, 6));
             body.addView(menu, UiKit.matchWrap(this, 12));
             body.addView(permReadyContainer, UiKit.matchWrap(this, 12));
         }
@@ -238,11 +216,18 @@ public class HomeActivity extends Activity {
         MainActivity.showLastCrashIfAny(this);
     }
 
+    private TextView sectionLabel(String title) {
+        TextView tv = UiKit.text(this, title, 12f, UiKit.textMuted(this), true);
+        tv.setPadding(UiKit.dp(this, 4), 0, UiKit.dp(this, 4), 0);
+        return tv;
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         a11yPollCount = 0;
         UiKit.syncRecentsVisibility(this);
+        refreshToggleStates();
         refreshAllHomeSections();
 
         // 后台异步核验本地持久化文件（不阻塞首屏渲染）
@@ -266,6 +251,7 @@ public class HomeActivity extends Activity {
         }
 
         PhraseDockManager.syncWithPreference(getApplicationContext());
+        KeepAliveForegroundService.syncWithPreference(getApplicationContext());
         startLiveTicks();
     }
 
@@ -344,22 +330,33 @@ public class HomeActivity extends Activity {
         }
     }
 
+    private void onKeepAliveChanged(boolean checked) {
+        if (syncingUi) return;
+        sp.edit().putBoolean(MainActivity.KEY_KEEP_ALIVE_FGS, checked).apply();
+        KeepAliveForegroundService.syncWithPreference(getApplicationContext());
+        LocalDataStore.saveAsync(this);
+    }
+
     private void onHideRecentsChanged(boolean checked) {
         if (syncingUi) return;
         sp.edit().putBoolean(MainActivity.KEY_HIDE_FROM_RECENTS, checked).apply();
         UiKit.syncRecentsVisibility(this);
         LocalDataStore.saveAsync(this);
+        if (checked) {
+            Toast.makeText(this, "已隐藏多任务卡片（外接键盘 Alt+Tab 将无法切回本应用）", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void refreshToggleStates() {
         syncingUi = true;
         if (swAltA != null) swAltA.setChecked(sp.getBoolean(MainActivity.KEY_ENABLE_ALT_A, true));
         if (swPhraseDock != null) swPhraseDock.setChecked(sp.getBoolean(MainActivity.KEY_ENABLE_PHRASE_DOCK, true));
-        if (swHideRecents != null) swHideRecents.setChecked(sp.getBoolean(MainActivity.KEY_HIDE_FROM_RECENTS, true));
+        if (swKeepAlive != null) swKeepAlive.setChecked(sp.getBoolean(MainActivity.KEY_KEEP_ALIVE_FGS, true));
+        if (swHideRecents != null) swHideRecents.setChecked(sp.getBoolean(MainActivity.KEY_HIDE_FROM_RECENTS, false));
         syncingUi = false;
     }
 
-    // ---------------- 常用工具箱（2×2） ----------------
+    // ---------------- 常用工具箱（3×2） ----------------
 
     private LinearLayout buildToolboxCard() {
         LinearLayout card = UiKit.card(this);
@@ -391,17 +388,32 @@ public class HomeActivity extends Activity {
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
 
+        View tAiChat = buildToolTile(UiKit.ICON_SPARKLE, UiKit.amberSoftBg(this), UiKit.amberText(this),
+                "AI 速问", "多轮问答 · 实测模型连通性", v -> startActivity(new Intent(this, AiChatActivity.class)));
+        LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        aLp.rightMargin = UiKit.dp(this, 8);
+        row2.addView(tAiChat, aLp);
+
+        View tVocab = buildToolTile(UiKit.ICON_BOOK, UiKit.roseSoftBg(this), UiKit.roseText(this),
+                "生词速记本", "英语发音 · 遮挡自测 · 导出", v -> startActivity(new Intent(this, VocabActivity.class)));
+        tvToolVocabSub = (TextView) tVocab.getTag();
+        row2.addView(tVocab, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        card.addView(row2, UiKit.matchWrap(this, 8));
+
+        LinearLayout row3 = new LinearLayout(this);
+        row3.setOrientation(LinearLayout.HORIZONTAL);
+
         View tClean = buildToolTile(UiKit.ICON_CLEAN, UiKit.greenSoftBg(this), UiKit.greenText(this),
                 "净化剪贴板", "去重复公式与 PDF 来源", v -> ClipboardCleanActivity.cleanCurrentClipboardNow(this, false));
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         cLp.rightMargin = UiKit.dp(this, 8);
-        row2.addView(tClean, cLp);
+        row3.addView(tClean, cLp);
 
-        View tTimer = buildToolTile(UiKit.ICON_STOPWATCH, UiKit.amberSoftBg(this), UiKit.amberText(this),
+        View tTimer = buildToolTile(UiKit.ICON_STOPWATCH, UiKit.cyanSoftBg(this), UiKit.cyanText(this),
                 "行测模块掐表", "资料 · 言语 · 判断 · 秒表", v -> showModuleTimerQuickDialog());
         tvToolTimerSub = (TextView) tTimer.getTag();
-        row2.addView(tTimer, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        card.addView(row2, UiKit.matchWrap(this, 8));
+        row3.addView(tTimer, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        card.addView(row3, UiKit.matchWrap(this, 8));
 
         return card;
     }
@@ -471,6 +483,17 @@ public class HomeActivity extends Activity {
                 tvToolHistorySub.setTextColor(Color.parseColor(UiKit.textSub(this)));
             }
         }
+        if (tvToolVocabSub != null) {
+            int total = VocabStore.countTotal(this);
+            if (total > 0) {
+                int learning = VocabStore.countLearning(this);
+                tvToolVocabSub.setText("待复习 " + learning + " 词 · 共 " + total + " 词");
+                tvToolVocabSub.setTextColor(Color.parseColor(UiKit.roseText(this)));
+            } else {
+                tvToolVocabSub.setText("英语发音 · 遮挡自测 · 导出");
+                tvToolVocabSub.setTextColor(Color.parseColor(UiKit.textSub(this)));
+            }
+        }
         refreshTimerTileText();
     }
 
@@ -478,7 +501,7 @@ public class HomeActivity extends Activity {
         if (tvToolTimerSub == null) return;
         if (ModuleTimerManager.isActive()) {
             tvToolTimerSub.setText(ModuleTimerManager.getDetailStatus());
-            tvToolTimerSub.setTextColor(Color.parseColor(UiKit.amberText(this)));
+            tvToolTimerSub.setTextColor(Color.parseColor(UiKit.cyanText(this)));
         } else {
             tvToolTimerSub.setText("资料 · 言语 · 判断 · 秒表");
             tvToolTimerSub.setTextColor(Color.parseColor(UiKit.textSub(this)));
@@ -551,7 +574,6 @@ public class HomeActivity extends Activity {
             } else {
                 boolean autoFallback = sp.getBoolean(MainActivity.KEY_AUTO_FALLBACK, true);
                 List<OcrRouter.Route> cands = OcrRouter.buildCandidateRoutes(cfg, autoFallback);
-                String roleShort = OcrRouter.getExplainRoleShort(OcrRouter.loadExplainRole(this));
                 if (cands.isEmpty()) {
                     tvOcrMenuSub.setText("⚠️ 当前无可用识图模型 · 点击检查渠道配置");
                     tvOcrMenuSub.setTextColor(Color.parseColor(UiKit.amberText(this)));
@@ -560,48 +582,22 @@ public class HomeActivity extends Activity {
                     int backups = Math.max(0, cands.size() - 1);
                     tvOcrMenuSub.setText("主力 " + primary
                             + (backups > 0 ? " · 备用 " + backups + " 条" : "")
-                            + " · 角色：" + roleShort);
+                            + " · API Key 与模型排序");
                     tvOcrMenuSub.setTextColor(Color.parseColor(UiKit.textSub(this)));
                 }
             }
         }
 
+        if (tvPromptMenuSub != null) {
+            String roleShort = OcrRouter.getExplainRoleShort(this, OcrRouter.loadExplainRole(this));
+            int sceneCount = PromptStore.loadChatScenes(this).size();
+            int quickCount = PromptStore.loadQuickPrompts(this).size();
+            tvPromptMenuSub.setText("当前角色：" + roleShort + " · " + sceneCount + " 个场景 · " + quickCount + " 条指令");
+        }
+
         if (tvPhraseMenuSub != null) {
             int count = PhraseStore.load(this).size();
             tvPhraseMenuSub.setText("已存 " + count + " 条 · 悬浮球与 Alt+Q 键盘快捷唤出");
-        }
-
-        if (tvVocabMenuSub != null) {
-            int total = VocabStore.countTotal(this);
-            if (total > 0) {
-                int learning = VocabStore.countLearning(this);
-                tvVocabMenuSub.setText("待复习 " + learning + " 词 · 共 " + total + " 词 · 遮挡自测与导出");
-            } else {
-                tvVocabMenuSub.setText("英语发音 · 遮挡自测 · 导出 CSV/Markdown");
-            }
-        }
-
-        if (tvCountdownMenuSub != null) {
-            int count = CountdownStore.load(this).size();
-            if (count > 0) {
-                tvCountdownMenuSub.setText("共 " + count + " 个目标节点 · 2×1 / 2×2 / 4×2 桌面小部件");
-            } else {
-                tvCountdownMenuSub.setText("星标主目标 · 备考进度 · 桌面小部件");
-            }
-        }
-
-        if (tvReviewMenuSub != null) {
-            ReviewCalendarStore.Config revCfg = ReviewCalendarStore.loadConfig(this);
-            if (revCfg.showOnHome) {
-                tvReviewMenuSub.setText("曲线周期配置 · 模块备忘 · 每日提醒与桌面小部件");
-            } else {
-                List<EbbinghausCalendar.ReviewDateEntry> entries = ReviewCalendarStore.todayReviewDates(this);
-                if (entries.isEmpty()) {
-                    tvReviewMenuSub.setText("今天是本轮起点 · 明天起按曲线提示回看日期");
-                } else {
-                    tvReviewMenuSub.setText("今日回看：" + EbbinghausCalendar.formatSummaryLine(entries, " · "));
-                }
-            }
         }
     }
 
@@ -896,6 +892,23 @@ public class HomeActivity extends Activity {
                 }
             }
             card.addView(revWrap);
+        } else {
+            View revSep = UiKit.hairline(this, 0);
+            LinearLayout.LayoutParams rSepLp = (LinearLayout.LayoutParams) revSep.getLayoutParams();
+            rSepLp.topMargin = UiKit.dp(this, 10);
+            rSepLp.bottomMargin = UiKit.dp(this, 6);
+            card.addView(revSep);
+
+            LinearLayout revCompact = new LinearLayout(this);
+            revCompact.setOrientation(LinearLayout.HORIZONTAL);
+            revCompact.setGravity(Gravity.CENTER_VERTICAL);
+            revCompact.setPadding(UiKit.dp(this, 4), UiKit.dp(this, 4), UiKit.dp(this, 4), UiKit.dp(this, 2));
+            revCompact.setBackground(UiKit.rippleBg(this, null, 10));
+            revCompact.setOnClickListener(v -> startActivity(new Intent(this, ReviewCalendarActivity.class)));
+            revCompact.addView(UiKit.text(this, "📅 艾宾浩斯复习日历（已折叠今日摘要）", 12.5f, UiKit.textSub(this), false),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            revCompact.addView(UiKit.text(this, "设置 ›", 12f, UiKit.blueText(this), true));
+            card.addView(revCompact);
         }
 
         dashboardContainer.addView(card);

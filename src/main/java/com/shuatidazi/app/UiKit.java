@@ -101,7 +101,7 @@ public final class UiKit {
         if (act == null) return;
         try {
             boolean hide = act.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
-                    .getBoolean(MainActivity.KEY_HIDE_FROM_RECENTS, true);
+                    .getBoolean(MainActivity.KEY_HIDE_FROM_RECENTS, false);
             ActivityManager am = (ActivityManager) act.getSystemService(Context.ACTIVITY_SERVICE);
             if (am == null) return;
             int myTaskId = act.getTaskId();
@@ -741,6 +741,9 @@ public final class UiKit {
     public static final int ICON_KEYBOARD = 13;
     public static final int ICON_CROP_SHOT = 14;
     public static final int ICON_SHIELD_OK = 15;
+    public static final int ICON_PROMPT_TUNE = 16;
+    public static final int ICON_SHARE = 17;
+    public static final int ICON_COPY = 18;
 
     /** 带圆角柔和底色的矢量图标徽章（固定宽高 sizeDp × sizeDp）。 */
     public static View iconBadge(final Context ctx, final int iconType, String bgHex,
@@ -1019,6 +1022,52 @@ public final class UiKit {
                 check.lineTo(cx - r * 0.06f, cy + r * 0.30f);
                 check.lineTo(cx + r * 0.36f, cy - r * 0.22f);
                 c.drawPath(check, s);
+                break;
+            }
+            case ICON_PROMPT_TUNE: {
+                float y1 = cy - r * 0.56f;
+                float y2 = cy;
+                float y3 = cy + r * 0.56f;
+                float xL = cx - r * 0.92f;
+                float xR = cx + r * 0.92f;
+                float kr = Math.max(sw * 0.72f, r * 0.22f);
+                float k1 = cx - r * 0.28f;
+                float k2 = cx + r * 0.34f;
+                float k3 = cx - r * 0.14f;
+                c.drawLine(xL, y1, k1 - kr, y1, s);
+                c.drawLine(k1 + kr, y1, xR, y1, s);
+                c.drawCircle(k1, y1, kr, s);
+                c.drawLine(xL, y2, k2 - kr, y2, s);
+                c.drawLine(k2 + kr, y2, xR, y2, s);
+                c.drawCircle(k2, y2, kr, s);
+                c.drawLine(xL, y3, k3 - kr, y3, s);
+                c.drawLine(k3 + kr, y3, xR, y3, s);
+                c.drawCircle(k3, y3, kr, s);
+                break;
+            }
+            case ICON_SHARE: {
+                float nr = Math.max(sw * 0.65f, r * 0.22f);
+                float lx = cx - r * 0.62f;
+                float rx = cx + r * 0.60f;
+                float ty = cy - r * 0.58f;
+                float by = cy + r * 0.58f;
+                c.drawLine(lx, cy, rx, ty, s);
+                c.drawLine(lx, cy, rx, by, s);
+                c.drawCircle(lx, cy, nr, f);
+                c.drawCircle(rx, ty, nr, f);
+                c.drawCircle(rx, by, nr, f);
+                break;
+            }
+            case ICON_COPY: {
+                RectF front = new RectF(cx - r * 0.42f, cy - r * 0.42f, cx + r * 0.88f, cy + r * 0.88f);
+                c.drawRoundRect(front, r * 0.20f, r * 0.20f, s);
+                Path back = new Path();
+                back.moveTo(cx - r * 0.42f, cy + r * 0.42f);
+                back.lineTo(cx - r * 0.86f, cy + r * 0.42f);
+                back.lineTo(cx - r * 0.86f, cy - r * 0.86f);
+                back.lineTo(cx + r * 0.42f, cy - r * 0.86f);
+                back.lineTo(cx + r * 0.42f, cy - r * 0.42f);
+                c.drawPath(back, s);
                 break;
             }
             default:

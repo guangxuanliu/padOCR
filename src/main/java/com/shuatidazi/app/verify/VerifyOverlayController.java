@@ -38,6 +38,7 @@ import com.shuatidazi.app.OcrRouter;
 import com.shuatidazi.app.OcrSettingsActivity;
 import com.shuatidazi.app.PhraseManagerActivity;
 import com.shuatidazi.app.PhraseStore;
+import com.shuatidazi.app.PromptManagerActivity;
 import com.shuatidazi.app.TtsHelper;
 import com.shuatidazi.app.UiKit;
 import com.shuatidazi.app.VocabActivity;
@@ -121,6 +122,7 @@ public final class VerifyOverlayController {
     private TextView minimizedPill;
     private LinearLayout header;
     private TextView tvModelChip;
+    private Button btnMergeLines;
     private Button btnHistory;
     private Button btnRoleChip;
     private LinearLayout englishGroup;
@@ -142,9 +144,8 @@ public final class VerifyOverlayController {
     private LinearLayout explainPanel;
     private ScrollView explainScroll;
     private TextView tvExplainMode;
-    private Button btnExplainRoleSwitch;
-    private Button btnSaveExplainVocab;
     private TextView tvExplain;
+    private int lastExplainMode = OcrRouter.EXPLAIN_MODE_GENERAL;
     private View phraseBarDivider;
     private LinearLayout phraseBar;
     private Button btnAllPhrases;
@@ -157,8 +158,15 @@ public final class VerifyOverlayController {
     private LinearLayout popupFooterSlot;
     private VerifyPopupHelper.PopupSlots popupSlots;
     private TextView tvCount;
+    private String lastCountStatus = "已复制";
+    private int lastCountLen = 0;
+    private int footerTier = -1;
     private Button btnExplain;
     private Button btnAiStudio;
+    private Button btnAiChat;
+    private Button btnShare;
+    private Button btnCopyOnly;
+    private Button btnFooterMore;
     private View resizeGrip;
 
     public VerifyOverlayController(
@@ -467,7 +475,7 @@ public final class VerifyOverlayController {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(10), dp(5), dp(10), dp(5));
 
-        Button btnMergeLines = makeSubPill("¶ 合并换行", overlayNeutralPillBg(), UiKit.textBody(ctx), overlayNeutralPillStroke());
+        btnMergeLines = makeSubPill("¶ 合并换行", overlayNeutralPillBg(), UiKit.textBody(ctx), overlayNeutralPillStroke());
         btnMergeLines.setOnClickListener(v -> {
             clearEditorFocus();
             String merged = OcrRouter.mergeLineBreaks(etResult.getText().toString());
@@ -477,7 +485,7 @@ public final class VerifyOverlayController {
             suppressTextWatcher = false;
             lastSyncedText = merged;
             textModified = false;
-            if (tvCount != null) tvCount.setText(merged.length() + " 字 · 已复制");
+            updateCountLabel(merged.length(), "已复制");
             if (tapWordMode) rebuildTapWordChips();
             syncAppliedPhrasesWithText(merged);
             refreshPhrases();
@@ -508,7 +516,7 @@ public final class VerifyOverlayController {
         btnHistory.setOnClickListener(v -> toggleHistoryPopup());
         addWithRightMargin(bar, btnHistory, 6, 26);
 
-        btnRoleChip = makeSubPill("🎭 " + OcrRouter.getExplainRoleShort(currentRole) + " ▾",
+        btnRoleChip = makeSubPill("🎭 " + OcrRouter.getExplainRoleShort(ctx, currentRole) + " ▾",
                 UiKit.greenSoftBg(ctx), UiKit.greenText(ctx), UiKit.greenSoftStroke(ctx));
         btnRoleChip.setOnClickListener(v -> toggleRolePicker());
         addWithRightMargin(bar, btnRoleChip, 6, 26);
@@ -752,30 +760,22 @@ public final class VerifyOverlayController {
         topBar.setBackgroundColor(Color.parseColor(overlayChromeBg()));
 
         tvExplainMode = UiKit.text(ctx, "AI 讲解", 12f, UiKit.greenText(ctx), true);
+        tvExplainMode.setSingleLine(true);
+        tvExplainMode.setEllipsize(TextUtils.TruncateAt.END);
         topBar.addView(tvExplainMode, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        btnExplainRoleSwitch = UiKit.pillButton(ctx, "🎭 " + OcrRouter.getExplainRoleShort(currentRole) + " ▾",
+        Button btnRetryExplain = UiKit.pillButton(ctx, "↻ 重讲",
                 UiKit.greenSoftBg(ctx), UiKit.greenText(ctx), UiKit.greenSoftStroke(ctx));
-        btnExplainRoleSwitch.setTextSize(11f);
-        btnExplainRoleSwitch.setOnClickListener(v -> toggleRolePicker());
-        addWithRightMargin(topBar, btnExplainRoleSwitch, 6, 25);
-
-        btnSaveExplainVocab = UiKit.pillButton(ctx, "+ 生词本", UiKit.amberSoftBg(ctx), UiKit.amberText(ctx), UiKit.amberSoftStroke(ctx));
-        btnSaveExplainVocab.setTextSize(11f);
-        btnSaveExplainVocab.setOnClickListener(this::handleVocabClick);
-        btnSaveExplainVocab.setOnLongClickListener(v -> {
-            showVocabQuickEditor(getVocabCandidateWord());
-            return true;
-        });
-        addWithRightMargin(topBar, btnSaveExplainVocab, 6, 25);
-
-        Button btnFollowUp = UiKit.pillButton(ctx, "追问", UiKit.blueSoftBg(ctx), UiKit.blueText(ctx), UiKit.blueSoftStroke(ctx));
-        btnFollowUp.setTextSize(11f);
-        btnFollowUp.setOnClickListener(v -> openFollowUpChat());
-        addWithRightMargin(topBar, btnFollowUp, 6, 25);
+        btnRetryExplain.setTextSize(11f);
+        btnRetryExplain.setPadding(dp(9), 0, dp(9), 0);
+        btnRetryExplain.setOnClickListener(v -> launchStreamingExplain(
+                lastExplainMode,
+                lastExplainSource.trim().isEmpty() ? null : lastExplainSource));
+        addWithRightMargin(topBar, btnRetryExplain, 6, 25);
 
         Button btnCopyExplain = UiKit.pillButton(ctx, "复制解析", overlayNeutralPillBg(), UiKit.textBody(ctx), overlayNeutralPillStroke());
         btnCopyExplain.setTextSize(11f);
+        btnCopyExplain.setPadding(dp(9), 0, dp(9), 0);
         btnCopyExplain.setOnClickListener(v -> {
             String txt = tvExplain.getText().toString().trim();
             if (!txt.isEmpty()) UiUtils.copyText(ctx, txt, "已复制解析内容");
@@ -990,9 +990,7 @@ public final class VerifyOverlayController {
         suppressTextWatcher = false;
         lastSyncedText = newText;
         textModified = false;
-        if (tvCount != null) {
-            tvCount.setText(newText.length() + " 字 · " + statusSuffix);
-        }
+        updateCountLabel(newText.length(), statusSuffix);
         UiUtils.copyText(ctx, newText.trim(), toastMsg);
         refreshPhrases();
     }
@@ -1072,9 +1070,7 @@ public final class VerifyOverlayController {
         suppressTextWatcher = false;
         lastSyncedText = prev;
         textModified = false;
-        if (tvCount != null) {
-            tvCount.setText(prev.length() + " 字 · 已撤回并复制");
-        }
+        updateCountLabel(prev.length(), "已撤回并复制");
         UiUtils.copyText(ctx, prev.trim(), "已撤回常用语并复制");
         refreshPhrases();
     }
@@ -1207,18 +1203,37 @@ public final class VerifyOverlayController {
         float r = Math.max(dp(10), dp(14) - Math.max(2, Math.round(ctx.getResources().getDisplayMetrics().density * 1.5f)));
         card.addView(overlayDivider());
 
-        LinearLayout footer = new LinearLayout(ctx);
+        LinearLayout footer = new LinearLayout(ctx) {
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int mode = MeasureSpec.getMode(widthMeasureSpec);
+                if (mode != MeasureSpec.UNSPECIFIED) {
+                    int innerAvail = Math.max(0, MeasureSpec.getSize(widthMeasureSpec) - getPaddingLeft() - getPaddingRight());
+                    int fullW = estimateFooterButtonsWidth(VerifyFooterHelper.TIER_FULL);
+                    int compactW = estimateFooterButtonsWidth(VerifyFooterHelper.TIER_COMPACT_ICONS);
+                    int nextTier = VerifyFooterHelper.selectTier(
+                            innerAvail, fullW, dp(72), compactW, dp(32));
+                    if (nextTier != footerTier) {
+                        applyFooterTier(nextTier);
+                    }
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            }
+        };
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setGravity(Gravity.CENTER_VERTICAL);
-        footer.setPadding(dp(12), dp(7), dp(4), dp(7));
+        footer.setPadding(dp(10), dp(7), dp(4), dp(7));
         GradientDrawable footerBg = new GradientDrawable();
         footerBg.setColor(Color.parseColor(overlayChromeBg()));
         footerBg.setCornerRadii(new float[]{0, 0, 0, 0, r, r, r, r});
         footer.setBackground(footerBg);
 
-        tvCount = UiKit.text(ctx, initialText.length() + " 字 · 已复制", 11.5f,
+        lastCountLen = initialText.length();
+        lastCountStatus = "已复制";
+        tvCount = UiKit.text(ctx, lastCountLen + " 字 · 已复制", 11.5f,
                 dark ? UiKit.textMuted(ctx) : "#475569", false);
         tvCount.setSingleLine(true);
+        tvCount.setEllipsize(TextUtils.TruncateAt.END);
         footer.addView(tvCount, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         etResult.addTextChangedListener(new TextWatcher() {
@@ -1229,7 +1244,7 @@ public final class VerifyOverlayController {
                 String txt = s == null ? "" : s.toString();
                 if (!suppressTextWatcher) {
                     textModified = !txt.equals(lastSyncedText);
-                    tvCount.setText(txt.length() + (textModified ? " 字 · 已修改" : " 字 · 已复制"));
+                    updateCountLabel(txt.length(), textModified ? "已修改" : "已复制");
                 }
                 englishGroup.setVisibility(TtsHelper.containsEnglishWord(txt) ? View.VISIBLE : View.GONE);
                 int prevApplied = appliedPhraseContents.size();
@@ -1242,8 +1257,11 @@ public final class VerifyOverlayController {
         });
 
         btnExplain = UiKit.pillButton(ctx, "译/释", UiKit.greenSoftBg(ctx), UiKit.greenText(ctx), UiKit.greenSoftStroke(ctx));
-        btnExplain.setTextSize(12f);
+        btnExplain.setTextSize(11.5f);
         btnExplain.setSingleLine(true);
+        btnExplain.setMinWidth(0);
+        btnExplain.setMinimumWidth(0);
+        btnExplain.setPadding(dp(10), 0, dp(10), 0);
         btnExplain.setOnClickListener(v -> {
             if (explainShowing) {
                 exitExplainView();
@@ -1251,11 +1269,16 @@ public final class VerifyOverlayController {
                 launchStreamingExplain(OcrRouter.EXPLAIN_MODE_GENERAL, null);
             }
         });
-        addWithRightMargin(footer, btnExplain, 6, 32);
+        addWithRightMargin(footer, btnExplain, 5, 32);
 
         btnAiStudio = UiKit.pillButton(ctx, currentAiTarget.label + " ▾", UiKit.BLUE, "#FFFFFF", null);
-        btnAiStudio.setTextSize(12f);
+        btnAiStudio.setTextSize(11.5f);
         btnAiStudio.setSingleLine(true);
+        btnAiStudio.setMinWidth(0);
+        btnAiStudio.setMinimumWidth(0);
+        btnAiStudio.setMaxWidth(dp(136));
+        btnAiStudio.setEllipsize(TextUtils.TruncateAt.END);
+        btnAiStudio.setPadding(dp(11), 0, dp(11), 0);
         btnAiStudio.setOnClickListener(v -> {
             String edited = etResult.getText().toString().trim();
             UiUtils.copyText(ctx, edited, null);
@@ -1266,39 +1289,186 @@ public final class VerifyOverlayController {
             showAiTargetPicker();
             return true;
         });
-        addWithRightMargin(footer, btnAiStudio, 6, 32);
+        addWithRightMargin(footer, btnAiStudio, 5, 32);
 
-        Button btnShare = UiKit.pillButton(ctx, "分享", overlayNeutralPillBg(), UiKit.textBody(ctx), overlayNeutralPillStroke());
-        btnShare.setTextSize(12f);
+        btnAiChat = UiKit.pillButton(ctx, "AI 对话",
+                UiKit.blueSoftBg(ctx), UiKit.blueText(ctx), UiKit.blueSoftStroke(ctx));
+        btnAiChat.setTextSize(11.5f);
+        btnAiChat.setSingleLine(true);
+        btnAiChat.setMinWidth(0);
+        btnAiChat.setMinimumWidth(0);
+        btnAiChat.setPadding(dp(10), 0, dp(10), 0);
+        btnAiChat.setOnClickListener(v -> openFollowUpChat());
+        addWithRightMargin(footer, btnAiChat, 5, 32);
+
+        btnShare = UiKit.pillButton(ctx, "分享", overlayNeutralPillBg(), UiKit.textBody(ctx), overlayNeutralPillStroke());
+        btnShare.setTextSize(11.5f);
         btnShare.setSingleLine(true);
-        btnShare.setOnClickListener(v -> {
-            String edited = etResult.getText().toString().trim();
-            UiUtils.copyText(ctx, edited, null);
-            Intent share = new Intent(Intent.ACTION_SEND);
-            share.setType("text/plain");
-            share.putExtra(Intent.EXTRA_TEXT, edited);
-            Intent chooser = Intent.createChooser(share, "分享题目");
-            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(chooser);
-            closeWindow();
-        });
-        addWithRightMargin(footer, btnShare, 6, 32);
+        btnShare.setMinWidth(0);
+        btnShare.setMinimumWidth(0);
+        btnShare.setContentDescription("系统分享");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) btnShare.setTooltipText("系统分享");
+        btnShare.setOnClickListener(v -> launchSystemShare());
+        addWithRightMargin(footer, btnShare, 5, 32);
 
-        Button btnCopyOnly = UiKit.pillButton(ctx, "复制",
-                UiKit.bluePillBg(ctx), UiKit.bluePillText(ctx), UiKit.blueSoftStroke(ctx));
-        btnCopyOnly.setTextSize(12f);
+        btnCopyOnly = UiKit.pillButton(ctx, "复制", overlayNeutralPillBg(), UiKit.textBody(ctx), overlayNeutralPillStroke());
+        btnCopyOnly.setTextSize(11.5f);
         btnCopyOnly.setSingleLine(true);
-        btnCopyOnly.setOnClickListener(v -> {
-            UiUtils.copyText(ctx, etResult.getText().toString().trim(), "已复制到剪贴板");
-            closeWindow();
-        });
-        addWithRightMargin(footer, btnCopyOnly, 2, 32);
+        btnCopyOnly.setMinWidth(0);
+        btnCopyOnly.setMinimumWidth(0);
+        btnCopyOnly.setContentDescription("复制全文并关闭");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) btnCopyOnly.setTooltipText("复制全文");
+        btnCopyOnly.setOnClickListener(v -> copyTextAndClose());
+        addWithRightMargin(footer, btnCopyOnly, 3, 32);
+
+        btnFooterMore = UiKit.pillButton(ctx, "⋯", overlayNeutralPillBg(), UiKit.textBody(ctx), overlayNeutralPillStroke());
+        btnFooterMore.setTextSize(13f);
+        btnFooterMore.setSingleLine(true);
+        btnFooterMore.setMinWidth(0);
+        btnFooterMore.setMinimumWidth(0);
+        btnFooterMore.setPadding(0, 0, 0, 0);
+        btnFooterMore.setContentDescription("更多操作");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) btnFooterMore.setTooltipText("更多操作");
+        btnFooterMore.setVisibility(View.GONE);
+        btnFooterMore.setOnClickListener(v -> showFooterMorePopup());
+        LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(dp(30), dp(30));
+        moreLp.rightMargin = dp(2);
+        footer.addView(btnFooterMore, moreLp);
 
         resizeGrip = UiKit.createResizeGripView(ctx);
-        footer.addView(resizeGrip, new LinearLayout.LayoutParams(dp(26), dp(32)));
+        footer.addView(resizeGrip, new LinearLayout.LayoutParams(dp(24), dp(32)));
 
+        applyFooterTier(VerifyFooterHelper.TIER_FULL);
         card.addView(footer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private int estimateFooterButtonsWidth(int tier) {
+        int explainW = estimateTextPillWidth(btnExplain, explainShowing ? "返回原文" : "译/释", 10);
+        String aiLabel = currentAiTarget.label + " ▾";
+        int aiStudioW = Math.min(dp(136), estimateTextPillWidth(btnAiStudio, aiLabel, 11));
+        int aiChatW = estimateTextPillWidth(btnAiChat, explainShowing ? "追问" : "AI 对话", 10);
+        int gripW = dp(24);
+        int margins = dp(5) * 4 + dp(3);
+        if (tier == VerifyFooterHelper.TIER_FULL) {
+            int shareW = estimateTextPillWidth(btnShare, "分享", 9);
+            int copyW = estimateTextPillWidth(btnCopyOnly, "复制", 9);
+            return explainW + aiStudioW + aiChatW + shareW + copyW + gripW + margins + dp(5);
+        }
+        return explainW + aiStudioW + aiChatW + dp(30) + dp(30) + gripW + margins + dp(5);
+    }
+
+    private int estimateTextPillWidth(Button btn, String text, int padHorizontalDp) {
+        if (btn == null) return dp(48);
+        String safe = text == null ? "" : text;
+        float textW = btn.getPaint().measureText(safe);
+        return (int) Math.ceil(textW) + dp(padHorizontalDp) * 2 + dp(2);
+    }
+
+    private void applyFooterTier(int tier) {
+        footerTier = tier;
+        boolean iconLowFreq = (tier >= VerifyFooterHelper.TIER_COMPACT_ICONS);
+        boolean overflowShare = (tier == VerifyFooterHelper.TIER_OVERFLOW_SHARE);
+
+        if (btnShare != null) {
+            if (overflowShare) {
+                btnShare.setVisibility(View.GONE);
+            } else {
+                btnShare.setVisibility(View.VISIBLE);
+                LinearLayout.LayoutParams sLp = (LinearLayout.LayoutParams) btnShare.getLayoutParams();
+                if (iconLowFreq) {
+                    sLp.width = dp(30);
+                    sLp.height = dp(30);
+                    btnShare.setText("");
+                    int iconPx = dp(14);
+                    int padH = Math.max(0, (dp(30) - iconPx) / 2);
+                    btnShare.setPadding(padH, 0, padH, 0);
+                    btnShare.setCompoundDrawablePadding(0);
+                    btnShare.setCompoundDrawables(
+                            UiKit.inlineIconDrawable(ctx, UiKit.ICON_SHARE, UiKit.textBody(ctx), 14), null, null, null);
+                } else {
+                    sLp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                    sLp.height = dp(32);
+                    btnShare.setCompoundDrawables(null, null, null, null);
+                    btnShare.setPadding(dp(9), 0, dp(9), 0);
+                    btnShare.setText("分享");
+                }
+                btnShare.setLayoutParams(sLp);
+            }
+        }
+
+        if (btnCopyOnly != null) {
+            LinearLayout.LayoutParams cLp = (LinearLayout.LayoutParams) btnCopyOnly.getLayoutParams();
+            if (iconLowFreq) {
+                cLp.width = dp(30);
+                cLp.height = dp(30);
+                btnCopyOnly.setText("");
+                int iconPx = dp(14);
+                int padH = Math.max(0, (dp(30) - iconPx) / 2);
+                btnCopyOnly.setPadding(padH, 0, padH, 0);
+                btnCopyOnly.setCompoundDrawablePadding(0);
+                btnCopyOnly.setCompoundDrawables(
+                        UiKit.inlineIconDrawable(ctx, UiKit.ICON_COPY, UiKit.textBody(ctx), 14), null, null, null);
+            } else {
+                cLp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                cLp.height = dp(32);
+                btnCopyOnly.setCompoundDrawables(null, null, null, null);
+                btnCopyOnly.setPadding(dp(9), 0, dp(9), 0);
+                btnCopyOnly.setText("复制");
+            }
+            btnCopyOnly.setLayoutParams(cLp);
+        }
+
+        if (btnFooterMore != null) {
+            btnFooterMore.setVisibility(overflowShare ? View.VISIBLE : View.GONE);
+        }
+
+        if (tvCount != null) {
+            tvCount.setVisibility(overflowShare ? View.GONE : View.VISIBLE);
+            tvCount.setText(VerifyFooterHelper.formatCountText(lastCountLen, lastCountStatus, tier));
+        }
+    }
+
+    private void updateCountLabel(int charCount, String statusSuffix) {
+        lastCountLen = Math.max(0, charCount);
+        if (statusSuffix != null && !statusSuffix.isEmpty()) {
+            lastCountStatus = statusSuffix;
+        }
+        if (tvCount != null) {
+            int activeTier = footerTier >= 0 ? footerTier : VerifyFooterHelper.TIER_FULL;
+            tvCount.setText(VerifyFooterHelper.formatCountText(lastCountLen, lastCountStatus, activeTier));
+        }
+    }
+
+    private void launchSystemShare() {
+        String edited = etResult.getText().toString().trim();
+        UiUtils.copyText(ctx, edited, null);
+        Intent share = new Intent(Intent.ACTION_SEND);
+        share.setType("text/plain");
+        share.putExtra(Intent.EXTRA_TEXT, edited);
+        Intent chooser = Intent.createChooser(share, "分享题目");
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ctx.startActivity(chooser);
+        closeWindow();
+    }
+
+    private void copyTextAndClose() {
+        UiUtils.copyText(ctx, etResult.getText().toString().trim(), "已复制到剪贴板");
+        closeWindow();
+    }
+
+    private void showFooterMorePopup() {
+        clearEditorFocus();
+        if (popupOverlay.getVisibility() == View.VISIBLE && "footer_more".equals(activePopupTag)) {
+            hidePopupOverlay();
+            return;
+        }
+        modelDrawer.hide();
+        VerifyPopupHelper.populateFooterMore(
+                ctx, popupSlots, this::hidePopupOverlay,
+                this::launchSystemShare,
+                this::copyTextAndClose);
+        showPopupOverlay("footer_more");
     }
 
     private void onModelPickedFromDrawer(ModelStore.ProviderConfig prov, OcrRouter.Route targetRoute) {
@@ -1349,7 +1519,7 @@ public final class VerifyOverlayController {
                     suppressTextWatcher = false;
                     lastSyncedText = cleaned;
                     textModified = false;
-                    if (tvCount != null) tvCount.setText(cleaned.length() + " 字 · 已复制");
+                    updateCountLabel(cleaned.length(), "已复制");
                     OcrHistoryStore.updateLatest(cleaned, targetRoute.shortLabel, targetRoute.routeKey);
                     if (tapWordMode) rebuildTapWordChips();
                     resetPhraseTracking();
@@ -1419,15 +1589,17 @@ public final class VerifyOverlayController {
         }
         final OcrRouter.Route chosenRoute = route;
         final int role = currentRole;
+        lastExplainMode = mode;
         String modeTitle = mode == OcrRouter.EXPLAIN_MODE_VOCAB ? "📖 词汇与词根精讲"
                 : (mode == OcrRouter.EXPLAIN_MODE_SENTENCE ? "🧩 长难句结构拆解"
-                : ("✨ " + OcrRouter.getExplainRoleName(role)));
+                : ("✨ " + OcrRouter.getExplainRoleName(ctx, role)));
         tvExplainMode.setText(modeTitle + " · " + chosenRoute.shortLabel);
         lastExplainSource = src;
         lastExplainResult = "";
 
         explaining = true;
         explainShowing = true;
+        if (btnMergeLines != null) btnMergeLines.setVisibility(View.GONE);
         etResult.setVisibility(View.GONE);
         tapWordScroll.setVisibility(View.GONE);
         explainPanel.setVisibility(View.VISIBLE);
@@ -1435,6 +1607,7 @@ public final class VerifyOverlayController {
         tvExplain.setText("⏳ 正在流式生成...");
         if (explainScroll != null) explainScroll.scrollTo(0, 0);
         btnExplain.setText("返回原文");
+        if (btnAiChat != null) btnAiChat.setText("追问");
         refreshVocabButtons();
 
         AppExecutors.runNetwork(() -> {
@@ -1526,6 +1699,7 @@ public final class VerifyOverlayController {
         }
         explainShowing = false;
         explainPanel.setVisibility(View.GONE);
+        if (btnMergeLines != null) btnMergeLines.setVisibility(View.VISIBLE);
         if (tapWordMode) {
             tapWordScroll.setVisibility(View.VISIBLE);
             etResult.setVisibility(View.GONE);
@@ -1535,6 +1709,7 @@ public final class VerifyOverlayController {
         }
         updatePhraseBarVisibility();
         btnExplain.setText("译/释");
+        if (btnAiChat != null) btnAiChat.setText("AI 对话");
         refreshVocabButtons();
     }
 
@@ -1679,7 +1854,6 @@ public final class VerifyOverlayController {
         }
 
         applyPillStyle(btnAddVocab, mainLabel, bg, fg, stroke);
-        applyPillStyle(btnSaveExplainVocab, mainLabel, bg, fg, stroke);
         applyPillStyle(btnTapVocab, tapLabel, bg, fg, stroke);
         btnTapVocab.setVisibility(selectedTokenIndices.isEmpty() ? View.GONE : View.VISIBLE);
     }
@@ -1828,7 +2002,7 @@ public final class VerifyOverlayController {
                     suppressTextWatcher = false;
                     lastSyncedText = text;
                     textModified = false;
-                    if (tvCount != null) tvCount.setText(text.length() + " 字 · 已复制");
+                    updateCountLabel(text.length(), "已复制");
                     UiUtils.copyText(ctx, text, null);
                     if (tapWordMode) rebuildTapWordChips();
                     resetPhraseTracking();
@@ -1845,18 +2019,30 @@ public final class VerifyOverlayController {
             return;
         }
         modelDrawer.hide();
-        VerifyPopupHelper.populateRolePicker(ctx, popupSlots, currentRole, this::hidePopupOverlay, rIdx -> {
-            currentRole = rIdx;
-            OcrRouter.saveExplainRole(ctx, rIdx);
-            String chipLabel = "🎭 " + OcrRouter.getExplainRoleShort(rIdx) + " ▾";
-            btnRoleChip.setText(chipLabel);
-            btnExplainRoleSwitch.setText(chipLabel);
-            if (explainShowing) {
-                launchStreamingExplain(OcrRouter.EXPLAIN_MODE_GENERAL, null);
-            } else {
-                Toast.makeText(ctx, "已切换为「" + OcrRouter.getExplainRoleName(rIdx) + "」", Toast.LENGTH_SHORT).show();
-            }
-        });
+        VerifyPopupHelper.populateRolePicker(
+                ctx, popupSlots, currentRole, this::hidePopupOverlay,
+                rIdx -> {
+                    currentRole = rIdx;
+                    OcrRouter.saveExplainRole(ctx, rIdx);
+                    String chipLabel = "🎭 " + OcrRouter.getExplainRoleShort(ctx, rIdx) + " ▾";
+                    btnRoleChip.setText(chipLabel);
+                    if (explainShowing) {
+                        launchStreamingExplain(OcrRouter.EXPLAIN_MODE_GENERAL, null);
+                    } else {
+                        Toast.makeText(ctx, "已切换为「" + OcrRouter.getExplainRoleName(ctx, rIdx) + "」", Toast.LENGTH_SHORT).show();
+                    }
+                },
+                () -> {
+                    try {
+                        Intent i = new Intent(ctx, PromptManagerActivity.class);
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        i.putExtra(PromptManagerActivity.EXTRA_INITIAL_TAB,
+                                PromptManagerActivity.TAB_EXPLAIN_ROLES);
+                        ctx.startActivity(i);
+                    } catch (Throwable ignored) {
+                    }
+                    closeWindow();
+                });
         showPopupOverlay("role");
     }
 
@@ -1931,20 +2117,35 @@ public final class VerifyOverlayController {
     }
 
     private void openFollowUpChat() {
-        String src = !lastExplainSource.trim().isEmpty()
-                ? lastExplainSource.trim()
-                : (etResult != null ? etResult.getText().toString().trim() : "");
-        String exp = !lastExplainResult.trim().isEmpty()
-                ? lastExplainResult.trim()
-                : (tvExplain != null ? tvExplain.getText().toString().trim() : "");
-        if (exp.startsWith("⏳")) exp = "";
-        int scene = PromptTemplates.CHAT_SCENE_FREE;
-        if (currentRole == OcrRouter.EXPLAIN_ROLE_MEDICAL) {
-            scene = PromptTemplates.CHAT_SCENE_MEDICAL;
-        } else if (currentRole == OcrRouter.EXPLAIN_ROLE_CIVIL) {
-            scene = PromptTemplates.CHAT_SCENE_CIVIL;
-        } else if (currentRole == OcrRouter.EXPLAIN_ROLE_LANGUAGE) {
-            scene = PromptTemplates.CHAT_SCENE_TRANSLATE;
+        syncEditedTextIfNeeded(false);
+        String src;
+        String exp;
+        int scene;
+        String sceneId;
+        if (explainShowing) {
+            src = !lastExplainSource.trim().isEmpty()
+                    ? lastExplainSource.trim()
+                    : (etResult != null ? etResult.getText().toString().trim() : "");
+            exp = !lastExplainResult.trim().isEmpty()
+                    ? lastExplainResult.trim()
+                    : (tvExplain != null ? tvExplain.getText().toString().trim() : "");
+            if (exp.startsWith("⏳")) exp = "";
+            if (currentRole == OcrRouter.EXPLAIN_ROLE_MEDICAL) {
+                scene = PromptTemplates.CHAT_SCENE_MEDICAL;
+                sceneId = "medical";
+            } else if (currentRole == OcrRouter.EXPLAIN_ROLE_CIVIL) {
+                scene = PromptTemplates.CHAT_SCENE_CIVIL;
+                sceneId = "civil";
+            } else {
+                // 修复语言角色追问被错误映射为翻译场景导致中文追问被译成英文的问题
+                scene = PromptTemplates.CHAT_SCENE_FREE;
+                sceneId = "free";
+            }
+        } else {
+            src = getSelectedOrAll();
+            exp = "";
+            scene = PromptTemplates.CHAT_SCENE_FREE;
+            sceneId = "free";
         }
         try {
             Intent i = new Intent(ctx, AiChatActivity.class);
@@ -1952,6 +2153,7 @@ public final class VerifyOverlayController {
             i.putExtra(AiChatActivity.EXTRA_INITIAL_SOURCE, src);
             i.putExtra(AiChatActivity.EXTRA_INITIAL_EXPLAIN, exp);
             i.putExtra(AiChatActivity.EXTRA_INITIAL_SCENE, scene);
+            i.putExtra(AiChatActivity.EXTRA_INITIAL_SCENE_ID, sceneId);
             if (currentRouteKey != null && !currentRouteKey.isEmpty()) {
                 i.putExtra(AiChatActivity.EXTRA_INITIAL_ROUTE, currentRouteKey);
             }
@@ -2029,9 +2231,7 @@ public final class VerifyOverlayController {
             com.shuatidazi.app.PhraseDockManager.refreshHistoryShortcut();
             UiUtils.copyText(ctx, trimmed, showToast ? "已同步修改到剪贴板" : null);
         }
-        if (tvCount != null) {
-            tvCount.setText(raw.length() + " 字 · 已复制");
-        }
+        updateCountLabel(raw.length(), "已复制");
     }
 
     private void confirmCopyAndClose() {
@@ -2074,7 +2274,7 @@ public final class VerifyOverlayController {
         statusBarH = UiUtils.getStatusBarHeight(ctx);
 
         int peek = dp(44);
-        int sw = UiUtils.clamp(savedExpandedBounds[2], dp(300), screenW - dp(12));
+        int sw = UiUtils.clamp(savedExpandedBounds[2], dp(260), screenW - dp(12));
         int sh = UiUtils.clamp(savedExpandedBounds[3], dp(220), screenH - statusBarH - dp(16));
         int sx = UiUtils.clamp(savedExpandedBounds[0], -sw + peek, screenW - peek);
         int sy = UiUtils.clamp(savedExpandedBounds[1], statusBarH, screenH - dp(42));
@@ -2094,7 +2294,7 @@ public final class VerifyOverlayController {
                     Math.max(statusBarH + dp(4), screenH - pillH - dp(16)));
             controller.update(targetX, targetY, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         } else {
-            int nw = UiUtils.clamp(controller.getWidth(), dp(300), screenW - dp(12));
+            int nw = UiUtils.clamp(controller.getWidth(), dp(260), screenW - dp(12));
             int nh = UiUtils.clamp(controller.getHeight(), dp(220), screenH - statusBarH - dp(16));
             int nx = UiUtils.clamp(controller.getX(), -nw + peek, screenW - peek);
             int ny = UiUtils.clamp(controller.getY(), statusBarH, screenH - dp(42));
@@ -2306,7 +2506,7 @@ public final class VerifyOverlayController {
                         startH = controller.getHeight();
                         return true;
                     case MotionEvent.ACTION_MOVE:
-                        int nw = UiUtils.clamp(startW + Math.round(event.getRawX() - startRawX), dp(300), screenW - dp(12));
+                        int nw = UiUtils.clamp(startW + Math.round(event.getRawX() - startRawX), dp(260), screenW - dp(12));
                         int nh = UiUtils.clamp(startH + Math.round(event.getRawY() - startRawY), dp(220), screenH - statusBarH - dp(16));
                         controller.update(controller.getX(), controller.getY(), nw, nh);
                         return true;

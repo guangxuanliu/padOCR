@@ -70,7 +70,7 @@ public final class VerifyWindowHost {
         SharedPreferences sp = AppPrefs.get(hostActivity);
         int savedW = sp.getInt(prefix + "w", -1);
         int savedH = sp.getInt(prefix + "h", -1);
-        int initW = (savedW > 0) ? UiUtils.clamp(savedW, UiUtils.dp(hostActivity, 300), screenW - UiUtils.dp(hostActivity, 12)) : defW;
+        int initW = (savedW > 0) ? UiUtils.clamp(savedW, UiUtils.dp(hostActivity, 260), screenW - UiUtils.dp(hostActivity, 12)) : defW;
         int initH = (savedH > 0) ? UiUtils.clamp(savedH, UiUtils.dp(hostActivity, 240), screenH - statusBarH - UiUtils.dp(hostActivity, 16)) : defH;
         int initX = (savedW > 0)
                 ? UiUtils.clamp(sp.getInt(prefix + "x", defX), -initW / 3, screenW - UiUtils.dp(hostActivity, 100))

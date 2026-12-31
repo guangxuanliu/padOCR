@@ -176,6 +176,21 @@ public final class OcrClient {
             AtomicReference<HttpURLConnection> activeConnRef,
             OcrRouter.CancelCheck cancelCheck,
             OcrRouter.StreamCallback callback) throws Exception {
+        return callChatCompletionsExplainStream(
+                text, mode, role, null, endpoint, route, apiKey, activeConnRef, cancelCheck, callback);
+    }
+
+    public static String callChatCompletionsExplainStream(
+            String text,
+            int mode,
+            int role,
+            String customTemplate,
+            String endpoint,
+            OcrRouter.Route route,
+            String apiKey,
+            AtomicReference<HttpURLConnection> activeConnRef,
+            OcrRouter.CancelCheck cancelCheck,
+            OcrRouter.StreamCallback callback) throws Exception {
 
         JSONObject payload = new JSONObject();
         payload.put("model", route.modelId);
@@ -185,10 +200,15 @@ public final class OcrClient {
 
         String injectedThinkingKey = applyThinkingParams(payload, route);
 
+        String template = (mode == PromptTemplates.EXPLAIN_MODE_GENERAL
+                && customTemplate != null && !customTemplate.trim().isEmpty())
+                ? customTemplate
+                : PromptTemplates.promptForExplain(mode, role);
+
         JSONArray messages = new JSONArray();
         JSONObject userMsg = new JSONObject();
         userMsg.put("role", "user");
-        userMsg.put("content", PromptTemplates.promptForExplain(mode, role) + text);
+        userMsg.put("content", PromptTemplates.formatExplainUserContent(template, text));
         messages.put(userMsg);
         payload.put("messages", messages);
 
@@ -197,7 +217,7 @@ public final class OcrClient {
                 activeConnRef, cancelCheck, true, callback, true, false);
     }
 
-    /** 多轮流式对话接口（供 AI 速问使用，支持图文、快答/深思切换、自愈与健康度记录）。 */
+    /** 多轮流式对话接口（供 AI 速问使用，支持图文、快答/深思切换、连续 user 消息自动合并、自愈与健康度记录）。 */
     public static String callChatCompletionsConversationStream(
             List<ChatTurn> turns,
             String systemPrompt,
@@ -240,10 +260,37 @@ public final class OcrClient {
             messages.put(sysMsg);
         }
         if (turns != null) {
+            JSONObject prevUserObj = null;
             for (ChatTurn t : turns) {
                 if (t == null) continue;
                 boolean turnHasImg = t.image != null && t.image.bytes != null && t.image.bytes.length > 0;
                 if (t.text.trim().isEmpty() && !turnHasImg) continue;
+                if ("user".equals(t.role) && prevUserObj != null && !turnHasImg) {
+                    // 合并相邻 user 消息（例如从 OCR 原文直达后追加具体问题），兼容 DeepSeek R1 等严格交替协议
+                    Object prevContent = prevUserObj.opt("content");
+                    if (prevContent instanceof String) {
+                        prevUserObj.put("content", ((String) prevContent) + "\n\n" + t.text);
+                        continue;
+                    } else if (prevContent instanceof JSONArray) {
+                        JSONArray arr = (JSONArray) prevContent;
+                        boolean appended = false;
+                        for (int k = arr.length() - 1; k >= 0; k--) {
+                            JSONObject part = arr.optJSONObject(k);
+                            if (part != null && "text".equals(part.optString("type"))) {
+                                part.put("text", part.optString("text", "") + "\n\n" + t.text);
+                                appended = true;
+                                break;
+                            }
+                        }
+                        if (!appended) {
+                            JSONObject txtPart = new JSONObject();
+                            txtPart.put("type", "text");
+                            txtPart.put("text", t.text);
+                            arr.put(txtPart);
+                        }
+                        continue;
+                    }
+                }
                 JSONObject mObj = new JSONObject();
                 mObj.put("role", t.role);
                 if (turnHasImg && "user".equals(t.role)) {
@@ -265,6 +312,7 @@ public final class OcrClient {
                     mObj.put("content", t.text);
                 }
                 messages.put(mObj);
+                prevUserObj = "user".equals(t.role) ? mObj : null;
             }
         }
         payload.put("messages", messages);

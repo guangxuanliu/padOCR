@@ -32,12 +32,6 @@ import java.util.function.Consumer;
  * 核对浮窗通用弹出浮层内容渲染器（最近识别历史 / AI 角色选择 / 快捷跳转 AI / 生词快编 / 常用语拼接）。
  */
 final class VerifyPopupHelper {
-    private static final String[] ROLE_DESCS = {
-            "中英文翻译 · 生词音标例句 · 成语近义词",
-            "提炼病例题眼 · 首选诊断机制 · 易混鉴别与口诀",
-            "言语语境切入 · 成语侧重搭配 · 逻辑设错陷阱"
-    };
-
     static final class PopupSlots {
         final LinearLayout header;
         final LinearLayout body;
@@ -130,7 +124,8 @@ final class VerifyPopupHelper {
             PopupSlots slots,
             int currentRole,
             Runnable onHide,
-            java.util.function.IntConsumer onRoleSelected) {
+            java.util.function.IntConsumer onRoleSelected,
+            Runnable onOpenPromptManager) {
 
         slots.clear();
         LinearLayout head = new LinearLayout(ctx);
@@ -138,11 +133,23 @@ final class VerifyPopupHelper {
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.addView(UiKit.text(ctx, "🎭 选择「译/释」AI 角色", 13.5f, UiKit.textMain(ctx), true),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (onOpenPromptManager != null) {
+            TextView tvManage = UiKit.text(ctx, "管理提示词 ›", 12f, UiKit.blueText(ctx), true);
+            tvManage.setPadding(UiUtils.dp(ctx, 8), UiUtils.dp(ctx, 4), UiUtils.dp(ctx, 6), UiUtils.dp(ctx, 4));
+            tvManage.setOnClickListener(v -> {
+                onHide.run();
+                onOpenPromptManager.run();
+            });
+            head.addView(tvManage);
+        }
         head.addView(makeCloseX(ctx, onHide));
         slots.header.addView(head, UiKit.matchWrap(ctx, 0));
 
-        for (int i = 0; i < OcrRouter.EXPLAIN_ROLE_NAMES.length; i++) {
+        List<com.shuatidazi.app.PromptStore.ExplainRoleItem> roles =
+                com.shuatidazi.app.PromptStore.loadExplainRoles(ctx);
+        for (int i = 0; i < roles.size(); i++) {
             final int rIdx = i;
+            com.shuatidazi.app.PromptStore.ExplainRoleItem roleItem = roles.get(i);
             boolean sel = (rIdx == currentRole);
             LinearLayout row = new LinearLayout(ctx);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -155,9 +162,12 @@ final class VerifyPopupHelper {
 
             LinearLayout col = new LinearLayout(ctx);
             col.setOrientation(LinearLayout.VERTICAL);
-            col.addView(UiKit.text(ctx, OcrRouter.EXPLAIN_ROLE_NAMES[i], 13.5f,
+            col.addView(UiKit.text(ctx, roleItem.name, 13.5f,
                     sel ? UiKit.greenText(ctx) : UiKit.textMain(ctx), true));
-            col.addView(UiKit.text(ctx, ROLE_DESCS[i], 11f, UiKit.textSub(ctx), false), UiKit.matchWrap(ctx, 1));
+            if (!roleItem.desc.isEmpty()) {
+                col.addView(UiKit.text(ctx, roleItem.desc, 11f, UiKit.textSub(ctx), false),
+                        UiKit.matchWrap(ctx, 1));
+            }
             row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             if (sel) row.addView(UiKit.text(ctx, "✓", 14f, UiKit.greenText(ctx), true));
 
@@ -167,6 +177,38 @@ final class VerifyPopupHelper {
             });
             slots.body.addView(row, UiKit.matchWrap(ctx, 6));
         }
+        slots.footer.addView(makeBackFooter(ctx, onHide), UiKit.matchWrap(ctx, 8));
+    }
+
+    static void populateFooterMore(
+            Context ctx,
+            PopupSlots slots,
+            Runnable onHide,
+            Runnable onShare,
+            Runnable onCopyFull) {
+        slots.clear();
+        LinearLayout head = new LinearLayout(ctx);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(UiKit.text(ctx, "更多操作", 13.5f, UiKit.textMain(ctx), true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(makeCloseX(ctx, onHide));
+        slots.header.addView(head, UiKit.matchWrap(ctx, 0));
+
+        addSheetActionRow(ctx, slots.body, "↗ 系统分享文本",
+                UiKit.bgSurface(ctx), UiKit.textMain(ctx), UiKit.border(ctx),
+                () -> {
+                    onHide.run();
+                    if (onShare != null) onShare.run();
+                });
+
+        addSheetActionRow(ctx, slots.body, "⧉ 复制全文并关闭",
+                UiKit.blueSoftBg(ctx), UiKit.blueText(ctx), UiKit.blueSoftStroke(ctx),
+                () -> {
+                    onHide.run();
+                    if (onCopyFull != null) onCopyFull.run();
+                });
+
         slots.footer.addView(makeBackFooter(ctx, onHide), UiKit.matchWrap(ctx, 8));
     }
 

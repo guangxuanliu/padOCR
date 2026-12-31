@@ -16,6 +16,11 @@ public final class PromptTemplates {
 
     public static final String[] EXPLAIN_ROLE_NAMES = {"语言老师", "医考辅学", "考公行测"};
     public static final String[] EXPLAIN_ROLE_SHORTS = {"语言", "医考", "考公"};
+    public static final String[] EXPLAIN_ROLE_DESCS = {
+            "中英文翻译 · 生词音标例句 · 成语近义词",
+            "提炼病例题眼 · 首选诊断机制 · 易混鉴别与记忆口诀",
+            "言语语境切入 · 成语侧重搭配 · 逻辑设错陷阱辨析"
+    };
 
     public static final int CHAT_SCENE_FREE = 0;
     public static final int CHAT_SCENE_TRANSLATE = 1;
@@ -23,7 +28,15 @@ public final class PromptTemplates {
     public static final int CHAT_SCENE_CIVIL = 3;
     public static final int CHAT_SCENE_MEDICAL = 4;
 
+    public static final String[] CHAT_SCENE_IDS = {"free", "translate", "polish", "civil", "medical"};
     public static final String[] CHAT_SCENE_NAMES = {"自由问答", "翻译", "润色", "考公点拨", "医考速查"};
+    public static final String[] CHAT_SCENE_HINTS = {
+            "输入问题，或发「你好」实测当前模型...",
+            "输入中文或英文，直接翻译并附重点术语...",
+            "粘贴需要润色的申论句子、公文或英文段落...",
+            "输入行测题干、成语辨析或申论考点...",
+            "输入医考病例题干、鉴别诊断或药物机制..."
+    };
 
     private static final String CHAT_PROMPT_TRANSLATE =
             "你是精准的学术与备考翻译助手（兼顾通用英语、四六级与医学专业英语）。"
@@ -48,6 +61,32 @@ public final class PromptTemplates {
         if (scene == CHAT_SCENE_CIVIL) return CHAT_PROMPT_CIVIL;
         if (scene == CHAT_SCENE_MEDICAL) return CHAT_PROMPT_MEDICAL;
         return "";
+    }
+
+    public static String defaultChatSceneId(int scene) {
+        return (scene >= 0 && scene < CHAT_SCENE_IDS.length) ? CHAT_SCENE_IDS[scene] : CHAT_SCENE_IDS[0];
+    }
+
+    public static String defaultChatSceneHint(int scene) {
+        return (scene >= 0 && scene < CHAT_SCENE_HINTS.length) ? CHAT_SCENE_HINTS[scene] : CHAT_SCENE_HINTS[0];
+    }
+
+    public static String defaultExplainRoleName(int role) {
+        return (role >= 0 && role < EXPLAIN_ROLE_NAMES.length) ? EXPLAIN_ROLE_NAMES[role] : EXPLAIN_ROLE_NAMES[0];
+    }
+
+    public static String defaultExplainRoleShort(int role) {
+        return (role >= 0 && role < EXPLAIN_ROLE_SHORTS.length) ? EXPLAIN_ROLE_SHORTS[role] : EXPLAIN_ROLE_SHORTS[0];
+    }
+
+    public static String defaultExplainRoleDesc(int role) {
+        return (role >= 0 && role < EXPLAIN_ROLE_DESCS.length) ? EXPLAIN_ROLE_DESCS[role] : EXPLAIN_ROLE_DESCS[0];
+    }
+
+    public static String defaultExplainRolePrompt(int role) {
+        if (role == EXPLAIN_ROLE_MEDICAL) return PROMPT_EXPLAIN_MEDICAL;
+        if (role == EXPLAIN_ROLE_CIVIL) return PROMPT_EXPLAIN_CIVIL;
+        return PROMPT_EXPLAIN;
     }
 
     public static final String PROMPT_GENERAL_FAITHFUL =
@@ -117,9 +156,44 @@ public final class PromptTemplates {
     public static String promptForExplain(int mode, int role) {
         if (mode == EXPLAIN_MODE_VOCAB) return PROMPT_EXPLAIN_VOCAB;
         if (mode == EXPLAIN_MODE_SENTENCE) return PROMPT_EXPLAIN_SENTENCE;
-        if (role == EXPLAIN_ROLE_MEDICAL) return PROMPT_EXPLAIN_MEDICAL;
-        if (role == EXPLAIN_ROLE_CIVIL) return PROMPT_EXPLAIN_CIVIL;
-        return PROMPT_EXPLAIN;
+        return defaultExplainRolePrompt(role);
+    }
+
+    /**
+     * 将自定义或默认「译/释」提示词与待讲解原文安全拼接：
+     * - 支持 `{{text}}` 或 `{text}` 原位替换占位符；
+     * - 若末尾已带 `【文本】` 等标题标记，则直接换行附接原文，避免重复；
+     * - 否则自动补上 `\n\n【文本】\n` + 原文。
+     */
+    public static String formatExplainUserContent(String template, String sourceText) {
+        String tpl = (template == null || template.trim().isEmpty()) ? PROMPT_EXPLAIN : template;
+        String src = sourceText == null ? "" : sourceText;
+        if (tpl.contains("{{text}}")) {
+            return tpl.replace("{{text}}", src);
+        }
+        if (tpl.contains("{text}")) {
+            return tpl.replace("{text}", src);
+        }
+        String rtrimmed = rtrim(tpl);
+        if (rtrimmed.endsWith("【文本】")
+                || rtrimmed.endsWith("【英文词汇/短语】")
+                || rtrimmed.endsWith("【英文长难句】")) {
+            return rtrimmed + "\n" + src;
+        }
+        return rtrimmed + "\n\n【文本】\n" + src;
+    }
+
+    private static String rtrim(String s) {
+        int end = s.length();
+        while (end > 0) {
+            char c = s.charAt(end - 1);
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                end--;
+            } else {
+                break;
+            }
+        }
+        return s.substring(0, end);
     }
 
     public static String promptForOcr(boolean dedicatedOcr) {

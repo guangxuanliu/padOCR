@@ -116,6 +116,7 @@ public class OcrRouter {
         public String selectedRouteKey;
         public List<ModelStore.ProviderConfig> providers = new ArrayList<>();
         public List<ModelStore.ModelItem> models = new ArrayList<>();
+        public String[] explainRolePrompts;
 
         public ModelStore.ProviderConfig getProvider(String providerId) {
             return ModelStore.findProvider(providers, providerId);
@@ -175,6 +176,7 @@ public class OcrRouter {
         Config cfg = new Config();
         cfg.providers = ModelStore.loadProviders(ctx);
         cfg.models = ModelStore.loadModels(ctx);
+        cfg.explainRolePrompts = PromptStore.loadExplainRolePrompts(ctx);
 
         String savedRoute = sp.getString(KEY_SELECTED_ROUTE, ROUTE_AUTO).trim();
         if (savedRoute.isEmpty()) savedRoute = ROUTE_AUTO;
@@ -424,6 +426,18 @@ public class OcrRouter {
         return (role >= 0 && role < EXPLAIN_ROLE_SHORTS.length) ? EXPLAIN_ROLE_SHORTS[role] : EXPLAIN_ROLE_SHORTS[0];
     }
 
+    public static String getExplainRoleName(Context ctx, int role) {
+        return PromptStore.getExplainRole(ctx, role).name;
+    }
+
+    public static String getExplainRoleShort(Context ctx, int role) {
+        return PromptStore.getExplainRole(ctx, role).shortLabel;
+    }
+
+    public static String getExplainRoleDesc(Context ctx, int role) {
+        return PromptStore.getExplainRole(ctx, role).desc;
+    }
+
     public static String explainText(
             String text,
             Route route,
@@ -461,9 +475,14 @@ public class OcrRouter {
         if (apiKey == null || apiKey.trim().isEmpty()) {
             throw new ApiException("未配置「" + route.providerName + "」API Key", 401, "", false, true);
         }
+        String customTemplate = (mode == EXPLAIN_MODE_GENERAL
+                && cfg != null && cfg.explainRolePrompts != null
+                && role >= 0 && role < cfg.explainRolePrompts.length)
+                ? cfg.explainRolePrompts[role]
+                : null;
         String endpoint = OcrTextUtils.normalizeChatCompletionsUrl(route.baseUrl);
         return OcrClient.callChatCompletionsExplainStream(
-                text, mode, role, endpoint, route, apiKey, activeConnRef, cancelCheck, callback);
+                text, mode, role, customTemplate, endpoint, route, apiKey, activeConnRef, cancelCheck, callback);
     }
 
     /** AI 速问多轮流式对话入口。 */

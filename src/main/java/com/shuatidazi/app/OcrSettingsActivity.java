@@ -167,6 +167,23 @@ public class OcrSettingsActivity extends Activity {
         roleRow.addView(UiKit.text(this, " ›", 18f, UiKit.textMuted(this), false));
         behaviorCard.addView(roleRow);
 
+        behaviorCard.addView(UiKit.hairline(this, 0));
+
+        LinearLayout promptRow = new LinearLayout(this);
+        promptRow.setOrientation(LinearLayout.HORIZONTAL);
+        promptRow.setGravity(Gravity.CENTER_VERTICAL);
+        promptRow.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 10));
+        promptRow.setOnClickListener(v -> startActivity(new Intent(this, PromptManagerActivity.class)));
+
+        LinearLayout promptLeft = new LinearLayout(this);
+        promptLeft.setOrientation(LinearLayout.VERTICAL);
+        promptLeft.addView(UiKit.text(this, "AI 角色与提示词管理", 14.5f, UiKit.textMain(this), true));
+        promptLeft.addView(UiKit.text(this, "编辑「译/释」角色、速问场景与快捷指令，支持恢复默认", 11.5f, UiKit.textSub(this), false),
+                UiKit.matchWrap(this, 2));
+        promptRow.addView(promptLeft, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        promptRow.addView(UiKit.text(this, "管理 ›", 13f, UiKit.blueText(this), true));
+        behaviorCard.addView(promptRow);
+
         body.addView(behaviorCard, UiKit.matchWrap(this, 0));
 
         // 卡片 2：服务渠道与 API Key
@@ -262,7 +279,7 @@ public class OcrSettingsActivity extends Activity {
             tvAiTargetValue.setText(AiTargetStore.load(this).label);
         }
         if (tvExplainRoleValue != null) {
-            tvExplainRoleValue.setText(OcrRouter.getExplainRoleName(OcrRouter.loadExplainRole(this)));
+            tvExplainRoleValue.setText(OcrRouter.getExplainRoleName(this, OcrRouter.loadExplainRole(this)));
         }
 
         int totalModels = cfg.models.size();
@@ -441,16 +458,27 @@ public class OcrSettingsActivity extends Activity {
     }
 
     private void showExplainRolePickerDialog() {
-        String[] subs = {
-                "中英文翻译 · 生词音标例句 · 成语近义词",
-                "提炼病例题眼 · 首选诊断机制 · 易混鉴别与记忆口诀",
-                "言语语境切入 · 成语侧重搭配 · 逻辑设错陷阱辨析"
-        };
+        List<PromptStore.ExplainRoleItem> roles = PromptStore.loadExplainRoles(this);
+        String[] names = new String[roles.size() + 1];
+        String[] subs = new String[roles.size() + 1];
+        for (int i = 0; i < roles.size(); i++) {
+            names[i] = roles.get(i).name;
+            subs[i] = roles.get(i).desc;
+        }
+        names[roles.size()] = "⚙ 编辑角色提示词...";
+        subs[roles.size()] = "自定义名称、简介与提示词正文，或一键恢复默认";
         UiKit.showOptionListDialog(this, "🎭 选择「译/释」AI 角色",
-                OcrRouter.EXPLAIN_ROLE_NAMES, subs, idx -> {
+                names, subs, idx -> {
+                    if (idx == roles.size()) {
+                        Intent intent = new Intent(this, PromptManagerActivity.class);
+                        intent.putExtra(PromptManagerActivity.EXTRA_INITIAL_TAB,
+                                PromptManagerActivity.TAB_EXPLAIN_ROLES);
+                        startActivity(intent);
+                        return;
+                    }
                     OcrRouter.saveExplainRole(this, idx);
                     refreshUi();
-                    Toast.makeText(this, "已设为「" + OcrRouter.getExplainRoleName(idx) + "」", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "已设为「" + OcrRouter.getExplainRoleName(this, idx) + "」", Toast.LENGTH_SHORT).show();
                 });
     }
 

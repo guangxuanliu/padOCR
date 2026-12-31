@@ -328,7 +328,18 @@ public final class HealthReminder {
         }
     }
 
+    /** 划卡移除任务或即将进入后台时立刻落盘专注累计时长，避免丢进度。 */
+    public static void flushStateIfStarted() {
+        if (started && app != null) {
+            try {
+                persist();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     public static void stop() {
+        flushStateIfStarted();
         cancelTick();
         handler.removeCallbacks(wakeRetryRunnable);
         if (started && app != null && receiver != null) {

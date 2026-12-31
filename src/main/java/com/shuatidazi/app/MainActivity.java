@@ -43,7 +43,8 @@ public class MainActivity extends Activity {
     public static final String PREFS = AppPrefs.NAME;
     public static final String KEY_ENABLE_ALT_A = "enable_alt_a_screenshot";
     public static final String KEY_ENABLE_PHRASE_DOCK = "enable_phrase_dock";
-    public static final String KEY_HIDE_FROM_RECENTS = "hide_from_recents";
+    public static final String KEY_HIDE_FROM_RECENTS = "hide_from_recents_v2";
+    public static final String KEY_KEEP_ALIVE_FGS = "keep_alive_fgs_v1";
     public static final String EXTRA_LOCAL_IMAGE_PATH = "local_image_path";
     public static final String EXTRA_DIRECT_OCR = "direct_ocr";
     public static final String EXTRA_TRIGGER_AREA_SCREENSHOT = "trigger_area_screenshot";
