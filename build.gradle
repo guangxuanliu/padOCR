@@ -11,14 +11,18 @@ android {
         versionCode 13
         versionName "2.2"
     }
+    def envOrDefault = { String key, String fallback ->
+        String v = System.getenv(key)
+        return (v != null && !v.trim().isEmpty()) ? v.trim() : fallback
+    }
     def fixedKeystore = file("signing/shuatibuddy.jks")
     if (fixedKeystore.exists()) {
         signingConfigs {
             fixed {
                 storeFile fixedKeystore
-                storePassword System.getenv("SIGNING_STORE_PASSWORD") ?: "shuatibuddy123"
-                keyAlias System.getenv("SIGNING_KEY_ALIAS") ?: "shuatibuddy"
-                keyPassword System.getenv("SIGNING_KEY_PASSWORD") ?: "shuatibuddy123"
+                storePassword envOrDefault("SIGNING_STORE_PASSWORD", "shuatibuddy123")
+                keyAlias envOrDefault("SIGNING_KEY_ALIAS", "shuatibuddy")
+                keyPassword envOrDefault("SIGNING_KEY_PASSWORD", "shuatibuddy123")
             }
         }
     }
@@ -47,6 +51,11 @@ android {
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
+    }
+    lint {
+        abortOnError true
+        checkReleaseBuilds false
+        lintConfig file("lint.xml")
     }
     testOptions {
         unitTests.returnDefaultValues = true

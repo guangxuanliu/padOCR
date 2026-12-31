@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- 保持核心 API 兼容性、PendingIntent 可变性、前台服务类型与 Fragment 校验为强错误门禁 -->
+    <issue id="NewApi" severity="error" />
+    <issue id="InlinedApi" severity="error" />
+    <issue id="PendingIntentMutableFlag" severity="error" />
+    <issue id="ForegroundServiceType" severity="error" />
+    <issue id="HardcodedDebugMode" severity="error" />
+    <issue id="ValidFragment" severity="error" />
+
+    <!-- 本项目刻意使用的免依赖纯代码 UI / 高级权限模式 -->
+    <issue id="ProtectedPermissions" severity="ignore" />
+    <issue id="ScopedStorage" severity="ignore" />
+    <issue id="ClickableViewAccessibility" severity="ignore" />
+    <issue id="SetTextI18n" severity="ignore" />
+    <issue id="HardcodedText" severity="ignore" />
+    <issue id="RtlHardcoded" severity="ignore" />
+    <issue id="ObsoleteSdkInt" severity="ignore" />
+    <issue id="UseSwitchCompatOrMaterialCode" severity="ignore" />
+    <issue id="GradleDependency" severity="warning" />
+    <issue id="AndroidGradlePluginVersion" severity="warning" />
+</lint>

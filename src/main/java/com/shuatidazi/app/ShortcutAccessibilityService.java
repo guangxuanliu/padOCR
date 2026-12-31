@@ -96,56 +96,8 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         final long dragMs = Math.max(180L, dragDurationMs);
         final long holdMs = Math.max(120L, holdDurationMs);
         if (allowContinueHold) {
-            try {
-                Path dragPath = new Path();
-                dragPath.moveTo(x, startY);
-                dragPath.lineTo(x, endY);
-                final GestureDescription.StrokeDescription dragStroke =
-                        new GestureDescription.StrokeDescription(dragPath, 0L, dragMs, true);
-                GestureDescription dragGesture = new GestureDescription.Builder()
-                        .addStroke(dragStroke)
-                        .build();
-
-                boolean dispatched = svc.dispatchGesture(dragGesture, new GestureResultCallback() {
-                    @Override
-                    public void onCompleted(GestureDescription gestureDescription) {
-                        try {
-                            float holdEndY = (endY < startY) ? Math.max(1f, endY - 1f) : (endY + 1f);
-                            Path holdPath = new Path();
-                            holdPath.moveTo(x, endY);
-                            holdPath.lineTo(x, holdEndY);
-                            GestureDescription.StrokeDescription holdStroke =
-                                    dragStroke.continueStroke(holdPath, 0L, holdMs, false);
-                            GestureDescription holdGesture = new GestureDescription.Builder()
-                                    .addStroke(holdStroke)
-                                    .build();
-                            boolean ok = svc.dispatchGesture(holdGesture, new GestureResultCallback() {
-                                @Override
-                                public void onCompleted(GestureDescription gd) {
-                                    if (callback != null) callback.onCompleted();
-                                }
-
-                                @Override
-                                public void onCancelled(GestureDescription gd) {
-                                    if (callback != null) callback.onHoldStageFailed();
-                                }
-                            }, svc.mainHandler);
-                            if (!ok && callback != null) {
-                                callback.onHoldStageFailed();
-                            }
-                        } catch (Throwable t) {
-                            if (callback != null) callback.onHoldStageFailed();
-                        }
-                    }
-
-                    @Override
-                    public void onCancelled(GestureDescription gestureDescription) {
-                        if (callback != null) callback.onCancelled();
-                    }
-                }, svc.mainHandler);
-                if (dispatched) return true;
-            } catch (Throwable ignored) {
-                // Fallback below if OEM ROM rejects willContinue=true
+            if (Api26GestureCompat.dispatchContinueHoldGesture(svc, x, startY, endY, dragMs, holdMs, callback)) {
+                return true;
             }
         }
 
@@ -362,57 +314,7 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         }
         Executor exec = (callbackExecutor != null) ? callbackExecutor : svc.getMainExecutor();
         final Rect cropCopy = (cropRectPx != null) ? new Rect(cropRectPx) : null;
-        svc.takeScreenshot(Display.DEFAULT_DISPLAY, exec, new TakeScreenshotCallback() {
-            @Override
-            public void onSuccess(ScreenshotResult screenshot) {
-                HardwareBuffer buffer = screenshot.getHardwareBuffer();
-                ColorSpace colorSpace = screenshot.getColorSpace();
-                Bitmap outBmp = null;
-                try {
-                    Bitmap hwBmp = Bitmap.wrapHardwareBuffer(buffer, colorSpace);
-                    if (hwBmp != null) {
-                        Bitmap swBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false);
-                        hwBmp.recycle();
-                        if (swBmp != null) {
-                            if (cropCopy != null) {
-                                int bw = swBmp.getWidth();
-                                int bh = swBmp.getHeight();
-                                int l = Math.max(0, Math.min(bw - 1, cropCopy.left));
-                                int t = Math.max(0, Math.min(bh - 1, cropCopy.top));
-                                int r = Math.max(l + 1, Math.min(bw, cropCopy.right));
-                                int b = Math.max(t + 1, Math.min(bh, cropCopy.bottom));
-                                int cw = r - l;
-                                int ch = b - t;
-                                if (cw >= 10 && ch >= 10) {
-                                    outBmp = Bitmap.createBitmap(swBmp, l, t, cw, ch);
-                                }
-                                swBmp.recycle();
-                            } else {
-                                outBmp = swBmp;
-                            }
-                        }
-                    }
-                } catch (Exception e) {
-                    outBmp = null;
-                } finally {
-                    try {
-                        buffer.close();
-                    } catch (Exception ignored) {
-                    }
-                }
-                if (callback != null) {
-                    if (outBmp != null) callback.onCaptured(outBmp);
-                    else callback.onFailed(-2);
-                } else if (outBmp != null) {
-                    outBmp.recycle();
-                }
-            }
-
-            @Override
-            public void onFailure(int errorCode) {
-                if (callback != null) callback.onFailed(errorCode);
-            }
-        });
+        Api30ScreenshotCompat.captureForLongShot(svc, exec, cropCopy, callback);
     }
 
     public static boolean insertTextAtCursor(Context ctx, String text) {
@@ -931,57 +833,7 @@ public class ShortcutAccessibilityService extends AccessibilityService {
 
     private void performTakeScreenshot(final boolean restoreDock, final Runnable fallbackUnlock) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
-        takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
-            @Override
-            public void onSuccess(ScreenshotResult screenshot) {
-                mainHandler.removeCallbacks(fallbackUnlock);
-                isCapturing = false;
-                if (restoreDock) PhraseDockManager.setTemporarilyHidden(false);
-                HardwareBuffer buffer = screenshot.getHardwareBuffer();
-                ColorSpace colorSpace = screenshot.getColorSpace();
-                Bitmap swBmp = null;
-                try {
-                    Bitmap hwBmp = Bitmap.wrapHardwareBuffer(buffer, colorSpace);
-                    if (hwBmp != null) {
-                        swBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false);
-                        hwBmp.recycle();
-                    }
-                } catch (Exception e) {
-                    swBmp = null;
-                } finally {
-                    try {
-                        buffer.close();
-                    } catch (Exception ignored) {
-                    }
-                }
-
-                if (swBmp == null) {
-                    Toast.makeText(ShortcutAccessibilityService.this, "❌ 截屏图像解码失败", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-
-                CropActivity.setPendingBitmap(swBmp);
-                Intent intent = new Intent(ShortcutAccessibilityService.this, CropActivity.class);
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                        | Intent.FLAG_ACTIVITY_CLEAR_TASK
-                        | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-                try {
-                    startActivity(intent);
-                } catch (Exception e) {
-                    CropActivity.setPendingBitmap(null);
-                    Toast.makeText(ShortcutAccessibilityService.this, "❌ 启动截屏界面失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
-                }
-            }
-
-            @Override
-            public void onFailure(int errorCode) {
-                mainHandler.removeCallbacks(fallbackUnlock);
-                isCapturing = false;
-                if (restoreDock) PhraseDockManager.setTemporarilyHidden(false);
-                Toast.makeText(ShortcutAccessibilityService.this,
-                        "❌ 截屏失败(code=" + errorCode + ")，请间隔1秒后重试", Toast.LENGTH_SHORT).show();
-            }
-        });
+        Api30ScreenshotCompat.captureForAreaCrop(this, restoreDock, fallbackUnlock);
     }
 
     private AccessibilityNodeInfo findEditableFocusNode() {
@@ -1078,5 +930,193 @@ public class ShortcutAccessibilityService extends AccessibilityService {
             target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs);
         }
         return ok;
+    }
+
+    /** Android 8.0+ (API 26+) 双阶段 continueStroke 控速滚动手势封装，避免匿名内部类触发 Lint NewApi。 */
+    @android.annotation.TargetApi(Build.VERSION_CODES.O)
+    private static final class Api26GestureCompat {
+        private Api26GestureCompat() {}
+
+        static boolean dispatchContinueHoldGesture(
+                final ShortcutAccessibilityService svc,
+                final float x,
+                final float startY,
+                final float endY,
+                final long dragMs,
+                final long holdMs,
+                final ScrollGestureCallback callback) {
+            try {
+                Path dragPath = new Path();
+                dragPath.moveTo(x, startY);
+                dragPath.lineTo(x, endY);
+                final GestureDescription.StrokeDescription dragStroke =
+                        new GestureDescription.StrokeDescription(dragPath, 0L, dragMs, true);
+                GestureDescription dragGesture = new GestureDescription.Builder()
+                        .addStroke(dragStroke)
+                        .build();
+
+                return svc.dispatchGesture(dragGesture, new GestureResultCallback() {
+                    @Override
+                    public void onCompleted(GestureDescription gestureDescription) {
+                        try {
+                            float holdEndY = (endY < startY) ? Math.max(1f, endY - 1f) : (endY + 1f);
+                            Path holdPath = new Path();
+                            holdPath.moveTo(x, endY);
+                            holdPath.lineTo(x, holdEndY);
+                            GestureDescription.StrokeDescription holdStroke =
+                                    dragStroke.continueStroke(holdPath, 0L, holdMs, false);
+                            GestureDescription holdGesture = new GestureDescription.Builder()
+                                    .addStroke(holdStroke)
+                                    .build();
+                            boolean ok = svc.dispatchGesture(holdGesture, new GestureResultCallback() {
+                                @Override
+                                public void onCompleted(GestureDescription gd) {
+                                    if (callback != null) callback.onCompleted();
+                                }
+
+                                @Override
+                                public void onCancelled(GestureDescription gd) {
+                                    if (callback != null) callback.onHoldStageFailed();
+                                }
+                            }, svc.mainHandler);
+                            if (!ok && callback != null) {
+                                callback.onHoldStageFailed();
+                            }
+                        } catch (Throwable t) {
+                            if (callback != null) callback.onHoldStageFailed();
+                        }
+                    }
+
+                    @Override
+                    public void onCancelled(GestureDescription gestureDescription) {
+                        if (callback != null) callback.onCancelled();
+                    }
+                }, svc.mainHandler);
+            } catch (Throwable ignored) {
+                // Fallback to single stroke if OEM ROM rejects willContinue=true
+                return false;
+            }
+        }
+    }
+
+    /** Android 11+ (API 30+) 无障碍静默截屏封装，避免 Android 7-10 预校验 TakeScreenshotCallback 与 Lint NewApi。 */
+    @android.annotation.TargetApi(Build.VERSION_CODES.R)
+    private static final class Api30ScreenshotCompat {
+        private Api30ScreenshotCompat() {}
+
+        static void captureForLongShot(
+                final ShortcutAccessibilityService svc,
+                final Executor exec,
+                final Rect cropCopy,
+                final LongShotCallback callback) {
+            svc.takeScreenshot(Display.DEFAULT_DISPLAY, exec, new TakeScreenshotCallback() {
+                @Override
+                public void onSuccess(ScreenshotResult screenshot) {
+                    HardwareBuffer buffer = screenshot.getHardwareBuffer();
+                    ColorSpace colorSpace = screenshot.getColorSpace();
+                    Bitmap outBmp = null;
+                    try {
+                        Bitmap hwBmp = Bitmap.wrapHardwareBuffer(buffer, colorSpace);
+                        if (hwBmp != null) {
+                            Bitmap swBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false);
+                            hwBmp.recycle();
+                            if (swBmp != null) {
+                                if (cropCopy != null) {
+                                    int bw = swBmp.getWidth();
+                                    int bh = swBmp.getHeight();
+                                    int l = Math.max(0, Math.min(bw - 1, cropCopy.left));
+                                    int t = Math.max(0, Math.min(bh - 1, cropCopy.top));
+                                    int r = Math.max(l + 1, Math.min(bw, cropCopy.right));
+                                    int b = Math.max(t + 1, Math.min(bh, cropCopy.bottom));
+                                    int cw = r - l;
+                                    int ch = b - t;
+                                    if (cw >= 10 && ch >= 10) {
+                                        outBmp = Bitmap.createBitmap(swBmp, l, t, cw, ch);
+                                    }
+                                    swBmp.recycle();
+                                } else {
+                                    outBmp = swBmp;
+                                }
+                            }
+                        }
+                    } catch (Exception e) {
+                        outBmp = null;
+                    } finally {
+                        try {
+                            buffer.close();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    if (callback != null) {
+                        if (outBmp != null) callback.onCaptured(outBmp);
+                        else callback.onFailed(-2);
+                    } else if (outBmp != null) {
+                        outBmp.recycle();
+                    }
+                }
+
+                @Override
+                public void onFailure(int errorCode) {
+                    if (callback != null) callback.onFailed(errorCode);
+                }
+            });
+        }
+
+        static void captureForAreaCrop(
+                final ShortcutAccessibilityService svc,
+                final boolean restoreDock,
+                final Runnable fallbackUnlock) {
+            svc.takeScreenshot(Display.DEFAULT_DISPLAY, svc.getMainExecutor(), new TakeScreenshotCallback() {
+                @Override
+                public void onSuccess(ScreenshotResult screenshot) {
+                    svc.mainHandler.removeCallbacks(fallbackUnlock);
+                    svc.isCapturing = false;
+                    if (restoreDock) PhraseDockManager.setTemporarilyHidden(false);
+                    HardwareBuffer buffer = screenshot.getHardwareBuffer();
+                    ColorSpace colorSpace = screenshot.getColorSpace();
+                    Bitmap swBmp = null;
+                    try {
+                        Bitmap hwBmp = Bitmap.wrapHardwareBuffer(buffer, colorSpace);
+                        if (hwBmp != null) {
+                            swBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false);
+                            hwBmp.recycle();
+                        }
+                    } catch (Exception e) {
+                        swBmp = null;
+                    } finally {
+                        try {
+                            buffer.close();
+                        } catch (Exception ignored) {
+                        }
+                    }
+
+                    if (swBmp == null) {
+                        Toast.makeText(svc, "❌ 截屏图像解码失败", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+
+                    CropActivity.setPendingBitmap(swBmp);
+                    Intent intent = new Intent(svc, CropActivity.class);
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                            | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                            | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+                    try {
+                        svc.startActivity(intent);
+                    } catch (Exception e) {
+                        CropActivity.setPendingBitmap(null);
+                        Toast.makeText(svc, "❌ 启动截屏界面失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                    }
+                }
+
+                @Override
+                public void onFailure(int errorCode) {
+                    svc.mainHandler.removeCallbacks(fallbackUnlock);
+                    svc.isCapturing = false;
+                    if (restoreDock) PhraseDockManager.setTemporarilyHidden(false);
+                    Toast.makeText(svc,
+                            "❌ 截屏失败(code=" + errorCode + ")，请间隔1秒后重试", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
     }
 }

@@ -12,13 +12,11 @@ import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.DisplayMetrics;
-import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
@@ -26,7 +24,6 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -42,7 +39,6 @@ import com.shuatidazi.app.PromptManagerActivity;
 import com.shuatidazi.app.TtsHelper;
 import com.shuatidazi.app.UiKit;
 import com.shuatidazi.app.VocabActivity;
-import com.shuatidazi.app.VocabStore;
 import com.shuatidazi.app.core.AppExecutors;
 import com.shuatidazi.app.core.UiUtils;
 import com.shuatidazi.app.model.EncodedImage;
@@ -50,26 +46,19 @@ import com.shuatidazi.app.model.PromptTemplates;
 
 import java.net.HttpURLConnection;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Deque;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
- * 识别结果核对浮窗控制器（从 MainActivity 2000 行巨型方法拆出）：
- * 涵盖编辑核对、合并换行、原生朗读、英文分词点选、SSE 流式讲解、生词本联动、
- * 右侧模型切换（含熔断冷却展示与繁忙一键切备用）、最小化贴边与自由拖放缩放。
+ * 识别结果核对浮窗协调器：
+ * - 点词选取已拆至 {@link VerifyTapWordController}；
+ * - 流式 AI 讲解与原生 Markdown/公式渲染已拆至 {@link VerifyExplainController}；
+ * - 生词本联动与横幅已拆至 {@link VerifyVocabController}；
+ * - 拖拽、最小化贴边、缩放与返回兼容已拆至 {@link VerifyWindowGestureHelper}。
  */
 public final class VerifyOverlayController {
-    private static final Pattern TOKEN_PATTERN =
-            Pattern.compile("[A-Za-z]+(?:['’\\-][A-Za-z]+)*|[\\u4E00-\\u9FFF]+|\\d+(?:\\.\\d+)?");
-
     private final Context ctx;
     private final String initialText;
     private final EncodedImage cachedImage;
@@ -81,7 +70,6 @@ public final class VerifyOverlayController {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final boolean dark;
 
-    // 清晰的对象状态字段（取代原 18 个单元素数组闭包）
     private String currentShort;
     private String currentRouteKey;
     private int currentRole;
@@ -96,25 +84,15 @@ public final class VerifyOverlayController {
     private final int[] savedExpandedBounds;
     private String activePopupTag = "";
     private final AtomicReference<HttpURLConnection> activeRetryConnRef = new AtomicReference<>();
-    private final AtomicReference<HttpURLConnection> activeExplainConnRef = new AtomicReference<>();
-    private boolean explainShowing = false;
-    private volatile boolean explaining = false;
-    private boolean tapWordMode = false;
-    private String lastExplainSource = "";
-    private String lastExplainResult = "";
-    private int explainSeq = 0;
-    private int vocabBannerSeq = 0;
-    private String pendingVocabAutoSyncWord = "";
-    private String lastJustSavedWord = "";
-    private long lastJustSavedAt = 0L;
 
-    private final LinkedHashSet<Integer> selectedTokenIndices = new LinkedHashSet<>();
-    private final List<String> tapTokens = new ArrayList<>();
-    private final List<TextView> tapChipViews = new ArrayList<>();
     private final LinkedHashSet<String> appliedPhraseContents = new LinkedHashSet<>();
     private final Deque<String> phraseUndoStack = new ArrayDeque<>();
     private int savedCursorStart = -1;
     private int savedCursorEnd = -1;
+
+    private VerifyTapWordController tapWordController;
+    private VerifyExplainController explainController;
+    private VerifyVocabController vocabController;
 
     // 主要 UI 引用
     private FrameLayout rootContainer;
@@ -132,20 +110,7 @@ public final class VerifyOverlayController {
     private TextView tvRetryStatus;
     private Button btnSwitchFallback;
     private Button btnCopyStatus;
-    private LinearLayout vocabBanner;
-    private TextView tvVocabBanner;
-    private Button btnVocabBannerAct1;
-    private Button btnVocabBannerAct2;
     private EditText etResult;
-    private ScrollView tapWordScroll;
-    private TextView tvTapSelected;
-    private Button btnTapVocab;
-    private WordFlowLayout wordFlow;
-    private LinearLayout explainPanel;
-    private ScrollView explainScroll;
-    private TextView tvExplainMode;
-    private TextView tvExplain;
-    private int lastExplainMode = OcrRouter.EXPLAIN_MODE_GENERAL;
     private View phraseBarDivider;
     private LinearLayout phraseBar;
     private Button btnAllPhrases;
@@ -153,7 +118,7 @@ public final class VerifyOverlayController {
     private VerifyModelDrawer modelDrawer;
     private FrameLayout popupOverlay;
     private LinearLayout popupHeaderSlot;
-    private MaxHeightScrollView popupScroll;
+    private VerifyWindowGestureHelper.MaxHeightScrollView popupScroll;
     private LinearLayout popupList;
     private LinearLayout popupFooterSlot;
     private VerifyPopupHelper.PopupSlots popupSlots;
@@ -197,6 +162,109 @@ public final class VerifyOverlayController {
         this.savedExpandedBounds = new int[]{
                 controller.getX(), controller.getY(), controller.getWidth(), controller.getHeight()
         };
+        initSubControllers();
+    }
+
+    private void initSubControllers() {
+        vocabController = new VerifyVocabController(ctx, mainHandler, new VerifyVocabController.Callbacks() {
+            @Override public String getCandidateWord() {
+                return com.shuatidazi.app.VocabStore.normalizeWord(
+                        explainController.isShowing() ? explainController.getLastSource() : getSelectedOrAll());
+            }
+            @Override public boolean isExplainShowing() { return explainController.isShowing(); }
+            @Override public boolean isExplaining() { return explainController.isExplaining(); }
+            @Override public boolean isTapWordMode() { return tapWordController.isActive(); }
+            @Override public boolean hasTapSelection() { return tapWordController.hasSelection(); }
+            @Override public boolean isDismissed() { return dismissed; }
+            @Override public String getLastExplainSource() { return explainController.getLastSource(); }
+            @Override public String getLastExplainResult() { return explainController.getLastResult(); }
+            @Override public Button getAddVocabButton() { return btnAddVocab; }
+            @Override public Button getTapVocabButton() { return tapWordController.getVocabButton(); }
+            @Override public void requestTapWordMode() { setTapWordMode(true); }
+            @Override public void exitExplainAndTapWordMode() { explainController.exit(); setTapWordMode(true); }
+            @Override public void launchVocabExplain(String word) { explainController.launch(OcrRouter.EXPLAIN_MODE_VOCAB, word); }
+            @Override public void refreshTapChipStyles() { tapWordController.refreshChipStyles(); }
+            @Override public void openVocabBook() { VerifyOverlayController.this.openVocabBook(); }
+            @Override public void showPopup(String tag) { showPopupOverlay(tag); }
+            @Override public void hidePopup() { hidePopupOverlay(); }
+            @Override public void hideModelDrawer() { if (modelDrawer != null) modelDrawer.hide(); }
+            @Override public VerifyPopupHelper.PopupSlots getPopupSlots() { return popupSlots; }
+            @Override public void attachFocusGuard(EditText et) { attachEditableFocusGuard(et, false); }
+        });
+
+        tapWordController = new VerifyTapWordController(ctx, new VerifyTapWordController.Callbacks() {
+            @Override public String getSourceText() { return etResult != null ? etResult.getText().toString() : ""; }
+            @Override public void onSelectionChanged() { vocabController.refreshButtons(); }
+            @Override public void onVocabClick(View anchor) { vocabController.handleClick(anchor); }
+            @Override public void onVocabLongClick() {
+                String cand = com.shuatidazi.app.VocabStore.normalizeWord(
+                        explainController.isShowing() ? explainController.getLastSource() : getSelectedOrAll());
+                vocabController.showQuickEditor(cand);
+            }
+        });
+
+        explainController = new VerifyExplainController(
+                ctx, cfg, mainHandler,
+                overlayChromeBg(), overlayNeutralPillBg(), overlayNeutralPillStroke(), overlayDividerColor(),
+                new VerifyExplainController.Callbacks() {
+                    @Override public void onBeforeLaunch() { clearEditorFocus(); }
+                    @Override public String getSourceTextForExplain() { return getSelectedOrAll(); }
+                    @Override public String getCurrentRouteKey() { return currentRouteKey; }
+                    @Override public int getCurrentRole() { return currentRole; }
+                    @Override public boolean isDismissed() { return dismissed; }
+                    @Override
+                    public void onPanelShown() {
+                        if (btnMergeLines != null) btnMergeLines.setVisibility(View.GONE);
+                        if (etResult != null) etResult.setVisibility(View.GONE);
+                        tapWordController.setVisible(false);
+                        updatePhraseBarVisibility();
+                        if (btnExplain != null) btnExplain.setText("返回原文");
+                        if (btnAiChat != null) btnAiChat.setText("追问");
+                        vocabController.refreshButtons();
+                    }
+                    @Override
+                    public void onPanelHidden() {
+                        if (btnMergeLines != null) btnMergeLines.setVisibility(View.VISIBLE);
+                        if (tapWordController.isActive()) {
+                            tapWordController.setVisible(true);
+                            if (etResult != null) etResult.setVisibility(View.GONE);
+                        } else {
+                            if (etResult != null) etResult.setVisibility(View.VISIBLE);
+                            tapWordController.setVisible(false);
+                        }
+                        updatePhraseBarVisibility();
+                        if (btnExplain != null) btnExplain.setText("译/释");
+                        if (btnAiChat != null) btnAiChat.setText("AI 对话");
+                        vocabController.refreshButtons();
+                    }
+                    @Override
+                    public void onExplainCompleted(String src, int mode, String result) {
+                        vocabController.syncAfterExplain(src, mode, result);
+                        vocabController.refreshButtons();
+                    }
+                    @Override
+                    public void onMissingGeneralRoute() {
+                        vocabController.showBanner(false, true, "请先配置至少一个通用模型才能使用 AI 讲解",
+                                null, null, null, null, 4000L);
+                    }
+                    @Override
+                    public void onExplainFailedWithoutOutput(String errMsg, OcrRouter.Route fallbackGeneral, int mode, String src) {
+                        vocabController.showBanner(false, true, errMsg,
+                                fallbackGeneral != null ? ("换 " + fallbackGeneral.shortLabel) : null,
+                                fallbackGeneral != null ? () -> {
+                                    currentRouteKey = fallbackGeneral.routeKey;
+                                    currentShort = fallbackGeneral.shortLabel;
+                                    tvModelChip.setText(currentShort + " ▾");
+                                    modelDrawer.updateCurrentRoute(currentRouteKey);
+                                    explainController.launch(mode, src);
+                                } : null,
+                                null, null, 6000L);
+                    }
+                    @Override
+                    public void onModelHighlightsDirty() {
+                        if (modelDrawer != null) modelDrawer.refreshHighlights();
+                    }
+                });
     }
 
     public View buildView() {
@@ -241,14 +309,15 @@ public final class VerifyOverlayController {
                     card.requestFocus();
                 }
                 if (Build.VERSION.SDK_INT >= 33) {
-                    backInvokedCallback = Api33BackCompat.register(this, VerifyOverlayController.this::handleEscape);
+                    backInvokedCallback = VerifyWindowGestureHelper.Api33BackCompat.register(
+                            this, VerifyOverlayController.this::handleEscape);
                 }
             }
 
             @Override
             protected void onDetachedFromWindow() {
                 if (Build.VERSION.SDK_INT >= 33 && backInvokedCallback != null) {
-                    Api33BackCompat.unregister(this, backInvokedCallback);
+                    VerifyWindowGestureHelper.Api33BackCompat.unregister(this, backInvokedCallback);
                     backInvokedCallback = null;
                 }
                 super.onDetachedFromWindow();
@@ -273,11 +342,8 @@ public final class VerifyOverlayController {
                         return true;
                     }
                     if (act == KeyEvent.ACTION_UP) {
-                        if (consumedKeyCode == kc) {
-                            consumedKeyCode = 0;
-                        } else {
-                            handleEscape();
-                        }
+                        if (consumedKeyCode == kc) consumedKeyCode = 0;
+                        else handleEscape();
                         return true;
                     }
                     return true;
@@ -292,9 +358,7 @@ public final class VerifyOverlayController {
                             && event.isCtrlPressed() && !event.isAltPressed() && !event.isShiftPressed();
                     if (isEnterConfirm || isCtrlC) {
                         if (act == KeyEvent.ACTION_DOWN) {
-                            if (event.getRepeatCount() == 0) {
-                                consumedConfirmKeyCode = kc;
-                            }
+                            if (event.getRepeatCount() == 0) consumedConfirmKeyCode = kc;
                             return true;
                         }
                         if (act == KeyEvent.ACTION_UP && consumedConfirmKeyCode == kc) {
@@ -350,7 +414,7 @@ public final class VerifyOverlayController {
         pillLp.setMargins(dp(4), dp(4), dp(4), dp(6));
         rootContainer.addView(minimizedPill, pillLp);
 
-        refreshVocabButtons();
+        vocabController.refreshButtons();
         return rootContainer;
     }
 
@@ -372,29 +436,12 @@ public final class VerifyOverlayController {
         return pill;
     }
 
-    private String overlayBodyBg() {
-        return dark ? "#162032" : "#F4F7FB";
-    }
-
-    private String overlayChromeBg() {
-        return dark ? "#0F172A" : "#E8EEF6";
-    }
-
-    private String overlayBorderColor() {
-        return dark ? "#475569" : "#64748B";
-    }
-
-    private String overlayDividerColor() {
-        return dark ? "#283548" : "#CBD5E1";
-    }
-
-    private String overlayNeutralPillBg() {
-        return dark ? "#1E293B" : "#FFFFFF";
-    }
-
-    private String overlayNeutralPillStroke() {
-        return dark ? "#334155" : "#CBD5E1";
-    }
+    private String overlayBodyBg() { return dark ? "#162032" : "#F4F7FB"; }
+    private String overlayChromeBg() { return dark ? "#0F172A" : "#E8EEF6"; }
+    private String overlayBorderColor() { return dark ? "#475569" : "#64748B"; }
+    private String overlayDividerColor() { return dark ? "#283548" : "#CBD5E1"; }
+    private String overlayNeutralPillBg() { return dark ? "#1E293B" : "#FFFFFF"; }
+    private String overlayNeutralPillStroke() { return dark ? "#334155" : "#CBD5E1"; }
 
     private View overlayDivider() {
         View v = new View(ctx);
@@ -486,7 +533,7 @@ public final class VerifyOverlayController {
             lastSyncedText = merged;
             textModified = false;
             updateCountLabel(merged.length(), "已复制");
-            if (tapWordMode) rebuildTapWordChips();
+            if (tapWordController.isActive()) tapWordController.rebuildChips();
             syncAppliedPhrasesWithText(merged);
             refreshPhrases();
             OcrHistoryStore.updateLatest(merged, currentShort, currentRouteKey);
@@ -501,8 +548,8 @@ public final class VerifyOverlayController {
                 Toast.makeText(ctx, "已停止朗读", Toast.LENGTH_SHORT).show();
                 return;
             }
-            String toRead = explainShowing
-                    ? (lastExplainSource.isEmpty() ? etResult.getText().toString().trim() : lastExplainSource)
+            String toRead = explainController.isShowing()
+                    ? (explainController.getLastSource().isEmpty() ? etResult.getText().toString().trim() : explainController.getLastSource())
                     : getSelectedOrAll();
             if (toRead.isEmpty()) {
                 Toast.makeText(ctx, "没有可朗读的内容", Toast.LENGTH_SHORT).show();
@@ -532,22 +579,24 @@ public final class VerifyOverlayController {
         englishGroup.addView(enSep, esLp);
 
         btnTapWord = makeSubPill("👆 点词", overlayNeutralPillBg(), UiKit.textBody(ctx), overlayNeutralPillStroke());
-        btnTapWord.setOnClickListener(v -> setTapWordMode(!tapWordMode));
+        btnTapWord.setOnClickListener(v -> setTapWordMode(!tapWordController.isActive()));
         addWithRightMargin(englishGroup, btnTapWord, 6, 26);
 
         Button btnVocabRoot = makeSubPill("词汇/词根", UiKit.blueSoftBg(ctx), UiKit.blueText(ctx), UiKit.blueSoftStroke(ctx));
-        btnVocabRoot.setOnClickListener(v -> launchStreamingExplain(OcrRouter.EXPLAIN_MODE_VOCAB, null));
+        btnVocabRoot.setOnClickListener(v -> explainController.launch(OcrRouter.EXPLAIN_MODE_VOCAB, null));
         addWithRightMargin(englishGroup, btnVocabRoot, 6, 26);
 
         Button btnLongSent = makeSubPill("长难句拆解",
                 dark ? "#2E1065" : "#F5F3FF", dark ? "#C4B5FD" : "#6D28D9", dark ? "#5B21B6" : "#DDD6FE");
-        btnLongSent.setOnClickListener(v -> launchStreamingExplain(OcrRouter.EXPLAIN_MODE_SENTENCE, null));
+        btnLongSent.setOnClickListener(v -> explainController.launch(OcrRouter.EXPLAIN_MODE_SENTENCE, null));
         addWithRightMargin(englishGroup, btnLongSent, 6, 26);
 
         btnAddVocab = makeSubPill("+ 生词本", UiKit.amberSoftBg(ctx), UiKit.amberText(ctx), UiKit.amberSoftStroke(ctx));
-        btnAddVocab.setOnClickListener(this::handleVocabClick);
+        btnAddVocab.setOnClickListener(vocabController::handleClick);
         btnAddVocab.setOnLongClickListener(v -> {
-            showVocabQuickEditor(getVocabCandidateWord());
+            String cand = com.shuatidazi.app.VocabStore.normalizeWord(
+                    explainController.isShowing() ? explainController.getLastSource() : getSelectedOrAll());
+            vocabController.showQuickEditor(cand);
             return true;
         });
         englishGroup.addView(btnAddVocab, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(26)));
@@ -568,7 +617,7 @@ public final class VerifyOverlayController {
         editorCol.setOrientation(LinearLayout.VERTICAL);
 
         buildRetryStatusBar(editorCol);
-        buildVocabBanner(editorCol);
+        vocabController.buildBannerView(editorCol);
 
         etResult = new EditText(ctx);
         etResult.setText(initialText);
@@ -583,8 +632,8 @@ public final class VerifyOverlayController {
         editorCol.addView(etResult, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        buildTapWordArea(editorCol);
-        buildExplainPanel(editorCol);
+        tapWordController.buildView(editorCol);
+        explainController.buildView(editorCol);
         buildPhraseBar(editorCol);
 
         bodyFrame.addView(editorCol, new FrameLayout.LayoutParams(
@@ -613,7 +662,6 @@ public final class VerifyOverlayController {
         });
 
         buildPopupOverlay(bodyFrame);
-
         card.addView(bodyFrame, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
     }
@@ -664,142 +712,6 @@ public final class VerifyOverlayController {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
-    private void buildVocabBanner(LinearLayout parent) {
-        vocabBanner = new LinearLayout(ctx);
-        vocabBanner.setOrientation(LinearLayout.HORIZONTAL);
-        vocabBanner.setGravity(Gravity.CENTER_VERTICAL);
-        vocabBanner.setPadding(dp(10), dp(6), dp(6), dp(6));
-        vocabBanner.setVisibility(View.GONE);
-
-        tvVocabBanner = new TextView(ctx);
-        tvVocabBanner.setTextSize(12f);
-        tvVocabBanner.setMaxLines(2);
-        tvVocabBanner.setEllipsize(TextUtils.TruncateAt.END);
-        vocabBanner.addView(tvVocabBanner, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        btnVocabBannerAct1 = UiKit.pillButton(ctx, "", UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
-        btnVocabBannerAct1.setTextSize(11f);
-        btnVocabBannerAct1.setPadding(dp(8), 0, dp(8), 0);
-        btnVocabBannerAct1.setVisibility(View.GONE);
-        LinearLayout.LayoutParams vb1Lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(24));
-        vb1Lp.leftMargin = dp(6);
-        vocabBanner.addView(btnVocabBannerAct1, vb1Lp);
-
-        btnVocabBannerAct2 = UiKit.pillButton(ctx, "", UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
-        btnVocabBannerAct2.setTextSize(11f);
-        btnVocabBannerAct2.setPadding(dp(8), 0, dp(8), 0);
-        btnVocabBannerAct2.setVisibility(View.GONE);
-        LinearLayout.LayoutParams vb2Lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(24));
-        vb2Lp.leftMargin = dp(4);
-        vocabBanner.addView(btnVocabBannerAct2, vb2Lp);
-
-        TextView btnCloseBanner = new TextView(ctx);
-        btnCloseBanner.setText("✕");
-        btnCloseBanner.setTextColor(Color.parseColor(UiKit.textMuted(ctx)));
-        btnCloseBanner.setTextSize(12.5f);
-        btnCloseBanner.setPadding(dp(6), dp(2), dp(4), dp(2));
-        btnCloseBanner.setOnClickListener(v -> vocabBanner.setVisibility(View.GONE));
-        vocabBanner.addView(btnCloseBanner);
-
-        parent.addView(vocabBanner, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-    }
-
-    private void buildTapWordArea(LinearLayout parent) {
-        tapWordScroll = new ScrollView(ctx);
-        tapWordScroll.setVisibility(View.GONE);
-        LinearLayout wrap = new LinearLayout(ctx);
-        wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setPadding(dp(12), dp(8), dp(12), dp(10));
-
-        LinearLayout hintRow = new LinearLayout(ctx);
-        hintRow.setOrientation(LinearLayout.HORIZONTAL);
-        hintRow.setGravity(Gravity.CENTER_VERTICAL);
-        tvTapSelected = UiKit.text(ctx, "轻点英文词块选取（支持连点多个词）", 11.5f, UiKit.textSub(ctx), false);
-        tvTapSelected.setSingleLine(true);
-        tvTapSelected.setEllipsize(TextUtils.TruncateAt.END);
-        hintRow.addView(tvTapSelected, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        btnTapVocab = UiKit.pillButton(ctx, "+ 生词本", UiKit.amberSoftBg(ctx), UiKit.amberText(ctx), UiKit.amberSoftStroke(ctx));
-        btnTapVocab.setTextSize(11f);
-        btnTapVocab.setPadding(dp(9), 0, dp(9), 0);
-        btnTapVocab.setVisibility(View.GONE);
-        btnTapVocab.setOnClickListener(this::handleVocabClick);
-        btnTapVocab.setOnLongClickListener(v -> {
-            showVocabQuickEditor(getVocabCandidateWord());
-            return true;
-        });
-        LinearLayout.LayoutParams tvbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(24));
-        tvbLp.leftMargin = dp(6);
-        tvbLp.rightMargin = dp(2);
-        hintRow.addView(btnTapVocab, tvbLp);
-
-        TextView btnClearTap = UiKit.text(ctx, "清空", 11.5f, UiKit.blueText(ctx), true);
-        btnClearTap.setPadding(dp(8), dp(2), dp(4), dp(2));
-        btnClearTap.setOnClickListener(v -> rebuildTapWordChips());
-        hintRow.addView(btnClearTap);
-        wrap.addView(hintRow, UiKit.matchWrap(ctx, 0));
-
-        wordFlow = new WordFlowLayout(ctx, dp(6), dp(6));
-        wrap.addView(wordFlow, UiKit.matchWrap(ctx, 8));
-        tapWordScroll.addView(wrap);
-        parent.addView(tapWordScroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-    }
-
-    private void buildExplainPanel(LinearLayout parent) {
-        explainPanel = new LinearLayout(ctx);
-        explainPanel.setOrientation(LinearLayout.VERTICAL);
-        explainPanel.setVisibility(View.GONE);
-
-        LinearLayout topBar = new LinearLayout(ctx);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp(12), dp(6), dp(10), dp(6));
-        topBar.setBackgroundColor(Color.parseColor(overlayChromeBg()));
-
-        tvExplainMode = UiKit.text(ctx, "AI 讲解", 12f, UiKit.greenText(ctx), true);
-        tvExplainMode.setSingleLine(true);
-        tvExplainMode.setEllipsize(TextUtils.TruncateAt.END);
-        topBar.addView(tvExplainMode, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button btnRetryExplain = UiKit.pillButton(ctx, "↻ 重讲",
-                UiKit.greenSoftBg(ctx), UiKit.greenText(ctx), UiKit.greenSoftStroke(ctx));
-        btnRetryExplain.setTextSize(11f);
-        btnRetryExplain.setPadding(dp(9), 0, dp(9), 0);
-        btnRetryExplain.setOnClickListener(v -> launchStreamingExplain(
-                lastExplainMode,
-                lastExplainSource.trim().isEmpty() ? null : lastExplainSource));
-        addWithRightMargin(topBar, btnRetryExplain, 6, 25);
-
-        Button btnCopyExplain = UiKit.pillButton(ctx, "复制解析", overlayNeutralPillBg(), UiKit.textBody(ctx), overlayNeutralPillStroke());
-        btnCopyExplain.setTextSize(11f);
-        btnCopyExplain.setPadding(dp(9), 0, dp(9), 0);
-        btnCopyExplain.setOnClickListener(v -> {
-            String txt = tvExplain.getText().toString().trim();
-            if (!txt.isEmpty()) UiUtils.copyText(ctx, txt, "已复制解析内容");
-        });
-        topBar.addView(btnCopyExplain, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(25)));
-        explainPanel.addView(topBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        explainPanel.addView(overlayDivider());
-
-        explainScroll = new ScrollView(ctx);
-        tvExplain = new TextView(ctx);
-        tvExplain.setTextColor(Color.parseColor(UiKit.textMain(ctx)));
-        tvExplain.setTextSize(14.5f);
-        tvExplain.setLineSpacing(dp(3), 1.18f);
-        tvExplain.setTextIsSelectable(true);
-        tvExplain.setPadding(dp(14), dp(10), dp(14), dp(14));
-        explainScroll.addView(tvExplain);
-        explainPanel.addView(explainScroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        parent.addView(explainPanel, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-    }
-
     private void buildPhraseBar(LinearLayout parent) {
         phraseBarDivider = overlayDivider();
         parent.addView(phraseBarDivider);
@@ -839,7 +751,7 @@ public final class VerifyOverlayController {
     }
 
     private void updatePhraseBarVisibility() {
-        int vis = (!explainShowing && !tapWordMode) ? View.VISIBLE : View.GONE;
+        int vis = (!explainController.isShowing() && !tapWordController.isActive()) ? View.VISIBLE : View.GONE;
         if (phraseBarDivider != null) phraseBarDivider.setVisibility(vis);
         if (phraseBar != null) phraseBar.setVisibility(vis);
     }
@@ -852,12 +764,10 @@ public final class VerifyOverlayController {
 
         int appliedCount = appliedPhraseContents.size();
         if (appliedCount > 0) {
-            btnAllPhrases.setText("💬 已拼" + appliedCount + " ▾");
             applyPillStyle(btnAllPhrases, "💬 已拼" + appliedCount + " ▾",
                     UiKit.blueSoftBg(ctx), UiKit.blueText(ctx), UiKit.blueSoftStroke(ctx));
         } else if (list.size() > VerifyPhraseHelper.MAX_INLINE_CHIPS) {
-            String label = "💬 " + list.size() + "条 ▾";
-            applyPillStyle(btnAllPhrases, label,
+            applyPillStyle(btnAllPhrases, "💬 " + list.size() + "条 ▾",
                     overlayNeutralPillBg(), UiKit.textBody(ctx), overlayNeutralPillStroke());
         } else {
             applyPillStyle(btnAllPhrases, "💬 常用语 ▾",
@@ -915,15 +825,10 @@ public final class VerifyOverlayController {
             String fullBody = item.content == null ? "" : item.content.trim();
             String tip = fullTitle.equals(fullBody) ? fullBody : (fullTitle + "\n" + fullBody);
             chip.setContentDescription(tip);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                chip.setTooltipText(tip);
-            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) chip.setTooltipText(tip);
 
             chip.setOnClickListener(v -> {
-                try {
-                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                } catch (Throwable ignored) {
-                }
+                try { v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); } catch (Throwable ignored) {}
                 captureCursorPosition();
                 clearEditorFocus();
                 toggleAppendPhrase(item);
@@ -962,8 +867,9 @@ public final class VerifyOverlayController {
     }
 
     private void syncAppliedPhrasesWithText(String text) {
-        if (appliedPhraseContents.isEmpty()) return;
-        appliedPhraseContents.removeIf(c -> !VerifyPhraseHelper.containsPhraseSegment(text, c));
+        if (!appliedPhraseContents.isEmpty()) {
+            appliedPhraseContents.removeIf(c -> !VerifyPhraseHelper.containsPhraseSegment(text, c));
+        }
     }
 
     private void resetPhraseTracking() {
@@ -985,8 +891,7 @@ public final class VerifyOverlayController {
         pushPhraseUndoSnapshot(prevText);
         suppressTextWatcher = true;
         etResult.setText(newText);
-        int safeCursor = Math.max(0, Math.min(newText.length(), cursorPos));
-        etResult.setSelection(safeCursor);
+        etResult.setSelection(Math.max(0, Math.min(newText.length(), cursorPos)));
         suppressTextWatcher = false;
         lastSyncedText = newText;
         textModified = false;
@@ -1170,7 +1075,7 @@ public final class VerifyOverlayController {
         popupCard.addView(popupHeaderSlot, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        popupScroll = new MaxHeightScrollView(ctx);
+        popupScroll = new VerifyWindowGestureHelper.MaxHeightScrollView(ctx);
         popupScroll.setVerticalScrollBarEnabled(true);
         popupList = new LinearLayout(ctx);
         popupList.setOrientation(LinearLayout.VERTICAL);
@@ -1213,9 +1118,7 @@ public final class VerifyOverlayController {
                     int compactW = estimateFooterButtonsWidth(VerifyFooterHelper.TIER_COMPACT_ICONS);
                     int nextTier = VerifyFooterHelper.selectTier(
                             innerAvail, fullW, dp(72), compactW, dp(32));
-                    if (nextTier != footerTier) {
-                        applyFooterTier(nextTier);
-                    }
+                    if (nextTier != footerTier) applyFooterTier(nextTier);
                 }
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec);
             }
@@ -1249,10 +1152,8 @@ public final class VerifyOverlayController {
                 englishGroup.setVisibility(TtsHelper.containsEnglishWord(txt) ? View.VISIBLE : View.GONE);
                 int prevApplied = appliedPhraseContents.size();
                 syncAppliedPhrasesWithText(txt);
-                if (appliedPhraseContents.size() != prevApplied) {
-                    refreshPhrases();
-                }
-                refreshVocabButtons();
+                if (appliedPhraseContents.size() != prevApplied) refreshPhrases();
+                vocabController.refreshButtons();
             }
         });
 
@@ -1263,11 +1164,8 @@ public final class VerifyOverlayController {
         btnExplain.setMinimumWidth(0);
         btnExplain.setPadding(dp(10), 0, dp(10), 0);
         btnExplain.setOnClickListener(v -> {
-            if (explainShowing) {
-                exitExplainView();
-            } else {
-                launchStreamingExplain(OcrRouter.EXPLAIN_MODE_GENERAL, null);
-            }
+            if (explainController.isShowing()) explainController.exit();
+            else explainController.launch(OcrRouter.EXPLAIN_MODE_GENERAL, null);
         });
         addWithRightMargin(footer, btnExplain, 5, 32);
 
@@ -1344,24 +1242,23 @@ public final class VerifyOverlayController {
     }
 
     private int estimateFooterButtonsWidth(int tier) {
-        int explainW = estimateTextPillWidth(btnExplain, explainShowing ? "返回原文" : "译/释", 10);
-        String aiLabel = currentAiTarget.label + " ▾";
-        int aiStudioW = Math.min(dp(136), estimateTextPillWidth(btnAiStudio, aiLabel, 11));
-        int aiChatW = estimateTextPillWidth(btnAiChat, explainShowing ? "追问" : "AI 对话", 10);
+        int explainW = estimateTextPillWidth(btnExplain, explainController.isShowing() ? "返回原文" : "译/释", 10);
+        int aiStudioW = Math.min(dp(136), estimateTextPillWidth(btnAiStudio, currentAiTarget.label + " ▾", 11));
+        int aiChatW = estimateTextPillWidth(btnAiChat, explainController.isShowing() ? "追问" : "AI 对话", 10);
         int gripW = dp(24);
         int margins = dp(5) * 4 + dp(3);
         if (tier == VerifyFooterHelper.TIER_FULL) {
-            int shareW = estimateTextPillWidth(btnShare, "分享", 9);
-            int copyW = estimateTextPillWidth(btnCopyOnly, "复制", 9);
-            return explainW + aiStudioW + aiChatW + shareW + copyW + gripW + margins + dp(5);
+            return explainW + aiStudioW + aiChatW
+                    + estimateTextPillWidth(btnShare, "分享", 9)
+                    + estimateTextPillWidth(btnCopyOnly, "复制", 9)
+                    + gripW + margins + dp(5);
         }
         return explainW + aiStudioW + aiChatW + dp(30) + dp(30) + gripW + margins + dp(5);
     }
 
     private int estimateTextPillWidth(Button btn, String text, int padHorizontalDp) {
         if (btn == null) return dp(48);
-        String safe = text == null ? "" : text;
-        float textW = btn.getPaint().measureText(safe);
+        float textW = btn.getPaint().measureText(text == null ? "" : text);
         return (int) Math.ceil(textW) + dp(padHorizontalDp) * 2 + dp(2);
     }
 
@@ -1380,8 +1277,7 @@ public final class VerifyOverlayController {
                     sLp.width = dp(30);
                     sLp.height = dp(30);
                     btnShare.setText("");
-                    int iconPx = dp(14);
-                    int padH = Math.max(0, (dp(30) - iconPx) / 2);
+                    int padH = Math.max(0, (dp(30) - dp(14)) / 2);
                     btnShare.setPadding(padH, 0, padH, 0);
                     btnShare.setCompoundDrawablePadding(0);
                     btnShare.setCompoundDrawables(
@@ -1403,8 +1299,7 @@ public final class VerifyOverlayController {
                 cLp.width = dp(30);
                 cLp.height = dp(30);
                 btnCopyOnly.setText("");
-                int iconPx = dp(14);
-                int padH = Math.max(0, (dp(30) - iconPx) / 2);
+                int padH = Math.max(0, (dp(30) - dp(14)) / 2);
                 btnCopyOnly.setPadding(padH, 0, padH, 0);
                 btnCopyOnly.setCompoundDrawablePadding(0);
                 btnCopyOnly.setCompoundDrawables(
@@ -1419,10 +1314,7 @@ public final class VerifyOverlayController {
             btnCopyOnly.setLayoutParams(cLp);
         }
 
-        if (btnFooterMore != null) {
-            btnFooterMore.setVisibility(overflowShare ? View.VISIBLE : View.GONE);
-        }
-
+        if (btnFooterMore != null) btnFooterMore.setVisibility(overflowShare ? View.VISIBLE : View.GONE);
         if (tvCount != null) {
             tvCount.setVisibility(overflowShare ? View.GONE : View.VISIBLE);
             tvCount.setText(VerifyFooterHelper.formatCountText(lastCountLen, lastCountStatus, tier));
@@ -1431,9 +1323,7 @@ public final class VerifyOverlayController {
 
     private void updateCountLabel(int charCount, String statusSuffix) {
         lastCountLen = Math.max(0, charCount);
-        if (statusSuffix != null && !statusSuffix.isEmpty()) {
-            lastCountStatus = statusSuffix;
-        }
+        if (statusSuffix != null && !statusSuffix.isEmpty()) lastCountStatus = statusSuffix;
         if (tvCount != null) {
             int activeTier = footerTier >= 0 ? footerTier : VerifyFooterHelper.TIER_FULL;
             tvCount.setText(VerifyFooterHelper.formatCountText(lastCountLen, lastCountStatus, activeTier));
@@ -1504,9 +1394,7 @@ public final class VerifyOverlayController {
         AppExecutors.runNetwork(() -> {
             try {
                 String raw = OcrRouter.callRoute(cachedImage, targetRoute, cfg, activeRetryConnRef, () -> dismissed, true);
-                if (OcrRouter.isExplicitNoTextResponse(raw)) {
-                    throw new Exception("模型判断图片中无文字内容");
-                }
+                if (OcrRouter.isExplicitNoTextResponse(raw)) throw new Exception("模型判断图片中无文字内容");
                 String cleaned = OcrRouter.cleanOcrResult(raw);
                 if (cleaned.isEmpty()) throw new Exception("未提取到文字");
                 mainHandler.post(() -> {
@@ -1521,7 +1409,7 @@ public final class VerifyOverlayController {
                     textModified = false;
                     updateCountLabel(cleaned.length(), "已复制");
                     OcrHistoryStore.updateLatest(cleaned, targetRoute.shortLabel, targetRoute.routeKey);
-                    if (tapWordMode) rebuildTapWordChips();
+                    if (tapWordController.isActive()) tapWordController.rebuildChips();
                     resetPhraseTracking();
                     refreshPhrases();
                     tvModelChip.setText(currentShort + " ▾");
@@ -1535,9 +1423,7 @@ public final class VerifyOverlayController {
                     UiUtils.copyText(ctx, cleaned, null);
                     isRetrying = false;
                     mainHandler.postDelayed(() -> {
-                        if (!dismissed && !isRetrying) {
-                            retryStatusBar.setVisibility(View.GONE);
-                        }
+                        if (!dismissed && !isRetrying) retryStatusBar.setVisibility(View.GONE);
                     }, 2000L);
                 });
             } catch (Throwable e) {
@@ -1569,244 +1455,28 @@ public final class VerifyOverlayController {
         });
     }
 
-    private void launchStreamingExplain(final int mode, String explicitSrc) {
-        clearEditorFocus();
-        final int mySeq = ++explainSeq;
-        if (explaining) {
-            AppExecutors.disconnectQuietly(activeExplainConnRef.getAndSet(null));
-        }
-        final String src = (explicitSrc != null && !explicitSrc.trim().isEmpty())
-                ? explicitSrc.trim() : getSelectedOrAll();
-        if (src.isEmpty()) return;
-
-        OcrRouter.Route route = OcrRouter.findRouteByKey(currentRouteKey, cfg);
-        if (route == null || route.dedicatedOcr) {
-            route = OcrRouter.findHealthyGeneralRoute(cfg, null);
-        }
-        if (route == null) {
-            showVocabBanner(false, true, "请先配置至少一个通用模型才能使用 AI 讲解", null, null, null, null, 4000L);
-            return;
-        }
-        final OcrRouter.Route chosenRoute = route;
-        final int role = currentRole;
-        lastExplainMode = mode;
-        String modeTitle = mode == OcrRouter.EXPLAIN_MODE_VOCAB ? "📖 词汇与词根精讲"
-                : (mode == OcrRouter.EXPLAIN_MODE_SENTENCE ? "🧩 长难句结构拆解"
-                : ("✨ " + OcrRouter.getExplainRoleName(ctx, role)));
-        tvExplainMode.setText(modeTitle + " · " + chosenRoute.shortLabel);
-        lastExplainSource = src;
-        lastExplainResult = "";
-
-        explaining = true;
-        explainShowing = true;
-        if (btnMergeLines != null) btnMergeLines.setVisibility(View.GONE);
-        etResult.setVisibility(View.GONE);
-        tapWordScroll.setVisibility(View.GONE);
-        explainPanel.setVisibility(View.VISIBLE);
-        updatePhraseBarVisibility();
-        tvExplain.setText("⏳ 正在流式生成...");
-        if (explainScroll != null) explainScroll.scrollTo(0, 0);
-        btnExplain.setText("返回原文");
-        if (btnAiChat != null) btnAiChat.setText("追问");
-        refreshVocabButtons();
-
-        AppExecutors.runNetwork(() -> {
-            String finalOut = "";
-            boolean ok = true;
-            try {
-                finalOut = OcrRouter.explainTextStream(
-                        src, mode, role, chosenRoute, cfg, activeExplainConnRef,
-                        () -> dismissed || mySeq != explainSeq,
-                        accumulated -> mainHandler.post(() -> {
-                            if (dismissed || mySeq != explainSeq) return;
-                            boolean follow = isScrollNearBottom(explainScroll, dp(72));
-                            lastExplainResult = accumulated;
-                            tvExplain.setText(accumulated);
-                            if (follow && explainScroll != null) {
-                                explainScroll.post(() -> {
-                                    if (!dismissed && explainScroll != null && explainScroll.getChildCount() > 0) {
-                                        int targetY = Math.max(0, explainScroll.getChildAt(0).getHeight()
-                                                - explainScroll.getHeight() + explainScroll.getPaddingBottom());
-                                        explainScroll.scrollTo(0, targetY);
-                                    }
-                                });
-                            }
-                        }));
-            } catch (Exception e) {
-                ok = false;
-                finalOut = "解析失败：" + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
-            }
-            final String result = finalOut;
-            final boolean success = ok;
-            final OcrRouter.Route fallbackGeneral = !success
-                    ? OcrRouter.findHealthyGeneralRoute(cfg, chosenRoute.routeKey) : null;
-            mainHandler.post(() -> {
-                if (mySeq != explainSeq) return;
-                explaining = false;
-                if (dismissed || !explainShowing) return;
-                if (!success) {
-                    modelDrawer.refreshHighlights();
-                    if (lastExplainResult.isEmpty()) {
-                        exitExplainView();
-                        showVocabBanner(false, true, result,
-                                fallbackGeneral != null ? ("换 " + fallbackGeneral.shortLabel) : null,
-                                fallbackGeneral != null ? () -> {
-                                    currentRouteKey = fallbackGeneral.routeKey;
-                                    currentShort = fallbackGeneral.shortLabel;
-                                    tvModelChip.setText(currentShort + " ▾");
-                                    modelDrawer.updateCurrentRoute(currentRouteKey);
-                                    launchStreamingExplain(mode, src);
-                                } : null,
-                                null, null, 6000L);
-                    } else {
-                        tvExplain.setText(lastExplainResult + "\n\n[" + result + "]");
-                    }
-                    return;
-                }
-                lastExplainResult = result;
-                tvExplain.setText(result.isEmpty() ? "（模型未返回内容）" : result);
-                syncVocabAfterExplain(src, mode, result);
-                refreshVocabButtons();
-            });
-        });
-    }
-
-    private void syncVocabAfterExplain(String src, int mode, String result) {
-        final String normSrc = VocabStore.normalizeWord(src);
-        if (normSrc.isEmpty() || normSrc.length() > 80 || result.trim().isEmpty()) return;
-        VocabStore.Entry saved = VocabStore.findByWord(ctx, normSrc);
-        boolean wantAutoSync = normSrc.equalsIgnoreCase(pendingVocabAutoSyncWord)
-                || (mode == OcrRouter.EXPLAIN_MODE_VOCAB && saved != null && saved.meaning.isEmpty());
-        if (wantAutoSync) {
-            String[] meta = VocabStore.parseWordMetaFromExplain(normSrc, result);
-            if (!meta[0].isEmpty() || !meta[1].isEmpty()) {
-                VocabStore.upsert(ctx, normSrc, meta[0], meta[1]);
-                pendingVocabAutoSyncWord = "";
-                refreshTapChipStyles();
-                showVocabBanner(true, false,
-                        "✨ 已自动补全生词「" + normSrc + "」的音标与释义",
-                        "编辑", () -> showVocabQuickEditor(normSrc),
-                        "查看词本", this::openVocabBook, 5000L);
-            }
-        }
-    }
-
-    private void exitExplainView() {
-        explainSeq++;
-        if (explaining) {
-            AppExecutors.disconnectQuietly(activeExplainConnRef.getAndSet(null));
-            explaining = false;
-        }
-        explainShowing = false;
-        explainPanel.setVisibility(View.GONE);
-        if (btnMergeLines != null) btnMergeLines.setVisibility(View.VISIBLE);
-        if (tapWordMode) {
-            tapWordScroll.setVisibility(View.VISIBLE);
-            etResult.setVisibility(View.GONE);
-        } else {
-            etResult.setVisibility(View.VISIBLE);
-            tapWordScroll.setVisibility(View.GONE);
-        }
-        updatePhraseBarVisibility();
-        btnExplain.setText("译/释");
-        if (btnAiChat != null) btnAiChat.setText("AI 对话");
-        refreshVocabButtons();
-    }
-
     private void setTapWordMode(boolean enable) {
         clearEditorFocus();
-        if (explainShowing) exitExplainView();
-        tapWordMode = enable;
-        if (tapWordMode) {
-            rebuildTapWordChips();
+        if (explainController.isShowing()) explainController.exit();
+        tapWordController.setActive(enable);
+        if (enable) {
             etResult.setVisibility(View.GONE);
-            tapWordScroll.setVisibility(View.VISIBLE);
             btnTapWord.setBackground(UiKit.rounded(ctx, UiKit.BLUE, 18, null));
             btnTapWord.setTextColor(Color.WHITE);
             btnTapWord.setText("✎ 编辑");
         } else {
-            tapWordScroll.setVisibility(View.GONE);
             etResult.setVisibility(View.VISIBLE);
             btnTapWord.setBackground(UiKit.rounded(ctx, overlayNeutralPillBg(), 18, overlayNeutralPillStroke()));
             btnTapWord.setTextColor(Color.parseColor(UiKit.textBody(ctx)));
             btnTapWord.setText("👆 点词");
         }
         updatePhraseBarVisibility();
-        refreshVocabButtons();
-    }
-
-    private void rebuildTapWordChips() {
-        wordFlow.removeAllViews();
-        tapTokens.clear();
-        tapChipViews.clear();
-        selectedTokenIndices.clear();
-        Matcher m = TOKEN_PATTERN.matcher(etResult.getText().toString());
-        while (m.find()) {
-            final int tokenIdx = tapTokens.size();
-            final String tok = m.group();
-            tapTokens.add(tok);
-            TextView chip = new TextView(ctx);
-            chip.setText(tok);
-            chip.setTextSize(14f);
-            chip.setPadding(dp(8), dp(5), dp(8), dp(5));
-            chip.setOnClickListener(v -> {
-                if (selectedTokenIndices.contains(tokenIdx)) selectedTokenIndices.remove(tokenIdx);
-                else selectedTokenIndices.add(tokenIdx);
-                refreshTapChipStyles();
-                updateTapSelectedSummary();
-            });
-            tapChipViews.add(chip);
-            wordFlow.addView(chip);
-            if (tapTokens.size() >= 220) break;
-        }
-        refreshTapChipStyles();
-        updateTapSelectedSummary();
-    }
-
-    private void refreshTapChipStyles() {
-        if (tapChipViews.isEmpty()) return;
-        Set<String> savedLower = new HashSet<>();
-        for (VocabStore.Entry ve : VocabStore.load(ctx)) {
-            savedLower.add(ve.word.toLowerCase(Locale.ROOT));
-        }
-        for (int i = 0; i < tapChipViews.size() && i < tapTokens.size(); i++) {
-            TextView chip = tapChipViews.get(i);
-            if (selectedTokenIndices.contains(i)) {
-                chip.setBackground(UiKit.rounded(ctx, UiKit.BLUE, 8, null));
-                chip.setTextColor(Color.WHITE);
-            } else if (savedLower.contains(VocabStore.normalizeWord(tapTokens.get(i)).toLowerCase(Locale.ROOT))) {
-                chip.setBackground(UiKit.rounded(ctx, UiKit.greenSoftBg(ctx), 8, UiKit.greenSoftStroke(ctx)));
-                chip.setTextColor(Color.parseColor(UiKit.greenText(ctx)));
-            } else {
-                chip.setBackground(UiKit.rounded(ctx, UiKit.bgSurface(ctx), 8, UiKit.border(ctx)));
-                chip.setTextColor(Color.parseColor(UiKit.textMain(ctx)));
-            }
-        }
-    }
-
-    private void updateTapSelectedSummary() {
-        if (selectedTokenIndices.isEmpty()) {
-            tvTapSelected.setText("轻点英文词块选取（绿底为已收藏）");
-            tvTapSelected.setTextColor(Color.parseColor(UiKit.textSub(ctx)));
-        } else {
-            tvTapSelected.setText("已选：" + getSelectedOrAll());
-            tvTapSelected.setTextColor(Color.parseColor(UiKit.blueText(ctx)));
-        }
-        refreshVocabButtons();
+        vocabController.refreshButtons();
     }
 
     private String getSelectedOrAll() {
-        if (tapWordMode && !selectedTokenIndices.isEmpty()) {
-            StringBuilder sb = new StringBuilder();
-            for (Integer idx : selectedTokenIndices) {
-                if (idx >= 0 && idx < tapTokens.size()) {
-                    if (sb.length() > 0) sb.append(' ');
-                    sb.append(tapTokens.get(idx));
-                }
-            }
-            String res = sb.toString().trim();
-            if (!res.isEmpty()) return res;
-        }
+        String tapSel = tapWordController.getSelectedTokensText();
+        if (!tapSel.isEmpty()) return tapSel;
         int ss = Math.min(etResult.getSelectionStart(), etResult.getSelectionEnd());
         int se = Math.max(etResult.getSelectionStart(), etResult.getSelectionEnd());
         String full = etResult.getText().toString();
@@ -1817,172 +1487,10 @@ public final class VerifyOverlayController {
         return full.trim();
     }
 
-    private String getVocabCandidateWord() {
-        return VocabStore.normalizeWord(explainShowing ? lastExplainSource : getSelectedOrAll());
-    }
-
-    private void refreshVocabButtons() {
-        String cand = getVocabCandidateWord();
-        VocabStore.Entry existing = (!cand.isEmpty() && cand.length() <= 80) ? VocabStore.findByWord(ctx, cand) : null;
-        boolean hasRicherExplain = false;
-        if (existing != null && cand.equalsIgnoreCase(VocabStore.normalizeWord(lastExplainSource))
-                && !lastExplainResult.trim().isEmpty()) {
-            String[] meta = VocabStore.parseWordMetaFromExplain(cand, lastExplainResult);
-            hasRicherExplain = (!meta[0].isEmpty() && existing.phonetic.isEmpty())
-                    || (!meta[1].isEmpty() && existing.meaning.isEmpty());
-        }
-
-        String mainLabel, tapLabel, bg, fg, stroke;
-        if (existing != null && hasRicherExplain) {
-            mainLabel = "↻ 补全释义";
-            tapLabel = "↻ 补释义";
-            bg = UiKit.blueSoftBg(ctx);
-            fg = UiKit.blueText(ctx);
-            stroke = UiKit.blueSoftStroke(ctx);
-        } else if (existing != null) {
-            mainLabel = "✓ 已在生词本";
-            tapLabel = "✓ 已收藏";
-            bg = UiKit.greenSoftBg(ctx);
-            fg = UiKit.greenText(ctx);
-            stroke = UiKit.greenSoftStroke(ctx);
-        } else {
-            mainLabel = "+ 生词本";
-            tapLabel = "+ 收藏";
-            bg = UiKit.amberSoftBg(ctx);
-            fg = UiKit.amberText(ctx);
-            stroke = UiKit.amberSoftStroke(ctx);
-        }
-
-        applyPillStyle(btnAddVocab, mainLabel, bg, fg, stroke);
-        applyPillStyle(btnTapVocab, tapLabel, bg, fg, stroke);
-        btnTapVocab.setVisibility(selectedTokenIndices.isEmpty() ? View.GONE : View.VISIBLE);
-    }
-
     private void applyPillStyle(Button b, String label, String bg, String fg, String stroke) {
         b.setText(label);
         b.setBackground(UiKit.rounded(ctx, bg, 18, stroke));
         b.setTextColor(Color.parseColor(fg));
-    }
-
-    private void handleVocabClick(View anchor) {
-        if (anchor != null) {
-            try {
-                anchor.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            } catch (Throwable ignored) {
-            }
-            anchor.animate().cancel();
-            anchor.animate().scaleX(1.08f).scaleY(1.08f).setDuration(85L)
-                    .withEndAction(() -> anchor.animate().scaleX(1f).scaleY(1f).setDuration(110L).start())
-                    .start();
-        }
-        final String word = getVocabCandidateWord();
-        if (word.isEmpty()) {
-            showVocabBanner(false, true, "请先点选或选中要收藏的单词/短语",
-                    "👆 点词", () -> setTapWordMode(true),
-                    "手动添加", () -> showVocabQuickEditor(""), 4500L);
-            return;
-        }
-        if (word.length() > 80) {
-            if (!explainShowing && !tapWordMode) {
-                setTapWordMode(true);
-                showVocabBanner(false, true, "全文较长，已切至点词模式：轻点词块后再收藏",
-                        "手动添加", () -> showVocabQuickEditor(""), null, null, 6000L);
-            } else {
-                showVocabBanner(false, true, "选中内容超过 80 字，请选具体单词或短语",
-                        explainShowing ? "👆 去点词" : null,
-                        explainShowing ? () -> { exitExplainView(); setTapWordMode(true); } : null,
-                        "手动添加", () -> showVocabQuickEditor(""), 5000L);
-            }
-            return;
-        }
-
-        VocabStore.Entry existing = VocabStore.findByWord(ctx, word);
-        boolean isSameExplain = word.equalsIgnoreCase(VocabStore.normalizeWord(lastExplainSource));
-        String[] meta = VocabStore.parseWordMetaFromExplain(word, isSameExplain ? lastExplainResult : "");
-        boolean hasRicherMeta = existing != null && (
-                (!meta[0].isEmpty() && existing.phonetic.isEmpty())
-                        || (!meta[1].isEmpty() && (existing.meaning.isEmpty() || !meta[1].equals(existing.meaning))));
-
-        if (existing != null && !hasRicherMeta) {
-            if (explaining && isSameExplain) {
-                pendingVocabAutoSyncWord = word;
-                showVocabBanner(false, false, "「" + word + "」已在生词本，讲解完成后自动同步释义",
-                        "查看词本", this::openVocabBook, null, null, 4500L);
-                return;
-            }
-            if (word.equalsIgnoreCase(lastJustSavedWord) && System.currentTimeMillis() - lastJustSavedAt < 600L) {
-                return;
-            }
-            showVocabQuickEditor(word);
-            return;
-        }
-
-        boolean isNew = VocabStore.upsert(ctx, word, meta[0], meta[1]);
-        lastJustSavedWord = word;
-        lastJustSavedAt = System.currentTimeMillis();
-        if (explaining && isSameExplain) pendingVocabAutoSyncWord = word;
-        refreshVocabButtons();
-        refreshTapChipStyles();
-
-        int totalCount = VocabStore.countTotal(ctx);
-        if (isNew) {
-            if (!meta[1].isEmpty()) {
-                String msg = "✓ 已加入生词本「" + word + "」" + (meta[0].isEmpty() ? "" : " " + meta[0]) + "（共 " + totalCount + " 词）";
-                showVocabBanner(true, false, msg, "编辑", () -> showVocabQuickEditor(word), "查看词本", this::openVocabBook, 5000L);
-            } else if (explaining && isSameExplain) {
-                showVocabBanner(true, false, "✓ 已加入生词本「" + word + "」，讲解完自动补释义",
-                        "编辑", () -> showVocabQuickEditor(word), "查看词本", this::openVocabBook, 5000L);
-            } else {
-                showVocabBanner(true, false, "✓ 已加入生词本「" + word + "」（暂无释义）",
-                        "✨ AI补释义", () -> {
-                            pendingVocabAutoSyncWord = word;
-                            launchStreamingExplain(OcrRouter.EXPLAIN_MODE_VOCAB, word);
-                        }, "查看词本", this::openVocabBook, 5500L);
-            }
-        } else {
-            showVocabBanner(true, false, "✓ 已同步音标与释义至「" + word + "」",
-                    "编辑", () -> showVocabQuickEditor(word), "查看词本", this::openVocabBook, 4800L);
-        }
-    }
-
-    private void showVocabBanner(
-            boolean success, boolean warn, String msg,
-            String act1Label, Runnable act1,
-            String act2Label, Runnable act2,
-            long autoHideMs) {
-        final int seq = ++vocabBannerSeq;
-        String bg = success ? UiKit.greenSoftBg(ctx) : (warn ? UiKit.amberSoftBg(ctx) : UiKit.blueSoftBg(ctx));
-        String fg = success ? UiKit.greenText(ctx) : (warn ? UiKit.amberText(ctx) : UiKit.blueText(ctx));
-        vocabBanner.setBackgroundColor(Color.parseColor(bg));
-        tvVocabBanner.setTextColor(Color.parseColor(fg));
-        tvVocabBanner.setText(msg);
-
-        bindBannerAction(btnVocabBannerAct1, act1Label, act1);
-        bindBannerAction(btnVocabBannerAct2, act2Label, act2);
-
-        vocabBanner.setVisibility(View.VISIBLE);
-        vocabBanner.setAlpha(0f);
-        vocabBanner.animate().alpha(1f).setDuration(140L).start();
-
-        if (autoHideMs > 0L) {
-            mainHandler.postDelayed(() -> {
-                if (!dismissed && vocabBannerSeq == seq) vocabBanner.setVisibility(View.GONE);
-            }, autoHideMs);
-        }
-    }
-
-    private void bindBannerAction(Button btn, String label, Runnable action) {
-        if (label != null && !label.isEmpty() && action != null) {
-            btn.setText(label);
-            btn.setVisibility(View.VISIBLE);
-            btn.setOnClickListener(v -> {
-                vocabBanner.setVisibility(View.GONE);
-                action.run();
-            });
-        } else {
-            btn.setVisibility(View.GONE);
-            btn.setOnClickListener(null);
-        }
     }
 
     private void toggleHistoryPopup() {
@@ -1995,7 +1503,7 @@ public final class VerifyOverlayController {
         VerifyPopupHelper.populateHistory(
                 ctx, popupSlots, this::hidePopupOverlay,
                 text -> {
-                    if (explainShowing) exitExplainView();
+                    if (explainController.isShowing()) explainController.exit();
                     suppressTextWatcher = true;
                     etResult.setText(text);
                     etResult.setSelection(text.length());
@@ -2004,7 +1512,7 @@ public final class VerifyOverlayController {
                     textModified = false;
                     updateCountLabel(text.length(), "已复制");
                     UiUtils.copyText(ctx, text, null);
-                    if (tapWordMode) rebuildTapWordChips();
+                    if (tapWordController.isActive()) tapWordController.rebuildChips();
                     resetPhraseTracking();
                     refreshPhrases();
                 },
@@ -2024,10 +1532,9 @@ public final class VerifyOverlayController {
                 rIdx -> {
                     currentRole = rIdx;
                     OcrRouter.saveExplainRole(ctx, rIdx);
-                    String chipLabel = "🎭 " + OcrRouter.getExplainRoleShort(ctx, rIdx) + " ▾";
-                    btnRoleChip.setText(chipLabel);
-                    if (explainShowing) {
-                        launchStreamingExplain(OcrRouter.EXPLAIN_MODE_GENERAL, null);
+                    btnRoleChip.setText("🎭 " + OcrRouter.getExplainRoleShort(ctx, rIdx) + " ▾");
+                    if (explainController.isShowing()) {
+                        explainController.launch(OcrRouter.EXPLAIN_MODE_GENERAL, null);
                     } else {
                         Toast.makeText(ctx, "已切换为「" + OcrRouter.getExplainRoleName(ctx, rIdx) + "」", Toast.LENGTH_SHORT).show();
                     }
@@ -2070,44 +1577,6 @@ public final class VerifyOverlayController {
         showPopupOverlay("ai_target");
     }
 
-    private void showVocabQuickEditor(String prefillRaw) {
-        modelDrawer.hide();
-        VerifyPopupHelper.populateVocabQuickEditor(
-                ctx, popupSlots, prefillRaw, lastExplainSource, lastExplainResult,
-                this::hidePopupOverlay,
-                new VerifyPopupHelper.VocabEditorCallbacks() {
-                    @Override public void attachFocusGuard(EditText et) { attachEditableFocusGuard(et, false); }
-                    @Override public void openVocabBook() { VerifyOverlayController.this.openVocabBook(); }
-                    @Override
-                    public void onRemoved(VocabStore.Entry removed) {
-                        refreshVocabButtons();
-                        refreshTapChipStyles();
-                        showVocabBanner(false, true, "已从生词本移出「" + removed.word + "」",
-                                "撤销", () -> {
-                                    VocabStore.upsert(ctx, removed.word, removed.phonetic, removed.meaning);
-                                    refreshVocabButtons();
-                                    refreshTapChipStyles();
-                                    showVocabBanner(true, false, "✓ 已恢复「" + removed.word + "」",
-                                            "查看词本", VerifyOverlayController.this::openVocabBook, null, null, 3500L);
-                                }, null, null, 4500L);
-                    }
-                    @Override
-                    public void onSaved(boolean wasExisting, String word, String meaning) {
-                        refreshVocabButtons();
-                        refreshTapChipStyles();
-                        showVocabBanner(true, false,
-                                (wasExisting ? "✓ 已更新生词「" : "✓ 已加入生词本「") + word + "」",
-                                meaning.isEmpty() ? "✨ AI补释义" : "编辑",
-                                meaning.isEmpty() ? () -> {
-                                    pendingVocabAutoSyncWord = word;
-                                    launchStreamingExplain(OcrRouter.EXPLAIN_MODE_VOCAB, word);
-                                } : () -> showVocabQuickEditor(word),
-                                "查看词本", VerifyOverlayController.this::openVocabBook, 4800L);
-                    }
-                });
-        showPopupOverlay("vocab");
-    }
-
     private void showPopupOverlay(String tag) {
         activePopupTag = tag;
         if (popupScroll != null) popupScroll.scrollTo(0, 0);
@@ -2122,13 +1591,11 @@ public final class VerifyOverlayController {
         String exp;
         int scene;
         String sceneId;
-        if (explainShowing) {
-            src = !lastExplainSource.trim().isEmpty()
-                    ? lastExplainSource.trim()
+        if (explainController.isShowing()) {
+            src = !explainController.getLastSource().trim().isEmpty()
+                    ? explainController.getLastSource().trim()
                     : (etResult != null ? etResult.getText().toString().trim() : "");
-            exp = !lastExplainResult.trim().isEmpty()
-                    ? lastExplainResult.trim()
-                    : (tvExplain != null ? tvExplain.getText().toString().trim() : "");
+            exp = explainController.getLastResult().trim();
             if (exp.startsWith("⏳")) exp = "";
             if (currentRole == OcrRouter.EXPLAIN_ROLE_MEDICAL) {
                 scene = PromptTemplates.CHAT_SCENE_MEDICAL;
@@ -2137,7 +1604,6 @@ public final class VerifyOverlayController {
                 scene = PromptTemplates.CHAT_SCENE_CIVIL;
                 sceneId = "civil";
             } else {
-                // 修复语言角色追问被错误映射为翻译场景导致中文追问被译成英文的问题
                 scene = PromptTemplates.CHAT_SCENE_FREE;
                 sceneId = "free";
             }
@@ -2183,7 +1649,6 @@ public final class VerifyOverlayController {
         return minimized;
     }
 
-    /** Esc / 返回：先收起子层（弹层/模型抽屉），再关闭整个识别窗口。已关闭或已最小化则返回 false。 */
     public boolean handleEscape() {
         if (dismissed || minimized) return false;
         if (popupOverlay != null && popupOverlay.getVisibility() == View.VISIBLE) {
@@ -2196,7 +1661,6 @@ public final class VerifyOverlayController {
         return true;
     }
 
-    /** 仅收起软键盘并清除输入框焦点，保持浮窗本身继续接收 Esc 按键。 */
     private void clearEditorFocus() {
         try {
             InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -2208,12 +1672,9 @@ public final class VerifyOverlayController {
         if (etResult != null) etResult.clearFocus();
         View focused = rootContainer != null ? rootContainer.findFocus() : null;
         if (focused instanceof EditText) focused.clearFocus();
-        if (!minimized && !dismissed && card != null && controller.isFocusable()) {
-            card.requestFocus();
-        }
+        if (!minimized && !dismissed && card != null && controller.isFocusable()) card.requestFocus();
     }
 
-    /** 释放整个浮窗的窗口焦点（点窗外、最小化、关闭时调用），把键盘焦点交还下层应用。 */
     private void releaseWindowFocus() {
         syncEditedTextIfNeeded(true);
         clearEditorFocus();
@@ -2236,11 +1697,9 @@ public final class VerifyOverlayController {
 
     private void confirmCopyAndClose() {
         if (dismissed) return;
-        if (explainShowing && tvExplain != null) {
-            String txt = tvExplain.getText().toString().trim();
-            if (!txt.isEmpty() && !txt.startsWith("⏳")) {
-                UiUtils.copyText(ctx, txt, "已复制解析内容");
-            }
+        if (explainController.isShowing()) {
+            String txt = explainController.getCopyablePlainExplain();
+            if (!txt.isEmpty()) UiUtils.copyText(ctx, txt, "已复制解析内容");
             closeWindow();
             return;
         }
@@ -2259,12 +1718,6 @@ public final class VerifyOverlayController {
         closeWindow();
     }
 
-    private static boolean isScrollNearBottom(ScrollView sv, int thresholdPx) {
-        if (sv == null || sv.getChildCount() == 0) return true;
-        int diff = sv.getChildAt(0).getBottom() - (sv.getHeight() + sv.getScrollY());
-        return diff <= thresholdPx;
-    }
-
     private void onOverlayConfigChanged() {
         if (dismissed || rootContainer == null) return;
         DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
@@ -2276,10 +1729,8 @@ public final class VerifyOverlayController {
         int peek = dp(44);
         int sw = UiUtils.clamp(savedExpandedBounds[2], dp(260), screenW - dp(12));
         int sh = UiUtils.clamp(savedExpandedBounds[3], dp(220), screenH - statusBarH - dp(16));
-        int sx = UiUtils.clamp(savedExpandedBounds[0], -sw + peek, screenW - peek);
-        int sy = UiUtils.clamp(savedExpandedBounds[1], statusBarH, screenH - dp(42));
-        savedExpandedBounds[0] = sx;
-        savedExpandedBounds[1] = sy;
+        savedExpandedBounds[0] = UiUtils.clamp(savedExpandedBounds[0], -sw + peek, screenW - peek);
+        savedExpandedBounds[1] = UiUtils.clamp(savedExpandedBounds[1], statusBarH, screenH - dp(42));
         savedExpandedBounds[2] = sw;
         savedExpandedBounds[3] = sh;
 
@@ -2305,13 +1756,12 @@ public final class VerifyOverlayController {
     public void onForceRemoved() {
         if (dismissed) return;
         dismissed = true;
-        explainSeq++;
-        vocabBannerSeq++;
+        explainController.cancelAndRelease();
+        vocabController.invalidateBannerSeq();
         syncEditedTextIfNeeded(false);
         mainHandler.removeCallbacksAndMessages(null);
         TtsHelper.stop();
         AppExecutors.disconnectQuietly(activeRetryConnRef.getAndSet(null));
-        AppExecutors.disconnectQuietly(activeExplainConnRef.getAndSet(null));
     }
 
     private void attachEditableFocusGuard(EditText et, final boolean refreshVocabOnUp) {
@@ -2329,7 +1779,7 @@ public final class VerifyOverlayController {
                     } catch (Throwable ignored) {
                     }
                 });
-                if (refreshVocabOnUp) mainHandler.postDelayed(this::refreshVocabButtons, 120L);
+                if (refreshVocabOnUp) mainHandler.postDelayed(vocabController::refreshButtons, 120L);
             }
             return false;
         });
@@ -2347,7 +1797,6 @@ public final class VerifyOverlayController {
         releaseWindowFocus();
         modelDrawer.hide();
         hidePopupOverlay();
-
         card.setVisibility(View.GONE);
         minimizedPill.setVisibility(View.VISIBLE);
 
@@ -2382,143 +1831,28 @@ public final class VerifyOverlayController {
         if (dismissed) return;
         syncEditedTextIfNeeded(true);
         dismissed = true;
-        explainSeq++;
-        vocabBannerSeq++;
+        explainController.cancelAndRelease();
+        vocabController.invalidateBannerSeq();
         releaseWindowFocus();
         mainHandler.removeCallbacksAndMessages(null);
         TtsHelper.stop();
         AppExecutors.disconnectQuietly(activeRetryConnRef.getAndSet(null));
-        AppExecutors.disconnectQuietly(activeExplainConnRef.getAndSet(null));
         controller.dismiss();
     }
 
     private void attachWindowGestures() {
-        final int minTouchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
-
-        minimizedPill.setOnTouchListener(new View.OnTouchListener() {
-            private float downRawX, downRawY;
-            private int startX, startY;
-            private boolean dragging;
-
-            @Override
-            public boolean onTouch(View v, MotionEvent e) {
-                if (!minimized || dismissed) return false;
-                switch (e.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        downRawX = e.getRawX();
-                        downRawY = e.getRawY();
-                        startX = controller.getX();
-                        startY = controller.getY();
-                        dragging = false;
-                        return true;
-                    case MotionEvent.ACTION_MOVE: {
-                        float dx = e.getRawX() - downRawX;
-                        float dy = e.getRawY() - downRawY;
-                        if (!dragging && (Math.abs(dx) > minTouchSlop || Math.abs(dy) > minTouchSlop)) dragging = true;
-                        if (dragging) {
-                            int pw = Math.max(v.getWidth(), dp(96));
-                            int ph = Math.max(v.getHeight(), dp(36));
-                            int nx = UiUtils.clamp(startX + Math.round(dx), 0, Math.max(0, screenW - pw));
-                            int ny = UiUtils.clamp(startY + Math.round(dy), statusBarH, Math.max(statusBarH, screenH - ph));
-                            controller.update(nx, ny, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                        }
-                        return true;
-                    }
-                    case MotionEvent.ACTION_UP:
-                        if (!dragging) {
-                            expandWindow();
-                        } else {
-                            int pw = Math.max(v.getWidth(), dp(96));
-                            boolean right = (controller.getX() + pw / 2) > (screenW / 2);
-                            int snapX = right ? Math.max(0, screenW - pw - dp(4)) : dp(4);
-                            controller.update(snapX, controller.getY(), ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                        }
-                        return true;
-                    default:
-                        return true;
-                }
-            }
-        });
-
-        final GestureDetector headerDoubleTap = new GestureDetector(ctx, new GestureDetector.SimpleOnGestureListener() {
-            @Override
-            public boolean onDoubleTap(MotionEvent e) {
-                minimizeWindow();
-                return true;
-            }
-        });
-
-        View.OnTouchListener windowDragListener = new View.OnTouchListener() {
-            private float startRawX, startRawY;
-            private int startX, startY;
-            private boolean dragged;
-
-            @Override
-            public boolean onTouch(View v, MotionEvent event) {
-                if (v == header) headerDoubleTap.onTouchEvent(event);
-                switch (event.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        clearEditorFocus();
-                        startRawX = event.getRawX();
-                        startRawY = event.getRawY();
-                        startX = controller.getX();
-                        startY = controller.getY();
-                        dragged = false;
-                        return true;
-                    case MotionEvent.ACTION_MOVE: {
-                        int dx = Math.round(event.getRawX() - startRawX);
-                        int dy = Math.round(event.getRawY() - startRawY);
-                        if (!dragged && (Math.abs(dx) > minTouchSlop || Math.abs(dy) > minTouchSlop)) dragged = true;
-                        if (dragged) {
-                            int peek = dp(44);
-                            controller.update(
-                                    UiUtils.clamp(startX + dx, -controller.getWidth() + peek, screenW - peek),
-                                    UiUtils.clamp(startY + dy, statusBarH, screenH - dp(42)),
-                                    controller.getWidth(),
-                                    controller.getHeight());
-                        }
-                        return true;
-                    }
-                    case MotionEvent.ACTION_UP:
-                    case MotionEvent.ACTION_CANCEL:
-                        if (dragged) controller.saveBounds();
-                        return true;
-                    default:
-                        return false;
-                }
-            }
-        };
-        header.setOnTouchListener(windowDragListener);
-        tvCount.setOnTouchListener(windowDragListener);
-
-        resizeGrip.setOnTouchListener(new View.OnTouchListener() {
-            private float startRawX, startRawY;
-            private int startW, startH;
-
-            @Override
-            public boolean onTouch(View v, MotionEvent event) {
-                switch (event.getAction()) {
-                    case MotionEvent.ACTION_DOWN:
-                        clearEditorFocus();
-                        startRawX = event.getRawX();
-                        startRawY = event.getRawY();
-                        startW = controller.getWidth();
-                        startH = controller.getHeight();
-                        return true;
-                    case MotionEvent.ACTION_MOVE:
-                        int nw = UiUtils.clamp(startW + Math.round(event.getRawX() - startRawX), dp(260), screenW - dp(12));
-                        int nh = UiUtils.clamp(startH + Math.round(event.getRawY() - startRawY), dp(220), screenH - statusBarH - dp(16));
-                        controller.update(controller.getX(), controller.getY(), nw, nh);
-                        return true;
-                    case MotionEvent.ACTION_UP:
-                    case MotionEvent.ACTION_CANCEL:
-                        controller.saveBounds();
-                        return true;
-                    default:
-                        return false;
-                }
-            }
-        });
+        VerifyWindowGestureHelper.attach(
+                ctx, controller, minimizedPill, header, tvCount, resizeGrip,
+                new VerifyWindowGestureHelper.Callbacks() {
+                    @Override public boolean isMinimized() { return minimized; }
+                    @Override public boolean isDismissed() { return dismissed; }
+                    @Override public int getScreenW() { return screenW; }
+                    @Override public int getScreenH() { return screenH; }
+                    @Override public int getStatusBarH() { return statusBarH; }
+                    @Override public void onClearEditorFocus() { clearEditorFocus(); }
+                    @Override public void onMinimize() { minimizeWindow(); }
+                    @Override public void onExpand() { expandWindow(); }
+                });
     }
 
     private Button makeSubPill(String label, String bg, String fg, String stroke) {
@@ -2535,57 +1869,5 @@ public final class VerifyOverlayController {
 
     private int dp(int v) {
         return UiUtils.dp(ctx, v);
-    }
-
-    /** 支持动态上限高度的滚动容器，确保弹出卡片顶部标题/关闭键与底部返回栏始终固定可见。 */
-    private static final class MaxHeightScrollView extends ScrollView {
-        private int maxHeight = -1;
-
-        MaxHeightScrollView(Context context) {
-            super(context);
-        }
-
-        void setMaxHeight(int maxHeight) {
-            this.maxHeight = maxHeight;
-        }
-
-        @Override
-        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            if (maxHeight >= 0) {
-                int mode = MeasureSpec.getMode(heightMeasureSpec);
-                int size = MeasureSpec.getSize(heightMeasureSpec);
-                if (mode == MeasureSpec.UNSPECIFIED || size > maxHeight) {
-                    heightMeasureSpec = MeasureSpec.makeMeasureSpec(maxHeight, MeasureSpec.AT_MOST);
-                }
-            }
-            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
-        }
-    }
-
-    /** Android 13+ (API 33+) 预测返回/系统返回回调，防止 focusable 浮窗上的返回/Esc 被系统吞掉或透传。 */
-    @android.annotation.TargetApi(33)
-    private static final class Api33BackCompat {
-        static Object register(View view, final Runnable onBack) {
-            try {
-                android.window.OnBackInvokedDispatcher dispatcher = view.findOnBackInvokedDispatcher();
-                if (dispatcher == null) return null;
-                android.window.OnBackInvokedCallback cb = onBack::run;
-                dispatcher.registerOnBackInvokedCallback(
-                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
-                return cb;
-            } catch (Throwable ignored) {
-                return null;
-            }
-        }
-
-        static void unregister(View view, Object token) {
-            try {
-                android.window.OnBackInvokedDispatcher dispatcher = view.findOnBackInvokedDispatcher();
-                if (dispatcher != null && token instanceof android.window.OnBackInvokedCallback) {
-                    dispatcher.unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback) token);
-                }
-            } catch (Throwable ignored) {
-            }
-        }
     }
 }

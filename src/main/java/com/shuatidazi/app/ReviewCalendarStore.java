@@ -88,7 +88,7 @@ public final class ReviewCalendarStore {
     }
 
     /** 供 LocalDataStore 恢复数据时使用，避免重复触发同步。 */
-    static void saveConfigInternal(Context ctx, Config cfg, boolean triggerBackup) {
+    public static void saveConfigInternal(Context ctx, Config cfg, boolean triggerBackup) {
         if (ctx == null || cfg == null) return;
         try {
             int[] safe = EbbinghausCalendar.sanitizeIntervals(cfg.intervals);
@@ -151,7 +151,7 @@ public final class ReviewCalendarStore {
         saveMemosInternal(ctx, map, true);
     }
 
-    static void saveMemosInternal(Context ctx, Map<String, String> incoming, boolean triggerBackup) {
+    public static void saveMemosInternal(Context ctx, Map<String, String> incoming, boolean triggerBackup) {
         if (ctx == null) return;
         TreeMap<String, String> clean = new TreeMap<>();
         if (incoming != null) {

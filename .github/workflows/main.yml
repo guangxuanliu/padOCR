@@ -2,11 +2,18 @@ name: Build ShuatiBuddy APK
 
 on:
   push:
+  pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -31,8 +38,18 @@ jobs:
             printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > signing/shuatibuddy.jks
           fi
 
-      - name: Run Unit Tests
-        run: gradle testDebugUnitTest --no-daemon
+      - name: Run Unit Tests and Android Lint
+        run: gradle testDebugUnitTest lintDebug --no-daemon
+
+      - name: Upload Test and Lint Reports on Failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ShuatiBuddy-Reports
+          path: |
+            build/reports/tests/testDebugUnitTest/
+            build/reports/lint-results-debug.html
+          if-no-files-found: ignore
 
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
@@ -44,21 +61,31 @@ jobs:
           path: build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-      # Release 包必须签名后才能安装/覆盖升级。keystore 未还原（secret 未配置）
-      # 时直接报错失败，绝不把 unsigned APK 当成可用包上传。
+      # Pull Request（尤其是 fork PR）可能无法读取签名 secret：仍执行 Release R8 验证，但不上传 unsigned 包。
+      # push / workflow_dispatch 严格校验签名 keystore 与最终 apksigner 签名结果。
       - name: Verify Signing Keystore Present
+        if: github.event_name != 'pull_request'
         run: |
           if [ ! -s signing/shuatibuddy.jks ]; then
             echo "::error::signing/shuatibuddy.jks missing or empty. Configure the SIGNING_KEYSTORE_BASE64 secret so the release APK can be signed; refusing to build/upload an unsigned release APK."
             exit 1
           fi
 
-      - name: Build Release APK
+      - name: Build Release APK (Signed)
+        if: github.event_name != 'pull_request'
         env:
           REQUIRE_RELEASE_SIGNING: 'true'
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: gradle assembleRelease --no-daemon
+
+      - name: Build Release APK (PR R8 Verify)
+        if: github.event_name == 'pull_request'
         run: gradle assembleRelease --no-daemon
 
       - name: Verify Release APK Is Signed
+        if: github.event_name != 'pull_request'
         run: |
           shopt -s nullglob
           apks=(build/outputs/apk/release/*.apk)
@@ -74,7 +101,6 @@ jobs:
                 ;;
             esac
           done
-          # 若 runner 上有 apksigner，再做一次真正的签名校验
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)
           if [ -n "$APKSIGNER" ]; then
             for apk in "${apks[@]}"; do
@@ -86,8 +112,16 @@ jobs:
           ls -lh build/outputs/apk/release/
 
       - name: Upload Release APK
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
         with:
           name: ShuatiBuddy-Release-APK
           path: build/outputs/apk/release/*.apk
           if-no-files-found: error
+
+      - name: Create GitHub Release on Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" build/outputs/apk/release/*.apk --generate-notes

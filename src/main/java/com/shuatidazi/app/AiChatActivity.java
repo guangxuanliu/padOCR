@@ -33,6 +33,8 @@ import com.shuatidazi.app.model.EncodedImage;
 import com.shuatidazi.app.model.ModelHealthTracker;
 import com.shuatidazi.app.model.OcrClient;
 import com.shuatidazi.app.model.PromptTemplates;
+import com.shuatidazi.app.ui.MarkdownMathParser;
+import com.shuatidazi.app.ui.MarkdownMathRenderer;
 
 import java.io.ByteArrayOutputStream;
 import java.net.HttpURLConnection;
@@ -94,6 +96,7 @@ public class AiChatActivity extends Activity {
 
     // 流式输出中的气泡引用
     private TextView streamingTextView;
+    private long lastRichRenderMs = 0L;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -717,6 +720,7 @@ public class AiChatActivity extends Activity {
         final boolean useFast = fastMode;
         final int mySeq = ++requestSeq;
         generating = true;
+        lastRichRenderMs = 0L;
         refreshSendButton();
         renderMessages();
         scrollToBottom();
@@ -735,7 +739,13 @@ public class AiChatActivity extends Activity {
                             boolean follow = isNearBottom();
                             assistantMsg.text = accumulated;
                             if (streamingTextView != null) {
-                                streamingTextView.setText(accumulated);
+                                long nowMs = System.currentTimeMillis();
+                                if (nowMs - lastRichRenderMs >= 150L || accumulated.length() < 120) {
+                                    lastRichRenderMs = nowMs;
+                                    streamingTextView.setText(
+                                            MarkdownMathRenderer.render(this, accumulated),
+                                            TextView.BufferType.SPANNABLE);
+                                }
                                 if (follow) scrollToBottom();
                             }
                         }));
@@ -970,7 +980,8 @@ public class AiChatActivity extends Activity {
         TextView tv = UiKit.text(this, msg.text, 14f, "#FFFFFF", false);
         tv.setLineSpacing(dp(2), 1.16f);
         tv.setTextIsSelectable(true);
-        tv.setMaxWidth(dp(290));
+        int userMaxW = Math.min(dp(520), Math.max(dp(280), (int) (getResources().getDisplayMetrics().widthPixels * 0.68f)));
+        tv.setMaxWidth(userMaxW);
         bubble.addView(tv);
 
         row.addView(bubble, new LinearLayout.LayoutParams(
@@ -1000,8 +1011,13 @@ public class AiChatActivity extends Activity {
                 msg.isError ? UiKit.redText(this) : UiKit.textSub(this), true);
         bubble.addView(tvMeta);
 
-        TextView tvBody = UiKit.text(this, msg.text, 14f,
+        TextView tvBody = UiKit.text(this, "", 14f,
                 msg.isError ? UiKit.redText(this) : UiKit.textMain(this), false);
+        if (msg.isError) {
+            tvBody.setText(msg.text);
+        } else {
+            tvBody.setText(MarkdownMathRenderer.render(this, msg.text), TextView.BufferType.SPANNABLE);
+        }
         tvBody.setLineSpacing(dp(3), 1.18f);
         tvBody.setTextIsSelectable(true);
         bubble.addView(tvBody, UiKit.matchWrap(this, 5));
@@ -1027,7 +1043,14 @@ public class AiChatActivity extends Activity {
             Button btnCopy = UiKit.pillButton(this, "复制", UiKit.bgSubtle(this), UiKit.textSub(this), UiKit.border(this));
             btnCopy.setTextSize(11f);
             btnCopy.setPadding(dp(10), 0, dp(10), 0);
-            btnCopy.setOnClickListener(v -> UiUtils.copyText(this, msg.text, "已复制回复"));
+            btnCopy.setOnClickListener(v -> UiUtils.copyText(
+                    this,
+                    msg.isError ? msg.text : MarkdownMathParser.toPlainText(msg.text),
+                    "已复制回复（长按可复制原始 Markdown）"));
+            btnCopy.setOnLongClickListener(v -> {
+                UiUtils.copyText(this, msg.text, "已复制原始 Markdown");
+                return true;
+            });
             LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(26));
             cLp.rightMargin = dp(6);
             actRow.addView(btnCopy, cLp);

@@ -1,7 +1,6 @@
 package com.shuatidazi.app.model;
 
-import android.util.Base64;
-
+import com.shuatidazi.app.core.Base64Utils;
 import com.shuatidazi.app.ModelStore;
 import com.shuatidazi.app.OcrRouter;
 
@@ -128,7 +127,7 @@ public final class OcrClient {
                     400, "", false, false);
         }
 
-        String base64Image = Base64.encodeToString(image.bytes, Base64.NO_WRAP);
+        String base64Image = Base64Utils.encodeNoWrap(image.bytes);
         JSONObject payload = new JSONObject();
         payload.put("model", route.modelId);
         payload.put("max_tokens", route.maxTokens > 0 ? route.maxTokens : 4096);
@@ -298,7 +297,7 @@ public final class OcrClient {
                     JSONObject imgPart = new JSONObject();
                     imgPart.put("type", "image_url");
                     JSONObject imgUrlObj = new JSONObject();
-                    String b64 = Base64.encodeToString(t.image.bytes, Base64.NO_WRAP);
+                    String b64 = Base64Utils.encodeNoWrap(t.image.bytes);
                     imgUrlObj.put("url", "data:" + t.image.mimeType + ";base64," + b64);
                     imgPart.put("image_url", imgUrlObj);
                     contentArr.put(imgPart);
@@ -391,7 +390,7 @@ public final class OcrClient {
             AtomicReference<HttpURLConnection> activeConnRef,
             OcrRouter.CancelCheck cancelCheck) throws Exception {
 
-        String base64Image = Base64.encodeToString(image.bytes, Base64.NO_WRAP);
+        String base64Image = Base64Utils.encodeNoWrap(image.bytes);
         JSONObject payload = new JSONObject();
         payload.put("model", "glm-ocr");
         payload.put("file", "data:" + image.mimeType + ";base64," + base64Image);
@@ -567,8 +566,7 @@ public final class OcrClient {
                         code == 401 || code == 403);
             }
 
-            StringBuilder full = new StringBuilder();
-            StringBuilder reasoning = new StringBuilder();
+            StreamingThinkFilter thinkFilter = new StreamingThinkFilter();
             StringBuilder fallbackBody = new StringBuilder();
             boolean sawSse = false;
             long lastNotifyAt = 0L;
@@ -618,15 +616,16 @@ public final class OcrClient {
                                     }
                                 }
                                 if (!piece.isEmpty()) {
-                                    full.append(piece);
+                                    thinkFilter.appendContent(piece);
                                 }
                                 if (!reasoningPiece.isEmpty()) {
-                                    reasoning.append(reasoningPiece);
+                                    thinkFilter.appendReasoning(reasoningPiece);
                                 }
                                 if (!piece.isEmpty() || !reasoningPiece.isEmpty()) {
                                     long nowMs = System.currentTimeMillis();
-                                    if (callback != null && (nowMs - lastNotifyAt >= 55L || (full.length() > 0 && full.length() < 40))) {
-                                        String preview = OcrTextUtils.formatStreamingDisplay(full.toString(), reasoning.length());
+                                    if (callback != null && (nowMs - lastNotifyAt >= 55L
+                                            || (thinkFilter.hasVisibleContent() && !piece.isEmpty() && lastNotifyAt == 0L))) {
+                                        String preview = thinkFilter.formatCurrentPreview();
                                         if (!preview.isEmpty()) {
                                             lastNotifyAt = nowMs;
                                             callback.onUpdate(preview);
@@ -659,14 +658,14 @@ public final class OcrClient {
                         if (content.isEmpty() && !msg.isNull("reasoning_content")) {
                             content = msg.optString("reasoning_content", "").trim();
                         }
-                        full.append(content);
+                        thinkFilter.appendContent(content);
                     }
                 }
             }
 
-            String cleaned = OcrTextUtils.cleanExplainDisplay(full.toString()).trim();
-            if (cleaned.isEmpty() && reasoning.length() > 0) {
-                cleaned = OcrTextUtils.cleanExplainDisplay(reasoning.toString()).trim();
+            String cleaned = thinkFilter.getFinalVisibleText();
+            if (cleaned.isEmpty()) {
+                cleaned = thinkFilter.getFallbackReasoningText();
             }
             if (callback != null && !cleaned.isEmpty()) {
                 callback.onUpdate(cleaned);
@@ -859,7 +858,7 @@ public final class OcrClient {
                 JSONObject imgPart = new JSONObject();
                 imgPart.put("type", "image_url");
                 JSONObject imgUrlObj = new JSONObject();
-                String b64 = Base64.encodeToString(optionalVisionImage.bytes, Base64.NO_WRAP);
+                String b64 = Base64Utils.encodeNoWrap(optionalVisionImage.bytes);
                 imgUrlObj.put("url", "data:" + optionalVisionImage.mimeType + ";base64," + b64);
                 imgPart.put("image_url", imgUrlObj);
                 contentArr.put(imgPart);

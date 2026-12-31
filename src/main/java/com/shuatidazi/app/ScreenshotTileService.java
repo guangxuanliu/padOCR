@@ -27,6 +27,7 @@ public class ScreenshotTileService extends TileService {
     }
 
     @Override
+    @android.annotation.SuppressLint("StartActivityAndCollapseDeprecated")
     public void onClick() {
         super.onClick();
         Intent intent = new Intent(this, MainActivity.class);

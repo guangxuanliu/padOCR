@@ -36,6 +36,17 @@ public final class OcrTextUtils {
                 .replaceAll("(?m)^#{1,6}\\s*", "");
     }
 
+    /** 仅剥离已闭合与未闭合的 &lt;think&gt; 推理块，完整保留 Markdown 与 LaTeX 源码供富文本渲染器使用。 */
+    public static String stripThinkOnly(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String s = raw.replaceAll("(?is)<think>.*?</think>\\s*", "");
+        int unclosedIdx = s.toLowerCase(Locale.ROOT).indexOf("<think>");
+        if (unclosedIdx >= 0) {
+            s = s.substring(0, unclosedIdx);
+        }
+        return s;
+    }
+
     /** 流式输出展示：隐藏已闭合与未闭合的 <think> 块，并在仅收到推理内容时显示字数进度。 */
     public static String formatStreamingDisplay(String rawContent, int reasoningChars) {
         String s = rawContent == null ? "" : rawContent.replaceAll("(?is)<think>.*?</think>\\s*", "");
