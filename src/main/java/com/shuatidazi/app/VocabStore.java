@@ -52,35 +52,60 @@ public final class VocabStore {
         cachedMap = null;
     }
 
+    public static List<Entry> parseEntriesJson(String json) {
+        List<Entry> list = new ArrayList<>();
+        if (json == null || json.trim().isEmpty()) return list;
+        try {
+            JSONArray arr = new JSONArray(json);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String w = o.optString("w", "").trim();
+                if (w.isEmpty()) continue;
+                list.add(new Entry(
+                        o.optLong("id", System.nanoTime() + i),
+                        w,
+                        o.optString("ph", ""),
+                        o.optString("m", ""),
+                        o.optBoolean("ok", false),
+                        o.optLong("t", System.currentTimeMillis())));
+            }
+        } catch (Exception ignored) {
+        }
+        return list;
+    }
+
+    public static String toEntriesJson(List<Entry> list) {
+        JSONArray arr = new JSONArray();
+        if (list == null) return arr.toString();
+        for (Entry e : list) {
+            if (e == null || e.word == null || e.word.trim().isEmpty()) continue;
+            try {
+                JSONObject o = new JSONObject();
+                o.put("id", e.id);
+                o.put("w", e.word);
+                o.put("ph", e.phonetic);
+                o.put("m", e.meaning);
+                o.put("ok", e.mastered);
+                o.put("t", e.createdAt);
+                arr.put(o);
+            } catch (Exception ignored) {
+            }
+        }
+        return arr.toString();
+    }
+
     private static void ensureCacheLocked(Context ctx) {
         if (cachedList != null && cachedMap != null) return;
         List<Entry> list = new ArrayList<>();
         java.util.Map<String, Entry> map = new java.util.HashMap<>();
         if (ctx != null) {
             SharedPreferences sp = ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
-            String json = sp.getString(KEY_VOCAB, "[]");
-            if (json != null && !json.trim().isEmpty()) {
-                try {
-                    JSONArray arr = new JSONArray(json);
-                    for (int i = 0; i < arr.length(); i++) {
-                        JSONObject o = arr.optJSONObject(i);
-                        if (o == null) continue;
-                        String w = o.optString("w", "").trim();
-                        if (w.isEmpty()) continue;
-                        Entry entry = new Entry(
-                                o.optLong("id", System.nanoTime() + i),
-                                w,
-                                o.optString("ph", ""),
-                                o.optString("m", ""),
-                                o.optBoolean("ok", false),
-                                o.optLong("t", System.currentTimeMillis()));
-                        list.add(entry);
-                        String key = entry.word.toLowerCase(Locale.ROOT);
-                        if (!map.containsKey(key)) {
-                            map.put(key, entry);
-                        }
-                    }
-                } catch (Exception ignored) {
+            list = parseEntriesJson(sp.getString(KEY_VOCAB, "[]"));
+            for (Entry entry : list) {
+                String key = entry.word.toLowerCase(Locale.ROOT);
+                if (!map.containsKey(key)) {
+                    map.put(key, entry);
                 }
             }
         }
@@ -100,7 +125,6 @@ public final class VocabStore {
 
     public static void save(Context ctx, List<Entry> list) {
         if (ctx == null || list == null) return;
-        JSONArray arr = new JSONArray();
         List<Entry> newCache = new ArrayList<>(list.size());
         java.util.Map<String, Entry> newMap = new java.util.HashMap<>(list.size() * 2);
         for (Entry e : list) {
@@ -111,25 +135,15 @@ public final class VocabStore {
             if (!newMap.containsKey(key)) {
                 newMap.put(key, copied);
             }
-            try {
-                JSONObject o = new JSONObject();
-                o.put("id", copied.id);
-                o.put("w", copied.word);
-                o.put("ph", copied.phonetic);
-                o.put("m", copied.meaning);
-                o.put("ok", copied.mastered);
-                o.put("t", copied.createdAt);
-                arr.put(o);
-            } catch (Exception ignored) {
-            }
         }
+        String json = toEntriesJson(newCache);
         synchronized (VocabStore.class) {
             cachedList = newCache;
             cachedMap = newMap;
         }
         ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
                 .edit()
-                .putString(KEY_VOCAB, arr.toString())
+                .putString(KEY_VOCAB, json)
                 .apply();
         LocalDataStore.saveAsync(ctx);
     }

@@ -14,10 +14,10 @@
 | `src/main/AndroidManifest.xml` | 声明全部 Activity、桌面小部件 Receiver、无障碍与快捷磁贴 Service 及权限/包可见性 |
 | `src/main/assets/model_catalog.json` | 声明式 AI 渠道与模型目录清单（供 `ModelCatalog` / `ModelStore` 加载及远端热更新） |
 | `src/main/res/` | 应用资源（`layout/` 5 套桌面小部件布局，`xml/` 无障碍与小部件配置，`values*/` 主题与文案） |
-| `src/test/java/com/shuatidazi/app/` | 纯 Java / 核心逻辑单元测试（拼接、文本清洗、路由熔断、目录、加密备份、画布视口、艾宾浩斯、常用语拼接等 13 个测试类） |
+| `src/test/java/com/shuatidazi/app/` | 纯 Java / 核心逻辑单元测试（拼接、文本清洗、路由熔断、目录、加密备份、画布视口、艾宾浩斯、常用语拼接、倒数日、生词本、专注统计等 16 个测试类） |
 
 ### 入口文件（均位于 `src/main/java/com/shuatidazi/app/`）
-- **应用主入口**：`HomeActivity.java`（`MAIN`/`LAUNCHER`，备考仪表盘、权限向导与全模块导航）
+- **应用主入口**：`HomeActivity.java`（`MAIN`/`LAUNCHER`，备考仪表盘、常用工具箱、权限向导与全模块导航）
 - **全局快捷键与无障碍入口**：`ShortcutAccessibilityService.java`（监听外接键盘 `Alt+A` 截屏 / `Ctrl+Shift+V` 纯文本粘贴 / `Alt+C` 净化 / `Alt+Q` 常用语，执行静默截屏与自动滚动手势；`A11yWatchdog.java` 保活）
 - **透明调度 & 分享入口**：`MainActivity.java`（承接 `ACTION_SEND` 图片分享、状态栏磁贴 `ScreenshotTileService.java`、截屏直达 OCR 与历史回看）
 - **文本处理入口**：`PlainTextProcessActivity.java`（`ACTION_PROCESS_TEXT`「复制纯文本」）与兜底页 `ClipboardCleanActivity.java`

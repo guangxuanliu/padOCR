@@ -469,7 +469,9 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         instance = this;
         com.shuatidazi.app.core.CrashReporter.install(getApplicationContext());
         A11yWatchdog.schedule(getApplicationContext());
-        LocalDataStore.syncOnStartup(getApplicationContext());
+        LocalDataStore.syncOnStartupAsync(getApplicationContext(), ok -> {
+            if (ok) PhraseDockManager.syncWithPreference(getApplicationContext());
+        });
         mainHandler.post(() -> PhraseDockManager.syncWithPreference(getApplicationContext()));
         mainHandler.post(() -> HealthReminder.start(getApplicationContext()));
     }

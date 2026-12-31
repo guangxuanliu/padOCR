@@ -45,6 +45,7 @@ public final class LocalDataStore {
     private static final String DIR_NAME = "Shuatidazi";
     private static final String FILE_NAME = "shuatidazi_data.json";
     private static final String KEY_SYNCED = "local_store_synced_v1";
+    private static final String KEY_LAST_SAVED_MS = "local_store_last_saved_ms";
     private static final long SAVE_DEBOUNCE_MS = 600L;
     private static final String DISK_KEY_PREFIX = "enc:v1:";
     private static final String DISK_KEY_SEED = "ShuatiBuddy::com.shuatidazi.app::LocalDiskKey::v1";
@@ -58,6 +59,11 @@ public final class LocalDataStore {
     private static Handler debounceHandler;
     private static Runnable pendingSaveTask;
     private static volatile boolean restoring = false;
+    private static volatile long lastVerifiedExistsAtMs = 0L;
+
+    public interface SyncCallback {
+        void onDone(boolean ok);
+    }
 
     /** 返回公共文档目录下的持久化文件路径。 */
     public static File getBackupFile() {
@@ -73,6 +79,104 @@ public final class LocalDataStore {
         if (!PermissionHelper.isStorageGranted(ctx)) return false;
         File f = getBackupFile();
         return f.exists() && f.isFile() && f.length() > 2;
+    }
+
+    /** 供首页状态条展示最近一次同步时间（零磁盘 I/O，直接读 SharedPreferences）。 */
+    public static String getLastBackupSummary(Context ctx) {
+        if (ctx == null) return "自动守护中";
+        long ts = ctx.getApplicationContext()
+                .getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+                .getLong(KEY_LAST_SAVED_MS, 0L);
+        if (ts <= 0L) return "自动守护中";
+        long diffMs = System.currentTimeMillis() - ts;
+        if (diffMs >= 0L && diffMs < 60_000L) return "刚刚";
+        if (diffMs >= 0L && diffMs < 60L * 60_000L) return (diffMs / 60_000L) + " 分钟前";
+        java.util.Calendar now = java.util.Calendar.getInstance();
+        java.util.Calendar t = java.util.Calendar.getInstance();
+        t.setTimeInMillis(ts);
+        if (now.get(java.util.Calendar.YEAR) == t.get(java.util.Calendar.YEAR)
+                && now.get(java.util.Calendar.DAY_OF_YEAR) == t.get(java.util.Calendar.DAY_OF_YEAR)) {
+            return "今天 " + new java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(new java.util.Date(ts));
+        }
+        return new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US).format(new java.util.Date(ts));
+    }
+
+    /**
+     * 后台线程执行启动同步检查（避免主线程外部存储读写与加解密）：
+     * - 已同步且 60 秒内已核验过文件存在时直接跳过；
+     * - 若首次从备份恢复成功，则在主线程回调 onRestored.onDone(true)。
+     */
+    public static void syncOnStartupAsync(Context ctx, final SyncCallback onRestored) {
+        if (ctx == null) return;
+        final Context app = ctx.getApplicationContext();
+        if (!PermissionHelper.isStorageGranted(app)) return;
+        final SharedPreferences sp = app.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        if (sp.getBoolean(KEY_SYNCED, false)
+                && System.currentTimeMillis() - lastVerifiedExistsAtMs < 60_000L) {
+            return;
+        }
+        IO_EXEC.execute(() -> {
+            boolean restored = syncOnStartup(app);
+            lastVerifiedExistsAtMs = System.currentTimeMillis();
+            if (sp.getLong(KEY_LAST_SAVED_MS, 0L) == 0L) {
+                File f = getBackupFile();
+                if (f.exists() && f.isFile()) {
+                    long m = f.lastModified();
+                    if (m > 0L) {
+                        sp.edit().putLong(KEY_LAST_SAVED_MS, m).apply();
+                    }
+                }
+            }
+            if (restored && onRestored != null) {
+                getDebounceHandler().post(() -> onRestored.onDone(true));
+            }
+        });
+    }
+
+    /** 立即在后台线程强制落盘一份最新备份并回调主线程。 */
+    public static void saveNowAsync(Context ctx, final SyncCallback callback) {
+        if (ctx == null) {
+            if (callback != null) callback.onDone(false);
+            return;
+        }
+        final Context app = ctx.getApplicationContext();
+        IO_EXEC.execute(() -> {
+            final boolean ok = saveSync(app);
+            if (ok) {
+                lastVerifiedExistsAtMs = System.currentTimeMillis();
+            }
+            if (callback != null) {
+                getDebounceHandler().post(() -> callback.onDone(ok));
+            }
+        });
+    }
+
+    /** 后台线程从公共文档目录备份强制覆盖恢复并回调主线程。 */
+    public static void forceRestoreFromDiskAsync(Context ctx, final SyncCallback callback) {
+        if (ctx == null) {
+            if (callback != null) callback.onDone(false);
+            return;
+        }
+        final Context app = ctx.getApplicationContext();
+        IO_EXEC.execute(() -> {
+            boolean ok = false;
+            if (PermissionHelper.isStorageGranted(app)) {
+                File f = getBackupFile();
+                ok = f.exists() && f.isFile() && f.length() > 2 && restoreFromDisk(app, f);
+                if (ok) {
+                    lastVerifiedExistsAtMs = System.currentTimeMillis();
+                    app.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+                            .edit()
+                            .putBoolean(KEY_SYNCED, true)
+                            .putLong(KEY_LAST_SAVED_MS, System.currentTimeMillis())
+                            .apply();
+                }
+            }
+            final boolean result = ok;
+            if (callback != null) {
+                getDebounceHandler().post(() -> callback.onDone(result));
+            }
+        });
     }
 
     /**
@@ -93,7 +197,10 @@ public final class LocalDataStore {
             if (file.exists() && file.isFile() && file.length() > 2) {
                 boolean ok = restoreFromDisk(app, file);
                 if (ok) {
-                    sp.edit().putBoolean(KEY_SYNCED, true).apply();
+                    sp.edit()
+                            .putBoolean(KEY_SYNCED, true)
+                            .putLong(KEY_LAST_SAVED_MS, System.currentTimeMillis())
+                            .apply();
                     return true;
                 }
             } else {
@@ -177,8 +284,13 @@ public final class LocalDataStore {
                 }
                 tmp.delete();
             }
+            long nowMs = System.currentTimeMillis();
+            lastVerifiedExistsAtMs = nowMs;
             app.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
-                    .edit().putBoolean(KEY_SYNCED, true).apply();
+                    .edit()
+                    .putBoolean(KEY_SYNCED, true)
+                    .putLong(KEY_LAST_SAVED_MS, nowMs)
+                    .apply();
             return true;
         } catch (Throwable ignored) {
             return false;
@@ -559,7 +671,15 @@ public final class LocalDataStore {
                 }
                 raw = new String(buf, 0, off, StandardCharsets.UTF_8);
             }
-            return restoreFromJsonString(ctx, raw);
+            boolean ok = restoreFromJsonString(ctx, raw);
+            if (ok) {
+                ctx.getApplicationContext()
+                        .getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+                        .edit()
+                        .putLong(KEY_LAST_SAVED_MS, System.currentTimeMillis())
+                        .apply();
+            }
+            return ok;
         } catch (Throwable ignored) {
             return false;
         }

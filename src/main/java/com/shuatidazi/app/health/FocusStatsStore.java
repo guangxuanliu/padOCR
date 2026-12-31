@@ -37,11 +37,8 @@ public final class FocusStatsStore {
         return dateKey(Calendar.getInstance());
     }
 
-    public static TreeMap<String, HealthReminder.DayStat> loadFocusHistoryMap(Context ctx) {
+    public static TreeMap<String, HealthReminder.DayStat> parseHistoryJson(String raw) {
         TreeMap<String, HealthReminder.DayStat> map = new TreeMap<>();
-        if (ctx == null) return map;
-        SharedPreferences sp = AppPrefs.get(ctx);
-        String raw = sp.getString(STAT_HISTORY, "");
         if (raw != null && !raw.trim().isEmpty()) {
             try {
                 JSONObject obj = new JSONObject(raw);
@@ -60,6 +57,33 @@ public final class FocusStatsStore {
             } catch (Throwable ignored) {
             }
         }
+        return map;
+    }
+
+    public static String toHistoryJson(TreeMap<String, HealthReminder.DayStat> map) {
+        if (map == null) return "{}";
+        while (map.size() > MAX_HISTORY_DAYS) {
+            map.pollFirstEntry();
+        }
+        JSONObject obj = new JSONObject();
+        for (Map.Entry<String, HealthReminder.DayStat> e : map.entrySet()) {
+            HealthReminder.DayStat st = e.getValue();
+            if (st == null || (st.focusMs <= 0L && st.rounds <= 0)) continue;
+            try {
+                JSONObject item = new JSONObject();
+                item.put("ms", st.focusMs);
+                item.put("r", st.rounds);
+                obj.put(e.getKey(), item);
+            } catch (Throwable ignored) {
+            }
+        }
+        return obj.toString();
+    }
+
+    public static TreeMap<String, HealthReminder.DayStat> loadFocusHistoryMap(Context ctx) {
+        if (ctx == null) return new TreeMap<>();
+        SharedPreferences sp = AppPrefs.get(ctx);
+        TreeMap<String, HealthReminder.DayStat> map = parseHistoryJson(sp.getString(STAT_HISTORY, ""));
         String savedDay = sp.getString(STAT_DAY, "");
         if (savedDay != null && savedDay.length() == 10) {
             long ms = Math.max(0L, Math.min(24L * 3600000L, sp.getLong(STAT_MS, 0L)));
@@ -78,22 +102,7 @@ public final class FocusStatsStore {
     }
 
     public static void saveFocusHistoryMap(SharedPreferences sp, TreeMap<String, HealthReminder.DayStat> map) {
-        while (map.size() > MAX_HISTORY_DAYS) {
-            map.pollFirstEntry();
-        }
-        JSONObject obj = new JSONObject();
-        for (Map.Entry<String, HealthReminder.DayStat> e : map.entrySet()) {
-            HealthReminder.DayStat st = e.getValue();
-            if (st == null || (st.focusMs <= 0L && st.rounds <= 0)) continue;
-            try {
-                JSONObject item = new JSONObject();
-                item.put("ms", st.focusMs);
-                item.put("r", st.rounds);
-                obj.put(e.getKey(), item);
-            } catch (Throwable ignored) {
-            }
-        }
-        sp.edit().putString(STAT_HISTORY, obj.toString()).apply();
+        sp.edit().putString(STAT_HISTORY, toHistoryJson(map)).apply();
     }
 
     public static void mergeFocusHistory(Context ctx, Map<String, HealthReminder.DayStat> incoming) {
@@ -177,7 +186,7 @@ public final class FocusStatsStore {
         long hours = totalMin / 60L;
         long mins = totalMin % 60L;
         if (hours > 0) {
-            return hours + "小时" + mins + "分钟";
+            return mins == 0 ? (hours + "小时") : (hours + "小时" + mins + "分钟");
         }
         return mins + "分钟";
     }

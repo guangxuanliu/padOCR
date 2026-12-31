@@ -8,10 +8,16 @@ import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.text.InputType;
 import android.util.DisplayMetrics;
@@ -83,6 +89,12 @@ public final class UiKit {
     public static String redText(Context ctx) { return isDark(ctx) ? "#FCA5A5" : "#B91C1C"; }
     public static String redSoftBg(Context ctx) { return isDark(ctx) ? "#3B1219" : "#FEF2F2"; }
     public static String redSoftStroke(Context ctx) { return isDark(ctx) ? "#7F1D1D" : "#FECACA"; }
+    public static String violetText(Context ctx) { return isDark(ctx) ? "#C4B5FD" : "#7C3AED"; }
+    public static String violetSoftBg(Context ctx) { return isDark(ctx) ? "#2E1065" : "#F5F3FF"; }
+    public static String cyanText(Context ctx) { return isDark(ctx) ? "#67E8F9" : "#0891B2"; }
+    public static String cyanSoftBg(Context ctx) { return isDark(ctx) ? "#083344" : "#ECFEFF"; }
+    public static String roseText(Context ctx) { return isDark(ctx) ? "#FDA4AF" : "#E11D48"; }
+    public static String roseSoftBg(Context ctx) { return isDark(ctx) ? "#4C0519" : "#FFF1F2"; }
 
     /** 按用户偏好同步当前任务是否在系统多任务列表（最近任务）中隐藏，减少清理后台时误杀无障碍与悬浮球。 */
     public static void syncRecentsVisibility(Activity act) {
@@ -109,14 +121,20 @@ public final class UiKit {
         }
     }
 
-    /** 统一状态栏底色与文字明暗（同时同步后台多任务卡片显示策略）。 */
+    /** 统一状态栏/导航栏底色与文字明暗（同时同步后台多任务卡片显示策略）。 */
     public static void applySystemBars(Activity act) {
+        applySystemBars(act, bgCard(act));
+    }
+
+    /** 统一状态栏（可自定义底色，如首页与 bgPage 融为一体）与导航栏明暗。 */
+    public static void applySystemBars(Activity act, String statusBarHex) {
         if (act == null || act.getWindow() == null) return;
         syncRecentsVisibility(act);
         Window win = act.getWindow();
         boolean dark = isDark(act);
         try {
-            win.setStatusBarColor(Color.parseColor(bgCard(act)));
+            win.setStatusBarColor(Color.parseColor(statusBarHex));
+            win.setNavigationBarColor(Color.parseColor(bgPage(act)));
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 View decor = win.getDecorView();
                 int flags = decor.getSystemUiVisibility();
@@ -124,6 +142,13 @@ public final class UiKit {
                     flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
                 } else {
                     flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    if (dark) {
+                        flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    } else {
+                        flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    }
                 }
                 decor.setSystemUiVisibility(flags);
             }
@@ -144,26 +169,40 @@ public final class UiKit {
 
     public static boolean isTabletLandscape(Context ctx) {
         DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
-        return dm.widthPixels > dm.heightPixels && screenWidthDp(ctx) >= 720;
+        int wDp = screenWidthDp(ctx);
+        return (dm.widthPixels > dm.heightPixels && wDp >= 720) || wDp >= 840;
     }
 
-    /** 将页面内容包在 ScrollView 中，并在宽屏（> 600dp）上自动居中限宽（最大 680dp）。 */
-    public static ScrollView wrapResponsiveScroll(Context ctx, View body, int maxWidthDp) {
+    /** 将页面内容包在 ScrollView 中，并在宽屏/分屏/小窗变化时动态限宽居中（避免 configChanges 场景定宽裁切）。 */
+    public static ScrollView wrapResponsiveScroll(final Context ctx, View body, final int maxWidthDp) {
         ScrollView sv = new ScrollView(ctx);
         sv.setBackgroundColor(Color.parseColor(bgPage(ctx)));
         sv.setFillViewport(true);
-        if (screenWidthDp(ctx) > maxWidthDp) {
-            FrameLayout holder = new FrameLayout(ctx);
-            FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
-                    dp(ctx, maxWidthDp), ViewGroup.LayoutParams.WRAP_CONTENT);
-            flp.gravity = Gravity.CENTER_HORIZONTAL;
-            holder.addView(body, flp);
-            sv.addView(holder, new ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        } else {
-            sv.addView(body, new ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        }
+        FrameLayout holder = new FrameLayout(ctx) {
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int maxPx = dp(getContext(), maxWidthDp);
+                int avail = MeasureSpec.getSize(widthMeasureSpec);
+                int mode = MeasureSpec.getMode(widthMeasureSpec);
+                if (getChildCount() > 0) {
+                    View child = getChildAt(0);
+                    FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) child.getLayoutParams();
+                    int targetW = (mode != MeasureSpec.UNSPECIFIED && avail > maxPx)
+                            ? maxPx
+                            : ViewGroup.LayoutParams.MATCH_PARENT;
+                    if (lp.width != targetW) {
+                        lp.width = targetW;
+                    }
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            }
+        };
+        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        flp.gravity = Gravity.CENTER_HORIZONTAL;
+        holder.addView(body, flp);
+        sv.addView(holder, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return sv;
     }
 
@@ -183,6 +222,19 @@ public final class UiKit {
         return bg;
     }
 
+    /** 统一触摸/电容笔按压水波纹反馈（minSdk 24，原生 RippleDrawable）。 */
+    public static Drawable rippleBg(Context ctx, Drawable content, int radiusDp) {
+        return rippleBg(ctx, content, radiusDp, false);
+    }
+
+    public static Drawable rippleBg(Context ctx, Drawable content, int radiusDp, boolean lightRipple) {
+        int rippleColor = Color.parseColor(lightRipple
+                ? "#33FFFFFF"
+                : (isDark(ctx) ? "#2994A3B8" : "#160F172A"));
+        Drawable mask = rounded(ctx, "#FFFFFF", radiusDp, null);
+        return new RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask);
+    }
+
     public static Button button(Context ctx, String text, String bgColor, String textColor) {
         Button btn = new Button(ctx);
         btn.setText(text);
@@ -194,7 +246,8 @@ public final class UiKit {
         btn.setMinHeight(0);
         btn.setMinimumHeight(0);
         btn.setStateListAnimator(null);
-        btn.setBackground(rounded(ctx, bgColor, 10, null));
+        boolean lightRipple = "#FFFFFF".equalsIgnoreCase(textColor);
+        btn.setBackground(rippleBg(ctx, rounded(ctx, bgColor, 10, null), 10, lightRipple));
         return btn;
     }
 
@@ -205,7 +258,8 @@ public final class UiKit {
         b.setMinWidth(0);
         b.setMinimumWidth(0);
         b.setPadding(dp(ctx, 12), 0, dp(ctx, 12), 0);
-        b.setBackground(rounded(ctx, bgColor, 18, strokeColor));
+        boolean lightRipple = "#FFFFFF".equalsIgnoreCase(textColor);
+        b.setBackground(rippleBg(ctx, rounded(ctx, bgColor, 18, strokeColor), 18, lightRipple));
         return b;
     }
 
@@ -298,6 +352,7 @@ public final class UiKit {
             if (listener != null) listener.onChanged(isChecked);
         });
         row.addView(sw);
+        row.setBackground(rippleBg(ctx, null, 8));
         row.setOnClickListener(v -> sw.setChecked(!sw.isChecked()));
         parent.addView(row);
         return sw;
@@ -406,7 +461,7 @@ public final class UiKit {
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10));
-            row.setBackground(rounded(ctx, bgSurface(ctx), 10, border(ctx)));
+            row.setBackground(rippleBg(ctx, rounded(ctx, bgSurface(ctx), 10, border(ctx)), 10));
             row.setOnClickListener(v -> {
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
                 if (onPicked != null) onPicked.onPicked(idx);
@@ -667,5 +722,308 @@ public final class UiKit {
             }
         });
         card.addView(link, matchWrap(ctx, 2));
+    }
+
+    // ---------------- 纯原生矢量图标徽章（零依赖、跨 ROM 视觉统一） ----------------
+
+    public static final int ICON_OCR = 1;
+    public static final int ICON_SPARKLE = 2;
+    public static final int ICON_CHAT_PHRASE = 3;
+    public static final int ICON_BOOK = 4;
+    public static final int ICON_HEALTH_CLOCK = 5;
+    public static final int ICON_TARGET_CAL = 6;
+    public static final int ICON_CURVE_CAL = 7;
+    public static final int ICON_INFO = 8;
+    public static final int ICON_GALLERY = 9;
+    public static final int ICON_HISTORY = 10;
+    public static final int ICON_CLEAN = 11;
+    public static final int ICON_STOPWATCH = 12;
+    public static final int ICON_KEYBOARD = 13;
+    public static final int ICON_CROP_SHOT = 14;
+    public static final int ICON_SHIELD_OK = 15;
+
+    /** 带圆角柔和底色的矢量图标徽章（固定宽高 sizeDp × sizeDp）。 */
+    public static View iconBadge(final Context ctx, final int iconType, String bgHex,
+                                 final String fgHex, int sizeDp, int radiusDp) {
+        final int sizePx = dp(ctx, sizeDp);
+        final float strokePx = Math.max(1.8f, dp(ctx, 1) * 1.75f);
+        View v = new View(ctx) {
+            private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+            {
+                int fg = Color.parseColor(fgHex);
+                stroke.setColor(fg);
+                stroke.setStyle(Paint.Style.STROKE);
+                stroke.setStrokeWidth(strokePx);
+                stroke.setStrokeCap(Paint.Cap.ROUND);
+                stroke.setStrokeJoin(Paint.Join.ROUND);
+                fill.setColor(fg);
+                fill.setStyle(Paint.Style.FILL);
+            }
+
+            @Override
+            protected void onDraw(Canvas canvas) {
+                super.onDraw(canvas);
+                float cx = getWidth() * 0.5f;
+                float cy = getHeight() * 0.5f;
+                float r = Math.min(getWidth(), getHeight()) * 0.27f;
+                drawVectorIcon(canvas, cx, cy, r, iconType, stroke, fill);
+            }
+        };
+        v.setBackground(rounded(ctx, bgHex, radiusDp, null));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(sizePx, sizePx);
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    /** 胶囊按钮/文字内联轻量矢量图标（已预设 bounds）。 */
+    public static Drawable inlineIconDrawable(final Context ctx, final int iconType,
+                                              final String fgHex, final int sizeDp) {
+        final int px = dp(ctx, sizeDp);
+        final float strokePx = Math.max(1.4f, dp(ctx, 1) * 1.45f);
+        Drawable d = new Drawable() {
+            private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+            {
+                int fg = Color.parseColor(fgHex);
+                stroke.setColor(fg);
+                stroke.setStyle(Paint.Style.STROKE);
+                stroke.setStrokeWidth(strokePx);
+                stroke.setStrokeCap(Paint.Cap.ROUND);
+                stroke.setStrokeJoin(Paint.Join.ROUND);
+                fill.setColor(fg);
+                fill.setStyle(Paint.Style.FILL);
+            }
+
+            @Override
+            public void draw(Canvas canvas) {
+                android.graphics.Rect b = getBounds();
+                float cx = b.exactCenterX();
+                float cy = b.exactCenterY();
+                float r = Math.min(b.width(), b.height()) * 0.38f;
+                drawVectorIcon(canvas, cx, cy, r, iconType, stroke, fill);
+            }
+
+            @Override
+            public void setAlpha(int alpha) {
+                stroke.setAlpha(alpha);
+                fill.setAlpha(alpha);
+            }
+
+            @Override
+            public void setColorFilter(ColorFilter colorFilter) {
+                stroke.setColorFilter(colorFilter);
+                fill.setColorFilter(colorFilter);
+            }
+
+            @Override
+            @SuppressWarnings("deprecation")
+            public int getOpacity() {
+                return PixelFormat.TRANSLUCENT;
+            }
+
+            @Override
+            public int getIntrinsicWidth() {
+                return px;
+            }
+
+            @Override
+            public int getIntrinsicHeight() {
+                return px;
+            }
+        };
+        d.setBounds(0, 0, px, px);
+        return d;
+    }
+
+    private static void drawVectorIcon(Canvas c, float cx, float cy, float r,
+                                       int iconType, Paint s, Paint f) {
+        float sw = s.getStrokeWidth();
+        switch (iconType) {
+            case ICON_OCR: {
+                float k = r * 0.45f;
+                // 四个取景角框
+                Path p = new Path();
+                p.moveTo(cx - r, cy - r + k); p.lineTo(cx - r, cy - r); p.lineTo(cx - r + k, cy - r);
+                p.moveTo(cx + r - k, cy - r); p.lineTo(cx + r, cy - r); p.lineTo(cx + r, cy - r + k);
+                p.moveTo(cx - r, cy + r - k); p.lineTo(cx - r, cy + r); p.lineTo(cx - r + k, cy + r);
+                p.moveTo(cx + r - k, cy + r); p.lineTo(cx + r, cy + r); p.lineTo(cx + r, cy + r - k);
+                // 中央 T
+                p.moveTo(cx - r * 0.42f, cy - r * 0.36f); p.lineTo(cx + r * 0.42f, cy - r * 0.36f);
+                p.moveTo(cx, cy - r * 0.36f); p.lineTo(cx, cy + r * 0.42f);
+                c.drawPath(p, s);
+                break;
+            }
+            case ICON_SPARKLE: {
+                float sx = cx - r * 0.1f;
+                float sy = cy + r * 0.08f;
+                float R = r * 0.86f;
+                float m = r * 0.23f;
+                Path star = new Path();
+                star.moveTo(sx, sy - R);
+                star.quadTo(sx, sy, sx + R, sy);
+                star.quadTo(sx, sy, sx, sy + R);
+                star.quadTo(sx, sy, sx - R, sy);
+                star.quadTo(sx, sy, sx, sy - R);
+                star.close();
+                c.drawPath(star, s);
+                float ax = cx + r * 0.65f;
+                float ay = cy - r * 0.62f;
+                float ar = r * 0.32f;
+                Path mini = new Path();
+                mini.moveTo(ax, ay - ar);
+                mini.quadTo(ax, ay, ax + ar, ay);
+                mini.quadTo(ax, ay, ax, ay + ar);
+                mini.quadTo(ax, ay, ax - ar, ay);
+                mini.quadTo(ax, ay, ax, ay - ar);
+                mini.close();
+                c.drawPath(mini, f);
+                break;
+            }
+            case ICON_CHAT_PHRASE: {
+                RectF bubble = new RectF(cx - r * 0.96f, cy - r * 0.78f, cx + r * 0.96f, cy + r * 0.56f);
+                c.drawRoundRect(bubble, r * 0.35f, r * 0.35f, s);
+                Path tail = new Path();
+                tail.moveTo(cx - r * 0.45f, cy + r * 0.56f);
+                tail.lineTo(cx - r * 0.68f, cy + r * 0.94f);
+                tail.lineTo(cx - r * 0.08f, cy + r * 0.56f);
+                c.drawPath(tail, s);
+                c.drawLine(cx - r * 0.46f, cy - r * 0.25f, cx + r * 0.46f, cy - r * 0.25f, s);
+                c.drawLine(cx - r * 0.46f, cy + r * 0.12f, cx + r * 0.20f, cy + r * 0.12f, s);
+                break;
+            }
+            case ICON_BOOK: {
+                RectF cover = new RectF(cx - r * 0.76f, cy - r * 0.90f, cx + r * 0.78f, cy + r * 0.90f);
+                c.drawRoundRect(cover, r * 0.22f, r * 0.22f, s);
+                c.drawLine(cx - r * 0.38f, cy - r * 0.90f, cx - r * 0.38f, cy + r * 0.90f, s);
+                c.drawLine(cx - r * 0.05f, cy - r * 0.32f, cx + r * 0.42f, cy - r * 0.32f, s);
+                c.drawLine(cx - r * 0.05f, cy + r * 0.06f, cx + r * 0.34f, cy + r * 0.06f, s);
+                break;
+            }
+            case ICON_HEALTH_CLOCK: {
+                c.drawCircle(cx, cy, r * 0.90f, s);
+                Path hands = new Path();
+                hands.moveTo(cx, cy - r * 0.48f);
+                hands.lineTo(cx, cy);
+                hands.lineTo(cx + r * 0.36f, cy + r * 0.22f);
+                c.drawPath(hands, s);
+                break;
+            }
+            case ICON_TARGET_CAL: {
+                c.drawCircle(cx, cy, r * 0.92f, s);
+                c.drawCircle(cx, cy, r * 0.50f, s);
+                c.drawCircle(cx, cy, Math.max(sw * 0.6f, r * 0.16f), f);
+                break;
+            }
+            case ICON_CURVE_CAL: {
+                RectF box = new RectF(cx - r * 0.88f, cy - r * 0.68f, cx + r * 0.88f, cy + r * 0.92f);
+                c.drawRoundRect(box, r * 0.24f, r * 0.24f, s);
+                c.drawLine(cx - r * 0.42f, cy - r * 0.96f, cx - r * 0.42f, cy - r * 0.50f, s);
+                c.drawLine(cx + r * 0.42f, cy - r * 0.96f, cx + r * 0.42f, cy - r * 0.50f, s);
+                Path curve = new Path();
+                curve.moveTo(cx - r * 0.48f, cy + r * 0.50f);
+                curve.lineTo(cx - r * 0.12f, cy + r * 0.14f);
+                curve.lineTo(cx + r * 0.14f, cy + r * 0.32f);
+                curve.lineTo(cx + r * 0.48f, cy - r * 0.16f);
+                c.drawPath(curve, s);
+                break;
+            }
+            case ICON_INFO: {
+                c.drawCircle(cx, cy, r * 0.90f, s);
+                c.drawCircle(cx, cy - r * 0.38f, Math.max(sw * 0.55f, r * 0.11f), f);
+                c.drawLine(cx, cy - r * 0.04f, cx, cy + r * 0.44f, s);
+                break;
+            }
+            case ICON_GALLERY: {
+                RectF frame = new RectF(cx - r * 0.92f, cy - r * 0.74f, cx + r * 0.92f, cy + r * 0.74f);
+                c.drawRoundRect(frame, r * 0.24f, r * 0.24f, s);
+                c.drawCircle(cx - r * 0.34f, cy - r * 0.22f, Math.max(sw * 0.5f, r * 0.16f), f);
+                Path mtn = new Path();
+                mtn.moveTo(cx - r * 0.66f, cy + r * 0.52f);
+                mtn.lineTo(cx - r * 0.10f, cy + r * 0.05f);
+                mtn.lineTo(cx + r * 0.20f, cy + r * 0.30f);
+                mtn.lineTo(cx + r * 0.52f, cy - r * 0.08f);
+                mtn.lineTo(cx + r * 0.72f, cy + r * 0.44f);
+                c.drawPath(mtn, s);
+                break;
+            }
+            case ICON_HISTORY: {
+                RectF arcBox = new RectF(cx - r * 0.86f, cy - r * 0.86f, cx + r * 0.86f, cy + r * 0.86f);
+                c.drawArc(arcBox, -145f, 295f, false, s);
+                Path arrow = new Path();
+                arrow.moveTo(cx - r * 0.88f, cy - r * 0.62f);
+                arrow.lineTo(cx - r * 0.70f, cy - r * 0.20f);
+                arrow.lineTo(cx - r * 0.32f, cy - r * 0.34f);
+                c.drawPath(arrow, s);
+                Path hands = new Path();
+                hands.moveTo(cx, cy - r * 0.38f);
+                hands.lineTo(cx, cy);
+                hands.lineTo(cx + r * 0.32f, cy + r * 0.18f);
+                c.drawPath(hands, s);
+                break;
+            }
+            case ICON_CLEAN: {
+                RectF board = new RectF(cx - r * 0.74f, cy - r * 0.66f, cx + r * 0.74f, cy + r * 0.92f);
+                c.drawRoundRect(board, r * 0.22f, r * 0.22f, s);
+                RectF clip = new RectF(cx - r * 0.32f, cy - r * 0.92f, cx + r * 0.32f, cy - r * 0.48f);
+                c.drawRoundRect(clip, r * 0.14f, r * 0.14f, s);
+                Path check = new Path();
+                check.moveTo(cx - r * 0.34f, cy + r * 0.18f);
+                check.lineTo(cx - r * 0.06f, cy + r * 0.44f);
+                check.lineTo(cx + r * 0.38f, cy - r * 0.08f);
+                c.drawPath(check, s);
+                break;
+            }
+            case ICON_STOPWATCH: {
+                c.drawCircle(cx, cy + r * 0.10f, r * 0.78f, s);
+                c.drawLine(cx - r * 0.28f, cy - r * 0.92f, cx + r * 0.28f, cy - r * 0.92f, s);
+                c.drawLine(cx, cy - r * 0.92f, cx, cy - r * 0.68f, s);
+                c.drawLine(cx + r * 0.56f, cy - r * 0.54f, cx + r * 0.74f, cy - r * 0.70f, s);
+                c.drawLine(cx, cy + r * 0.10f, cx + r * 0.32f, cy - r * 0.22f, s);
+                break;
+            }
+            case ICON_KEYBOARD: {
+                RectF kb = new RectF(cx - r * 0.98f, cy - r * 0.64f, cx + r * 0.98f, cy + r * 0.64f);
+                c.drawRoundRect(kb, r * 0.24f, r * 0.24f, s);
+                float dotR = Math.max(1.2f, r * 0.11f);
+                float[] xs = {cx - r * 0.52f, cx, cx + r * 0.52f};
+                for (float x : xs) {
+                    c.drawCircle(x, cy - r * 0.20f, dotR, f);
+                }
+                c.drawLine(cx - r * 0.48f, cy + r * 0.24f, cx + r * 0.48f, cy + r * 0.24f, s);
+                break;
+            }
+            case ICON_CROP_SHOT: {
+                Path crop = new Path();
+                crop.moveTo(cx - r * 0.55f, cy - r * 0.92f);
+                crop.lineTo(cx - r * 0.55f, cy + r * 0.52f);
+                crop.lineTo(cx + r * 0.92f, cy + r * 0.52f);
+                crop.moveTo(cx - r * 0.92f, cy - r * 0.52f);
+                crop.lineTo(cx + r * 0.55f, cy - r * 0.52f);
+                crop.lineTo(cx + r * 0.55f, cy + r * 0.92f);
+                c.drawPath(crop, s);
+                break;
+            }
+            case ICON_SHIELD_OK: {
+                Path shield = new Path();
+                shield.moveTo(cx, cy - r * 0.92f);
+                shield.lineTo(cx + r * 0.78f, cy - r * 0.56f);
+                shield.lineTo(cx + r * 0.72f, cy + r * 0.08f);
+                shield.quadTo(cx + r * 0.58f, cy + r * 0.62f, cx, cy + r * 0.94f);
+                shield.quadTo(cx - r * 0.58f, cy + r * 0.62f, cx - r * 0.72f, cy + r * 0.08f);
+                shield.lineTo(cx - r * 0.78f, cy - r * 0.56f);
+                shield.close();
+                c.drawPath(shield, s);
+                Path check = new Path();
+                check.moveTo(cx - r * 0.34f, cy + r * 0.04f);
+                check.lineTo(cx - r * 0.06f, cy + r * 0.30f);
+                check.lineTo(cx + r * 0.36f, cy - r * 0.22f);
+                c.drawPath(check, s);
+                break;
+            }
+            default:
+                c.drawCircle(cx, cy, r * 0.6f, s);
+                break;
+        }
     }
 }
