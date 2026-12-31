@@ -10,7 +10,7 @@
 | 路径 | 职责 |
 |---|---|
 | `build.gradle` / `settings.gradle` / `lint.xml` / `proguard-rules.pro` | Gradle 构建（含 Google Maven Central 镜像）、签名（`signing/shuatibuddy.jks` + `REQUIRE_RELEASE_SIGNING`）、Android Lint 门禁、R8 混淆与单元测试配置 |
-| `.github/workflows/main.yml` | CI 流水线（push / PR / dispatch）：并发取消 → 单测 + `lintDebug` → Debug/Release APK 构建 → `apksigner` 签名校验 → 失败报告上传 → `v*` Tag 自动发 Release |
+| `.github/workflows/main.yml` | CI 流水线（push / PR / dispatch）：并发取消 → 单测 + `lintDebug` → Debug/Release APK 构建 → `apksigner` 签名校验 → 失败报告上传 → `main` 分支 push/dispatch 自动更新 `latest` Release（含 Release/Debug APK）及 `v*` Tag 自动发版 |
 | `src/main/AndroidManifest.xml` | 声明全部 Activity、桌面小部件 Receiver、无障碍与快捷磁贴 Service 及权限/包可见性 |
 | `src/main/assets/model_catalog.json` | 声明式 AI 渠道与模型目录清单（供 `ModelCatalog` / `ModelStore` 加载及远端热更新） |
 | `src/main/res/` | 应用资源（`layout/` 5 套桌面小部件布局，`xml/` 无障碍与小部件配置，`values*/` 主题与文案） |
