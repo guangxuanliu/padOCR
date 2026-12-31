@@ -262,6 +262,19 @@ public final class VerifyWindowHost {
         return handled;
     }
 
+    public static void refreshPhrasesIfShowing() {
+        final VerifyOverlayController c = activeController;
+        if (c == null) return;
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            c.refreshPhrases();
+        } else {
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                VerifyOverlayController cur = activeController;
+                if (cur != null) cur.refreshPhrases();
+            });
+        }
+    }
+
     /** 诊断用：当前识别窗口状态。 */
     public static String debugState() {
         VerifyOverlayController c = activeController;

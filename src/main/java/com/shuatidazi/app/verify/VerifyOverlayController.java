@@ -36,6 +36,8 @@ import com.shuatidazi.app.ModelStore;
 import com.shuatidazi.app.OcrHistoryStore;
 import com.shuatidazi.app.OcrRouter;
 import com.shuatidazi.app.OcrSettingsActivity;
+import com.shuatidazi.app.PhraseManagerActivity;
+import com.shuatidazi.app.PhraseStore;
 import com.shuatidazi.app.TtsHelper;
 import com.shuatidazi.app.UiKit;
 import com.shuatidazi.app.VocabActivity;
@@ -46,7 +48,9 @@ import com.shuatidazi.app.model.EncodedImage;
 import com.shuatidazi.app.model.PromptTemplates;
 
 import java.net.HttpURLConnection;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -106,6 +110,10 @@ public final class VerifyOverlayController {
     private final LinkedHashSet<Integer> selectedTokenIndices = new LinkedHashSet<>();
     private final List<String> tapTokens = new ArrayList<>();
     private final List<TextView> tapChipViews = new ArrayList<>();
+    private final LinkedHashSet<String> appliedPhraseContents = new LinkedHashSet<>();
+    private final Deque<String> phraseUndoStack = new ArrayDeque<>();
+    private int savedCursorStart = -1;
+    private int savedCursorEnd = -1;
 
     // 主要 UI 引用
     private FrameLayout rootContainer;
@@ -137,6 +145,10 @@ public final class VerifyOverlayController {
     private Button btnExplainRoleSwitch;
     private Button btnSaveExplainVocab;
     private TextView tvExplain;
+    private View phraseBarDivider;
+    private LinearLayout phraseBar;
+    private Button btnAllPhrases;
+    private LinearLayout phraseChipRow;
     private VerifyModelDrawer modelDrawer;
     private FrameLayout popupOverlay;
     private LinearLayout popupHeaderSlot;
@@ -467,6 +479,8 @@ public final class VerifyOverlayController {
             textModified = false;
             if (tvCount != null) tvCount.setText(merged.length() + " 字 · 已复制");
             if (tapWordMode) rebuildTapWordChips();
+            syncAppliedPhrasesWithText(merged);
+            refreshPhrases();
             OcrHistoryStore.updateLatest(merged, currentShort, currentRouteKey);
             UiUtils.copyText(ctx, merged, "已合并多余换行并复制");
         });
@@ -563,6 +577,7 @@ public final class VerifyOverlayController {
 
         buildTapWordArea(editorCol);
         buildExplainPanel(editorCol);
+        buildPhraseBar(editorCol);
 
         bodyFrame.addView(editorCol, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -785,6 +800,331 @@ public final class VerifyOverlayController {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
     }
 
+    private void buildPhraseBar(LinearLayout parent) {
+        phraseBarDivider = overlayDivider();
+        parent.addView(phraseBarDivider);
+
+        phraseBar = new LinearLayout(ctx);
+        phraseBar.setOrientation(LinearLayout.HORIZONTAL);
+        phraseBar.setGravity(Gravity.CENTER_VERTICAL);
+        phraseBar.setBackgroundColor(Color.parseColor(overlayChromeBg()));
+        phraseBar.setPadding(dp(10), dp(4), dp(8), dp(4));
+
+        btnAllPhrases = UiKit.pillButton(ctx, "💬 常用语 ▾",
+                overlayNeutralPillBg(), UiKit.textBody(ctx), overlayNeutralPillStroke());
+        btnAllPhrases.setTextSize(11.5f);
+        btnAllPhrases.setSingleLine(true);
+        btnAllPhrases.setPadding(dp(9), 0, dp(9), 0);
+        btnAllPhrases.setFocusable(false);
+        btnAllPhrases.setFocusableInTouchMode(false);
+        btnAllPhrases.setOnClickListener(v -> togglePhrasePopup());
+        LinearLayout.LayoutParams allLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(26));
+        allLp.rightMargin = dp(6);
+        phraseBar.addView(btnAllPhrases, allLp);
+
+        HorizontalScrollView scroll = new HorizontalScrollView(ctx);
+        scroll.setHorizontalScrollBarEnabled(false);
+        phraseChipRow = new LinearLayout(ctx);
+        phraseChipRow.setOrientation(LinearLayout.HORIZONTAL);
+        phraseChipRow.setGravity(Gravity.CENTER_VERTICAL);
+        scroll.addView(phraseChipRow, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        phraseBar.addView(scroll, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        parent.addView(phraseBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        refreshPhrases();
+    }
+
+    private void updatePhraseBarVisibility() {
+        int vis = (!explainShowing && !tapWordMode) ? View.VISIBLE : View.GONE;
+        if (phraseBarDivider != null) phraseBarDivider.setVisibility(vis);
+        if (phraseBar != null) phraseBar.setVisibility(vis);
+    }
+
+    public void refreshPhrases() {
+        if (dismissed || phraseChipRow == null || btnAllPhrases == null) return;
+        List<PhraseStore.Phrase> list = PhraseStore.load(ctx);
+        String curText = etResult != null ? etResult.getText().toString() : "";
+        syncAppliedPhrasesWithText(curText);
+
+        int appliedCount = appliedPhraseContents.size();
+        if (appliedCount > 0) {
+            btnAllPhrases.setText("💬 已拼" + appliedCount + " ▾");
+            applyPillStyle(btnAllPhrases, "💬 已拼" + appliedCount + " ▾",
+                    UiKit.blueSoftBg(ctx), UiKit.blueText(ctx), UiKit.blueSoftStroke(ctx));
+        } else if (list.size() > VerifyPhraseHelper.MAX_INLINE_CHIPS) {
+            String label = "💬 " + list.size() + "条 ▾";
+            applyPillStyle(btnAllPhrases, label,
+                    overlayNeutralPillBg(), UiKit.textBody(ctx), overlayNeutralPillStroke());
+        } else {
+            applyPillStyle(btnAllPhrases, "💬 常用语 ▾",
+                    overlayNeutralPillBg(), UiKit.textBody(ctx), overlayNeutralPillStroke());
+        }
+
+        phraseChipRow.removeAllViews();
+
+        if (!phraseUndoStack.isEmpty()) {
+            Button btnUndo = UiKit.pillButton(ctx, "↩ 撤回",
+                    UiKit.amberSoftBg(ctx), UiKit.amberText(ctx), UiKit.amberSoftStroke(ctx));
+            btnUndo.setTextSize(11f);
+            btnUndo.setSingleLine(true);
+            btnUndo.setPadding(dp(8), 0, dp(8), 0);
+            btnUndo.setFocusable(false);
+            btnUndo.setFocusableInTouchMode(false);
+            btnUndo.setOnClickListener(v -> undoLastPhraseChange());
+            addWithRightMargin(phraseChipRow, btnUndo, 5, 25);
+        }
+
+        if (list.isEmpty()) {
+            Button btnAdd = UiKit.pillButton(ctx, "＋ 添加常用语",
+                    UiKit.blueSoftBg(ctx), UiKit.blueText(ctx), UiKit.blueSoftStroke(ctx));
+            btnAdd.setTextSize(11f);
+            btnAdd.setSingleLine(true);
+            btnAdd.setPadding(dp(9), 0, dp(9), 0);
+            btnAdd.setFocusable(false);
+            btnAdd.setFocusableInTouchMode(false);
+            btnAdd.setOnClickListener(v -> openPhraseManager());
+            phraseChipRow.addView(btnAdd, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(25)));
+            return;
+        }
+
+        int inlineCount = Math.min(list.size(), VerifyPhraseHelper.MAX_INLINE_CHIPS);
+        for (int i = 0; i < inlineCount; i++) {
+            final PhraseStore.Phrase item = list.get(i);
+            final String contentKey = item.content == null ? "" : item.content.trim();
+            final boolean isActive = appliedPhraseContents.contains(contentKey);
+            String shortLabel = (isActive ? "✓ " : "") + VerifyPhraseHelper.formatChipLabel(item);
+
+            Button chip = UiKit.pillButton(ctx, shortLabel,
+                    isActive ? UiKit.blueSoftBg(ctx) : overlayNeutralPillBg(),
+                    isActive ? UiKit.blueText(ctx) : UiKit.textBody(ctx),
+                    isActive ? UiKit.blueSoftStroke(ctx) : overlayNeutralPillStroke());
+            chip.setTextSize(11f);
+            chip.setSingleLine(true);
+            chip.setEllipsize(TextUtils.TruncateAt.END);
+            chip.setMaxWidth(dp(116));
+            chip.setPadding(dp(9), 0, dp(9), 0);
+            chip.setFocusable(false);
+            chip.setFocusableInTouchMode(false);
+
+            String fullTitle = VerifyPhraseHelper.formatPopupTitle(item);
+            String fullBody = item.content == null ? "" : item.content.trim();
+            String tip = fullTitle.equals(fullBody) ? fullBody : (fullTitle + "\n" + fullBody);
+            chip.setContentDescription(tip);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                chip.setTooltipText(tip);
+            }
+
+            chip.setOnClickListener(v -> {
+                try {
+                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                } catch (Throwable ignored) {
+                }
+                captureCursorPosition();
+                clearEditorFocus();
+                toggleAppendPhrase(item);
+            });
+            chip.setOnLongClickListener(v -> {
+                captureCursorPosition();
+                clearEditorFocus();
+                showPhraseActionPopup(item);
+                return true;
+            });
+            addWithRightMargin(phraseChipRow, chip, 5, 25);
+        }
+
+        if (list.size() > VerifyPhraseHelper.MAX_INLINE_CHIPS) {
+            Button btnMore = UiKit.pillButton(ctx, "更多(" + list.size() + ") ▸",
+                    UiKit.blueSoftBg(ctx), UiKit.blueText(ctx), UiKit.blueSoftStroke(ctx));
+            btnMore.setTextSize(11f);
+            btnMore.setSingleLine(true);
+            btnMore.setPadding(dp(9), 0, dp(9), 0);
+            btnMore.setFocusable(false);
+            btnMore.setFocusableInTouchMode(false);
+            btnMore.setOnClickListener(v -> togglePhrasePopup());
+            phraseChipRow.addView(btnMore, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(25)));
+        }
+    }
+
+    private void captureCursorPosition() {
+        if (etResult == null) {
+            savedCursorStart = -1;
+            savedCursorEnd = -1;
+            return;
+        }
+        savedCursorStart = etResult.getSelectionStart();
+        savedCursorEnd = etResult.getSelectionEnd();
+    }
+
+    private void syncAppliedPhrasesWithText(String text) {
+        if (appliedPhraseContents.isEmpty()) return;
+        appliedPhraseContents.removeIf(c -> !VerifyPhraseHelper.containsPhraseSegment(text, c));
+    }
+
+    private void resetPhraseTracking() {
+        appliedPhraseContents.clear();
+        phraseUndoStack.clear();
+        savedCursorStart = -1;
+        savedCursorEnd = -1;
+    }
+
+    private void pushPhraseUndoSnapshot(String previousText) {
+        phraseUndoStack.push(previousText == null ? "" : previousText);
+        while (phraseUndoStack.size() > VerifyPhraseHelper.MAX_UNDO_DEPTH) {
+            phraseUndoStack.removeLast();
+        }
+    }
+
+    private void applyPhraseEditResult(String prevText, String newText, int cursorPos, String statusSuffix, String toastMsg) {
+        if (etResult == null) return;
+        pushPhraseUndoSnapshot(prevText);
+        suppressTextWatcher = true;
+        etResult.setText(newText);
+        int safeCursor = Math.max(0, Math.min(newText.length(), cursorPos));
+        etResult.setSelection(safeCursor);
+        suppressTextWatcher = false;
+        lastSyncedText = newText;
+        textModified = false;
+        if (tvCount != null) {
+            tvCount.setText(newText.length() + " 字 · " + statusSuffix);
+        }
+        UiUtils.copyText(ctx, newText.trim(), toastMsg);
+        refreshPhrases();
+    }
+
+    private void toggleAppendPhrase(PhraseStore.Phrase phrase) {
+        if (phrase == null || etResult == null) return;
+        String content = phrase.content == null ? "" : phrase.content.trim();
+        if (content.isEmpty()) return;
+        String current = etResult.getText().toString();
+        String label = VerifyPhraseHelper.formatChipLabel(phrase);
+        if (appliedPhraseContents.contains(content)) {
+            String removed = VerifyPhraseHelper.removePhraseSegment(current, content);
+            if (removed != null) {
+                appliedPhraseContents.remove(content);
+                applyPhraseEditResult(current, removed, removed.length(),
+                        "已移除并复制", "已移除「" + label + "」并复制");
+                return;
+            }
+            appliedPhraseContents.remove(content);
+        }
+        String combined = VerifyPhraseHelper.appendPhrase(current, content);
+        appliedPhraseContents.add(content);
+        applyPhraseEditResult(current, combined, combined.length(),
+                "已拼接并复制", "已拼接「" + label + "」并复制");
+    }
+
+    private void prependPhraseAndCopy(PhraseStore.Phrase phrase) {
+        if (phrase == null || etResult == null) return;
+        String content = phrase.content == null ? "" : phrase.content.trim();
+        if (content.isEmpty()) return;
+        String current = etResult.getText().toString();
+        String combined = VerifyPhraseHelper.prependPhrase(current, content);
+        appliedPhraseContents.add(content);
+        String label = VerifyPhraseHelper.formatChipLabel(phrase);
+        applyPhraseEditResult(current, combined, content.length(),
+                "已插开头并复制", "已将「" + label + "」插入开头并复制");
+    }
+
+    private void insertPhraseAtCursorAndCopy(PhraseStore.Phrase phrase) {
+        if (phrase == null || etResult == null) return;
+        String content = phrase.content == null ? "" : phrase.content.trim();
+        if (content.isEmpty()) return;
+        String current = etResult.getText().toString();
+        VerifyPhraseHelper.InsertResult res = VerifyPhraseHelper.insertPhraseAt(
+                current, savedCursorStart, savedCursorEnd, content);
+        appliedPhraseContents.add(content);
+        String label = VerifyPhraseHelper.formatChipLabel(phrase);
+        applyPhraseEditResult(current, res.text, res.cursor,
+                "已插入并复制", "已将「" + label + "」插入光标处并复制");
+    }
+
+    private void appendPhraseAndLaunchAi(PhraseStore.Phrase phrase) {
+        if (phrase == null || etResult == null) return;
+        String content = phrase.content == null ? "" : phrase.content.trim();
+        if (content.isEmpty()) return;
+        String current = etResult.getText().toString();
+        String combined = appliedPhraseContents.contains(content)
+                ? current
+                : VerifyPhraseHelper.appendPhrase(current, content);
+        appliedPhraseContents.add(content);
+        if (!combined.equals(current)) {
+            applyPhraseEditResult(current, combined, combined.length(), "已拼接并复制", null);
+        } else {
+            UiUtils.copyText(ctx, combined.trim(), null);
+        }
+        AiTargetStore.launchWithText(ctx, currentAiTarget, combined.trim(),
+                "已拼接并复制，去 " + currentAiTarget.label + " 粘贴即可");
+        closeWindow();
+    }
+
+    private void undoLastPhraseChange() {
+        if (etResult == null || phraseUndoStack.isEmpty()) return;
+        String prev = phraseUndoStack.pop();
+        suppressTextWatcher = true;
+        etResult.setText(prev);
+        etResult.setSelection(prev.length());
+        suppressTextWatcher = false;
+        lastSyncedText = prev;
+        textModified = false;
+        if (tvCount != null) {
+            tvCount.setText(prev.length() + " 字 · 已撤回并复制");
+        }
+        UiUtils.copyText(ctx, prev.trim(), "已撤回常用语并复制");
+        refreshPhrases();
+    }
+
+    private VerifyPopupHelper.PhrasePickerCallbacks buildPhraseCallbacks() {
+        return new VerifyPopupHelper.PhrasePickerCallbacks() {
+            @Override public void attachFocusGuard(EditText et) { attachEditableFocusGuard(et, false); }
+            @Override public void onAppend(PhraseStore.Phrase phrase) { toggleAppendPhrase(phrase); }
+            @Override public void onPrepend(PhraseStore.Phrase phrase) { prependPhraseAndCopy(phrase); }
+            @Override public void onInsertAtCursor(PhraseStore.Phrase phrase) { insertPhraseAtCursorAndCopy(phrase); }
+            @Override public void onAppendAndLaunchAi(PhraseStore.Phrase phrase) { appendPhraseAndLaunchAi(phrase); }
+            @Override public void onOpenManager() { openPhraseManager(); }
+        };
+    }
+
+    private void togglePhrasePopup() {
+        captureCursorPosition();
+        clearEditorFocus();
+        if (popupOverlay.getVisibility() == View.VISIBLE && "phrases".equals(activePopupTag)) {
+            hidePopupOverlay();
+            return;
+        }
+        modelDrawer.hide();
+        List<PhraseStore.Phrase> list = PhraseStore.load(ctx);
+        VerifyPopupHelper.populatePhrasePicker(
+                ctx, popupSlots, list, appliedPhraseContents, currentAiTarget.label,
+                this::hidePopupOverlay, buildPhraseCallbacks());
+        showPopupOverlay("phrases");
+    }
+
+    private void showPhraseActionPopup(PhraseStore.Phrase phrase) {
+        modelDrawer.hide();
+        String contentKey = (phrase == null || phrase.content == null) ? "" : phrase.content.trim();
+        boolean isActive = appliedPhraseContents.contains(contentKey);
+        VerifyPopupHelper.populatePhraseActionSheet(
+                ctx, popupSlots, phrase, isActive, currentAiTarget.label,
+                this::hidePopupOverlay, buildPhraseCallbacks());
+        showPopupOverlay("phrase_action");
+    }
+
+    private void openPhraseManager() {
+        try {
+            Intent i = new Intent(ctx, PhraseManagerActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(i);
+        } catch (Throwable ignored) {
+        }
+        closeWindow();
+    }
+
     private void buildPopupOverlay(FrameLayout bodyFrame) {
         popupOverlay = new FrameLayout(ctx);
         popupOverlay.setBackgroundColor(Color.parseColor(dark ? "#66000000" : "#1C0F172A"));
@@ -892,6 +1232,11 @@ public final class VerifyOverlayController {
                     tvCount.setText(txt.length() + (textModified ? " 字 · 已修改" : " 字 · 已复制"));
                 }
                 englishGroup.setVisibility(TtsHelper.containsEnglishWord(txt) ? View.VISIBLE : View.GONE);
+                int prevApplied = appliedPhraseContents.size();
+                syncAppliedPhrasesWithText(txt);
+                if (appliedPhraseContents.size() != prevApplied) {
+                    refreshPhrases();
+                }
                 refreshVocabButtons();
             }
         });
@@ -1007,6 +1352,8 @@ public final class VerifyOverlayController {
                     if (tvCount != null) tvCount.setText(cleaned.length() + " 字 · 已复制");
                     OcrHistoryStore.updateLatest(cleaned, targetRoute.shortLabel, targetRoute.routeKey);
                     if (tapWordMode) rebuildTapWordChips();
+                    resetPhraseTracking();
+                    refreshPhrases();
                     tvModelChip.setText(currentShort + " ▾");
                     lastStatusCopy = cleaned;
                     retryStatusBar.setBackgroundColor(Color.parseColor(UiKit.greenSoftBg(ctx)));
@@ -1084,6 +1431,7 @@ public final class VerifyOverlayController {
         etResult.setVisibility(View.GONE);
         tapWordScroll.setVisibility(View.GONE);
         explainPanel.setVisibility(View.VISIBLE);
+        updatePhraseBarVisibility();
         tvExplain.setText("⏳ 正在流式生成...");
         if (explainScroll != null) explainScroll.scrollTo(0, 0);
         btnExplain.setText("返回原文");
@@ -1185,6 +1533,7 @@ public final class VerifyOverlayController {
             etResult.setVisibility(View.VISIBLE);
             tapWordScroll.setVisibility(View.GONE);
         }
+        updatePhraseBarVisibility();
         btnExplain.setText("译/释");
         refreshVocabButtons();
     }
@@ -1207,6 +1556,7 @@ public final class VerifyOverlayController {
             btnTapWord.setTextColor(Color.parseColor(UiKit.textBody(ctx)));
             btnTapWord.setText("👆 点词");
         }
+        updatePhraseBarVisibility();
         refreshVocabButtons();
     }
 
@@ -1481,6 +1831,8 @@ public final class VerifyOverlayController {
                     if (tvCount != null) tvCount.setText(text.length() + " 字 · 已复制");
                     UiUtils.copyText(ctx, text, null);
                     if (tapWordMode) rebuildTapWordChips();
+                    resetPhraseTracking();
+                    refreshPhrases();
                 },
                 () -> btnHistory.setText("🕘 历史(0)"));
         showPopupOverlay("history");

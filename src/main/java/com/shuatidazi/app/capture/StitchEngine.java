@@ -284,13 +284,13 @@ public final class StitchEngine {
         }
         OverlayMask mask = (rawMask == null) ? OverlayMask.NONE : rawMask;
         int h = prev.height;
-        int yLo = Math.max(Math.min(h / 2, mask.topIgnoreRows), h / 10);
-        int yHi = Math.min(h - Math.min(h / 2, mask.bottomIgnoreRows), h - h / 10);
+        int yLo = Math.min(h / 2, mask.topIgnoreRows);
+        int yHi = h - Math.min(h / 2, mask.bottomIgnoreRows);
         if (yHi - yLo < 40) {
             yLo = 0;
             yHi = h;
         }
-        int rowStep = Math.max(1, (yHi - yLo) / 60);
+        int rowStep = Math.max(1, (yHi - yLo) / 120);
 
         int[] minPrev = new int[SAMPLE_COLS];
         int[] maxPrev = new int[SAMPLE_COLS];
@@ -641,17 +641,10 @@ public final class StitchEngine {
         return detectStaticBounds(prev, next, OverlayMask.NONE);
     }
 
-    public static StaticBounds detectStaticBounds(FrameFeature prev, FrameFeature next, OverlayMask rawMask) {
-        if (prev == null || next == null || prev.height != next.height || prev.height <= 0) {
-            return StaticBounds.fullFrame(prev == null ? 0 : prev.height);
-        }
-        OverlayMask mask = (rawMask == null) ? OverlayMask.NONE : rawMask;
+    private static int[] detectVerticalStaticBoundsInSpan(
+            FrameFeature prev, FrameFeature next, OverlayMask mask, int cStart, int cEnd) {
         int h = prev.height;
-        int[] pillarSpan = detectOuterFlatPillarboxSpan(prev, next, mask);
-        int pStart = pillarSpan[0];
-        int pEnd = pillarSpan[1];
-        boolean hasPillar = (pStart > 0 || pEnd < SAMPLE_COLS);
-
+        boolean hasSpan = (cStart > 0 || cEnd < SAMPLE_COLS);
         int maxStaticY = (h * 35) / 100;
         int baseTop = Math.min(h / 2, mask.topIgnoreRows);
         int baseBot = Math.min(h / 2, mask.bottomIgnoreRows);
@@ -659,10 +652,10 @@ public final class StitchEngine {
         int staticTop = baseTop;
         int badRun = 0;
         for (int y = baseTop; y < maxStaticY; y++) {
-            if (isStaticRowInSpan(prev, next, y, mask, pStart, pEnd)) {
+            if (isStaticRowInSpan(prev, next, y, mask, cStart, cEnd)) {
                 badRun = 0;
-                boolean hasContent = hasPillar
-                        ? hasUnoccludedContentInSpan(prev, y, pStart, pEnd, mask)
+                boolean hasContent = hasSpan
+                        ? hasUnoccludedContentInSpan(prev, y, cStart, cEnd, mask)
                         : (prev.contentRow[y] || prev.rowContrast[y] >= 18 || prev.rowVariance[y] >= 3);
                 if (hasContent) {
                     staticTop = y + 1;
@@ -676,10 +669,10 @@ public final class StitchEngine {
         int staticBot = baseBot;
         badRun = 0;
         for (int y = h - 1 - baseBot; y >= h - maxStaticY; y--) {
-            if (isStaticRowInSpan(prev, next, y, mask, pStart, pEnd)) {
+            if (isStaticRowInSpan(prev, next, y, mask, cStart, cEnd)) {
                 badRun = 0;
-                boolean hasContent = hasPillar
-                        ? hasUnoccludedContentInSpan(prev, y, pStart, pEnd, mask)
+                boolean hasContent = hasSpan
+                        ? hasUnoccludedContentInSpan(prev, y, cStart, cEnd, mask)
                         : (prev.contentRow[y] || prev.rowContrast[y] >= 18 || prev.rowVariance[y] >= 3);
                 if (hasContent) {
                     staticBot = h - y;
@@ -699,9 +692,73 @@ public final class StitchEngine {
                 staticBot = 0;
             }
         }
-        int effTop = staticTop;
-        int effBot = h - staticBot;
-        effH = effBot - effTop;
+        return new int[]{staticTop, h - staticBot};
+    }
+
+    private static boolean[] buildActiveBands(boolean[] activeCol) {
+        boolean[] activeBand = new boolean[BANDS];
+        int colsPerBand = SAMPLE_COLS / BANDS;
+        int activeBandCount = 0;
+        for (int b = 0; b < BANDS; b++) {
+            int cnt = 0;
+            int base = b * colsPerBand;
+            for (int k = 0; k < colsPerBand; k++) {
+                if (activeCol[base + k]) cnt++;
+            }
+            if (cnt >= 4) {
+                activeBand[b] = true;
+                activeBandCount++;
+            }
+        }
+        if (activeBandCount < 4) {
+            for (int b = 0; b < BANDS; b++) {
+                if (activeBand[b]) continue;
+                int cnt = 0;
+                int base = b * colsPerBand;
+                for (int k = 0; k < colsPerBand; k++) {
+                    if (activeCol[base + k]) cnt++;
+                }
+                if (cnt >= 2) {
+                    activeBand[b] = true;
+                    activeBandCount++;
+                }
+            }
+        }
+        if (activeBandCount < 2) {
+            for (int b = 0; b < BANDS; b++) {
+                if (activeBand[b]) continue;
+                int cnt = 0;
+                int base = b * colsPerBand;
+                for (int k = 0; k < colsPerBand; k++) {
+                    if (activeCol[base + k]) cnt++;
+                }
+                if (cnt >= 1) {
+                    activeBand[b] = true;
+                    activeBandCount++;
+                }
+            }
+        }
+        if (activeBandCount == 0) {
+            Arrays.fill(activeBand, true);
+        }
+        return activeBand;
+    }
+
+    public static StaticBounds detectStaticBounds(FrameFeature prev, FrameFeature next, OverlayMask rawMask) {
+        if (prev == null || next == null || prev.height != next.height || prev.height <= 0) {
+            return StaticBounds.fullFrame(prev == null ? 0 : prev.height);
+        }
+        OverlayMask mask = (rawMask == null) ? OverlayMask.NONE : rawMask;
+        int h = prev.height;
+        int[] pillarSpan = detectOuterFlatPillarboxSpan(prev, next, mask);
+        int pStart = pillarSpan[0];
+        int pEnd = pillarSpan[1];
+        boolean hasPillar = (pStart > 0 || pEnd < SAMPLE_COLS);
+
+        int[] vBounds = detectVerticalStaticBoundsInSpan(prev, next, mask, pStart, pEnd);
+        int effTop = vBounds[0];
+        int effBot = vBounds[1];
+        int effH = effBot - effTop;
 
         boolean[] activeCol = new boolean[SAMPLE_COLS];
         for (int c = pStart; c < pEnd; c++) {
@@ -805,37 +862,7 @@ public final class StitchEngine {
             }
         }
 
-        boolean[] activeBand = new boolean[BANDS];
-        int colsPerBand = SAMPLE_COLS / BANDS;
-        int activeBandCount = 0;
-        for (int b = 0; b < BANDS; b++) {
-            int cnt = 0;
-            int base = b * colsPerBand;
-            for (int k = 0; k < colsPerBand; k++) {
-                if (activeCol[base + k]) cnt++;
-            }
-            if (cnt >= 4) {
-                activeBand[b] = true;
-                activeBandCount++;
-            }
-        }
-        if (activeBandCount < 2) {
-            activeBandCount = 0;
-            for (int b = 0; b < BANDS; b++) {
-                int cnt = 0;
-                int base = b * colsPerBand;
-                for (int k = 0; k < colsPerBand; k++) {
-                    if (activeCol[base + k]) cnt++;
-                }
-                if (cnt >= 1) {
-                    activeBand[b] = true;
-                    activeBandCount++;
-                }
-            }
-        }
-        if (activeBandCount == 0) {
-            Arrays.fill(activeBand, true);
-        }
+        boolean[] activeBand = buildActiveBands(activeCol);
         return new StaticBounds(h, effTop, effBot, activeCol, activeColCount, activeBand);
     }
 
@@ -1133,7 +1160,192 @@ public final class StitchEngine {
                 match = findVerticalScrollOffsetWithBounds(prev, next, fallback, mask, scrollDeltaYHint);
             }
         }
+        if (match == null) {
+            match = trySideOverlayRecovery(prev, next, mask, scrollDeltaYHint);
+        }
         return match;
+    }
+
+    private static final int[][] SIDE_RECOVERY_SPANS = {
+            {0, 72},  // 排除右侧 25%（如 Obsidian Floating TOC / 窄大纲）
+            {0, 60},  // 排除右侧 37.5%（如 Obsidian 宽大纲侧栏）
+            {24, 96}, // 排除左侧 25%（如左侧临时抽屉）
+            {36, 96}  // 排除左侧 37.5%
+    };
+
+    private static StitchMatch trySideOverlayRecovery(
+            FrameFeature prev, FrameFeature next, OverlayMask mask, int scrollDeltaYHint) {
+        int h = prev.height;
+        if (h < 120) return null;
+        for (int[] span : SIDE_RECOVERY_SPANS) {
+            int cStart = span[0];
+            int cEnd = span[1];
+            boolean[] activeCol = new boolean[SAMPLE_COLS];
+            for (int c = cStart; c < cEnd; c++) {
+                activeCol[c] = true;
+            }
+            int activeColCount = cEnd - cStart;
+            boolean[] activeBand = buildActiveBands(activeCol);
+            int[] vBounds = detectVerticalStaticBoundsInSpan(prev, next, mask, cStart, cEnd);
+            StaticBounds sideBounds = new StaticBounds(
+                    h, vBounds[0], vBounds[1], activeCol, activeColCount, activeBand);
+            StitchMatch cand = findVerticalScrollOffsetWithBounds(prev, next, sideBounds, mask, scrollDeltaYHint);
+            if (cand == null && (vBounds[0] > mask.topIgnoreRows || vBounds[1] < h - mask.bottomIgnoreRows)) {
+                StaticBounds marginBounds = StaticBounds.withVerticalMargins(
+                        h, mask.topIgnoreRows, mask.bottomIgnoreRows);
+                sideBounds = new StaticBounds(
+                        h, marginBounds.effTop, marginBounds.effBot, activeCol, activeColCount, activeBand);
+                cand = findVerticalScrollOffsetWithBounds(prev, next, sideBounds, mask, scrollDeltaYHint);
+            }
+            if (cand != null && passesSideOverlayStrictGuard(prev, next, cand, sideBounds, mask, cStart, cEnd)) {
+                return cand;
+            }
+        }
+        return null;
+    }
+
+    private static boolean passesSideOverlayStrictGuard(
+            FrameFeature prev, FrameFeature next, StitchMatch cand,
+            StaticBounds sideBounds, OverlayMask mask, int cStart, int cEnd) {
+        int effH = sideBounds.effBot - sideBounds.effTop;
+        int matchLen = cand.matchEndNext - cand.matchStartNext + 1;
+        if (matchLen < Math.max(80, effH / 4) || cand.score > 6.5f) {
+            return false;
+        }
+        int dy = cand.dy;
+        boolean[] activeCol = sideBounds.activeCol;
+
+        long sumSubDiff = 0;
+        long sumA = 0, sumB = 0;
+        long sumAA = 0, sumBB = 0, sumAB = 0;
+        int subExactPixels = 0;
+        int totalPixels = 0;
+
+        long cSumSubDiff = 0;
+        long cSumA = 0, cSumB = 0;
+        long cSumAA = 0, cSumBB = 0, cSumAB = 0;
+        int contentTotalPixels = 0;
+
+        int texturedRows = 0;
+        int conflictRows = 0;
+        int totalConflictCols = 0;
+        int verticallyDistinctRows = 0;
+
+        for (int ny = cand.matchStartNext; ny <= cand.matchEndNext; ny++) {
+            int py = ny + dy;
+            if (ny < 0 || ny >= next.height || py < 0 || py >= prev.height) return false;
+            int offP = py * SAMPLE_COLS;
+            int offN = ny * SAMPLE_COLS;
+            boolean rowHasTex = hasActiveUnoccludedTexture(prev, py, next, ny, sideBounds, mask);
+            if (rowHasTex) texturedRows++;
+            boolean isContentRow = isActiveContentRow(prev, py, next, ny, sideBounds, mask);
+            int rowConflicts = 0;
+            for (int c = cStart; c < cEnd; c++) {
+                if (!activeCol[c] || mask.isOccluded(ny, c) || mask.isOccluded(py, c)) continue;
+                int a = prev.lumaGrid[offP + c];
+                int b = next.lumaGrid[offN + c];
+                int dSub = subPixelError(prev, next, py, ny, c);
+                if (dSub >= 52
+                        && subPixelError(next, prev, ny, py, c) >= 52
+                        && verticalConflictDiff(prev, next, py, ny, c) >= 52) {
+                    boolean statAtP = isStationaryOverlayPixel(prev, next, py, c);
+                    boolean statAtN = isStationaryOverlayPixel(next, prev, ny, c);
+                    if (!statAtP && !statAtN) {
+                        rowConflicts++;
+                    }
+                }
+                sumSubDiff += dSub;
+                sumA += a;
+                sumB += b;
+                sumAA += (long) a * a;
+                sumBB += (long) b * b;
+                sumAB += (long) a * b;
+                if (dSub <= 12) subExactPixels++;
+                totalPixels++;
+                if (isContentRow) {
+                    cSumSubDiff += dSub;
+                    cSumA += a;
+                    cSumB += b;
+                    cSumAA += (long) a * a;
+                    cSumBB += (long) b * b;
+                    cSumAB += (long) a * b;
+                    contentTotalPixels++;
+                }
+            }
+            if (rowConflicts >= 2) conflictRows++;
+            totalConflictCols += rowConflicts;
+
+            if (rowHasTex && ny - 2 >= cand.matchStartNext) {
+                int offPrev2 = (ny - 2) * SAMPLE_COLS;
+                int diffCols = 0;
+                for (int c = cStart; c < cEnd; c++) {
+                    if (!activeCol[c] || mask.isOccluded(ny, c) || mask.isOccluded(ny - 2, c)) continue;
+                    if (Math.abs(next.lumaGrid[offN + c] - next.lumaGrid[offPrev2 + c]) >= 20) {
+                        diffCols++;
+                        if (diffCols >= 2) break;
+                    }
+                }
+                if (diffCols >= 2) verticallyDistinctRows++;
+            }
+        }
+
+        if (totalPixels == 0 || contentTotalPixels == 0) return false;
+        if (texturedRows < 20 || verticallyDistinctRows < 10) return false;
+        if (conflictRows > 0 || totalConflictCols > 2) return false;
+
+        float subMad = (float) sumSubDiff / totalPixels;
+        float subExactRatio = (float) subExactPixels / totalPixels;
+        float contentSubMad = (float) cSumSubDiff / contentTotalPixels;
+        if (subMad > 4.5f || contentSubMad > 6.5f || subExactRatio < 0.92f) {
+            return false;
+        }
+
+        double meanA = (double) sumA / totalPixels;
+        double meanB = (double) sumB / totalPixels;
+        double varA = (double) sumAA / totalPixels - meanA * meanA;
+        double varB = (double) sumBB / totalPixels - meanB * meanB;
+        boolean hasGlobalVar = (varA >= 8.0 && varB >= 8.0);
+        float globalNcc = -1f;
+        if (hasGlobalVar) {
+            double cov = (double) sumAB / totalPixels - meanA * meanB;
+            globalNcc = (float) (cov / Math.sqrt(varA * varB));
+        }
+        double cMeanA = (double) cSumA / contentTotalPixels;
+        double cMeanB = (double) cSumB / contentTotalPixels;
+        double cVarA = (double) cSumAA / contentTotalPixels - cMeanA * cMeanA;
+        double cVarB = (double) cSumBB / contentTotalPixels - cMeanB * cMeanB;
+        boolean hasContentVar = (cVarA >= 10.0 && cVarB >= 10.0);
+        float contentNcc = -1f;
+        if (hasContentVar) {
+            double cCov = (double) cSumAB / contentTotalPixels - cMeanA * cMeanB;
+            contentNcc = (float) (cCov / Math.sqrt(cVarA * cVarB));
+        }
+        if (!hasGlobalVar && !hasContentVar) return false;
+        float effectiveNcc;
+        if (hasGlobalVar && hasContentVar) {
+            effectiveNcc = Math.min(globalNcc, contentNcc);
+        } else if (hasContentVar) {
+            effectiveNcc = contentNcc;
+        } else {
+            effectiveNcc = globalNcc;
+        }
+        if (effectiveNcc < 0.94f) return false;
+
+        // 证实被排除的外侧区域确实存在显著差异（如弹出的大纲面板），防止常规错位借由裁边蒙混过关
+        int outerTotal = 0;
+        int outerMismatch = 0;
+        for (int ny = cand.matchStartNext; ny <= cand.matchEndNext; ny += 2) {
+            int py = ny + dy;
+            for (int c = 0; c < SAMPLE_COLS; c++) {
+                if (c >= cStart && c < cEnd) continue;
+                if (mask.isOccluded(ny, c) || mask.isOccluded(py, c)) continue;
+                outerTotal++;
+                if (subPixelError(prev, next, py, ny, c) > 20) {
+                    outerMismatch++;
+                }
+            }
+        }
+        return outerTotal >= 40 && outerMismatch * 100 >= outerTotal * 12;
     }
 
     private static StitchMatch findVerticalScrollOffsetWithBounds(
@@ -1143,6 +1355,9 @@ public final class StitchEngine {
         int minEffOverlap = Math.max(32, Math.min(64, effH / 16));
         int maxDy = effH - minEffOverlap;
         if (maxDy <= minDy) return null;
+
+        boolean[] prevContentRows = computeActiveContentRows(prev, sb, mask);
+        boolean[] nextContentRows = computeActiveContentRows(next, sb, mask);
 
         // 1. 全覆盖内容加权多带粗搜索（避开固定顶/底栏、侧边栏与悬浮工具栏）
         final int topK = 20;
@@ -1154,7 +1369,8 @@ public final class StitchEngine {
         }
 
         for (int dy = minDy; dy <= maxDy; dy += 2) {
-            float score = evaluateBandOffsetRobust(prev, next, dy, sb, mask);
+            float score = evaluateBandOffsetRobust(
+                    prev, next, dy, sb, mask, prevContentRows, nextContentRows);
             if (score >= bestScores[topK - 1]) continue;
 
             int replaceIdx = -1;
@@ -1299,6 +1515,18 @@ public final class StitchEngine {
         return -1;
     }
 
+    private static boolean[] computeActiveContentRows(
+            FrameFeature f, StaticBounds sb, OverlayMask mask) {
+        if (sb.activeColCount == SAMPLE_COLS && !mask.hasRect()) {
+            return f.contentRow;
+        }
+        boolean[] rows = new boolean[f.height];
+        for (int y = 0; y < f.height; y++) {
+            rows[y] = hasActiveColumnContent(f, y, sb.activeCol, mask);
+        }
+        return rows;
+    }
+
     /**
      * 内容加权鲁棒粗搜：
      * 1. 截断单行误差，避免固定顶/底栏淹没真实重叠区；
@@ -1314,6 +1542,15 @@ public final class StitchEngine {
 
     public static float evaluateBandOffsetRobust(
             FrameFeature prev, FrameFeature next, int dy, StaticBounds sb, OverlayMask rawMask) {
+        OverlayMask mask = (rawMask == null) ? OverlayMask.NONE : rawMask;
+        boolean[] prevContentRows = computeActiveContentRows(prev, sb, mask);
+        boolean[] nextContentRows = computeActiveContentRows(next, sb, mask);
+        return evaluateBandOffsetRobust(prev, next, dy, sb, mask, prevContentRows, nextContentRows);
+    }
+
+    private static float evaluateBandOffsetRobust(
+            FrameFeature prev, FrameFeature next, int dy, StaticBounds sb, OverlayMask rawMask,
+            boolean[] prevContentRows, boolean[] nextContentRows) {
         int effTop = sb.effTop;
         int effBot = sb.effBot;
         int overlap = effBot - effTop - dy;
@@ -1332,10 +1569,7 @@ public final class StitchEngine {
 
         int[] prevBand = prev.bandProfile;
         int[] nextBand = next.bandProfile;
-        boolean[] prevContent = prev.contentRow;
-        boolean[] nextContent = next.contentRow;
         boolean[] activeBand = sb.activeBand;
-        boolean colMasked = (sb.activeColCount < SAMPLE_COLS) || hasMaskRect;
         int colsPerBand = SAMPLE_COLS / BANDS;
 
         for (int y = effTop; y < effBot - dy; y += 2) {
@@ -1347,7 +1581,6 @@ public final class StitchEngine {
                     || (py >= mask.rectTopRow && py < mask.rectBotRow));
             int rowDiff = 0;
             int usedBands = 0;
-            int minBP = 255, maxBP = 0, minBN = 255, maxBN = 0;
             for (int b = 0; b < BANDS; b++) {
                 if (!activeBand[b]) continue;
                 if (rowTouchesRect) {
@@ -1361,12 +1594,6 @@ public final class StitchEngine {
                 int vn = nextBand[offN + b];
                 rowDiff += Math.abs(vp - vn);
                 usedBands++;
-                if (colMasked) {
-                    if (vp < minBP) minBP = vp;
-                    if (vp > maxBP) maxBP = vp;
-                    if (vn < minBN) minBN = vn;
-                    if (vn > maxBN) maxBN = vn;
-                }
             }
             if (usedBands <= 0) continue;
             int rowMad = rowDiff / usedBands;
@@ -1374,9 +1601,7 @@ public final class StitchEngine {
             if (rowMad <= 6) matchedRows++;
             totalRows++;
 
-            boolean isContent = colMasked
-                    ? ((maxBP - minBP >= 14) || (maxBN - minBN >= 14))
-                    : (prevContent[py] || nextContent[y]);
+            boolean isContent = prevContentRows[py] || nextContentRows[y];
             if (isContent) {
                 contentRows++;
                 contentDiffSum += Math.min(35, rowMad);

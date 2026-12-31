@@ -1,7 +1,9 @@
 package com.shuatidazi.app.verify;
 
 import android.content.Context;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -15,6 +17,7 @@ import com.shuatidazi.app.AiTargetStore;
 import com.shuatidazi.app.OcrHistoryStore;
 import com.shuatidazi.app.OcrRouter;
 import com.shuatidazi.app.PhraseDockManager;
+import com.shuatidazi.app.PhraseStore;
 import com.shuatidazi.app.TtsHelper;
 import com.shuatidazi.app.UiKit;
 import com.shuatidazi.app.VocabStore;
@@ -22,10 +25,11 @@ import com.shuatidazi.app.core.UiUtils;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
- * 核对浮窗通用弹出浮层内容渲染器（最近识别历史 / AI 角色选择 / 快捷跳转 AI / 生词快编）。
+ * 核对浮窗通用弹出浮层内容渲染器（最近识别历史 / AI 角色选择 / 快捷跳转 AI / 生词快编 / 常用语拼接）。
  */
 final class VerifyPopupHelper {
     private static final String[] ROLE_DESCS = {
@@ -343,6 +347,285 @@ final class VerifyPopupHelper {
         });
         actRow.addView(btnSavePop, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiUtils.dp(ctx, 30)));
         slots.footer.addView(actRow, UiKit.matchWrap(ctx, 10));
+    }
+
+    interface PhrasePickerCallbacks {
+        void attachFocusGuard(EditText et);
+        void onAppend(PhraseStore.Phrase phrase);
+        void onPrepend(PhraseStore.Phrase phrase);
+        void onInsertAtCursor(PhraseStore.Phrase phrase);
+        void onAppendAndLaunchAi(PhraseStore.Phrase phrase);
+        void onOpenManager();
+    }
+
+    static void populatePhrasePicker(
+            Context ctx,
+            PopupSlots slots,
+            final List<PhraseStore.Phrase> allPhrases,
+            final Set<String> activeContents,
+            final String aiTargetLabel,
+            final Runnable onHide,
+            final PhrasePickerCallbacks cb) {
+
+        slots.clear();
+        final List<PhraseStore.Phrase> safeAll = (allPhrases == null) ? new ArrayList<>() : allPhrases;
+
+        LinearLayout head = new LinearLayout(ctx);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(UiKit.text(ctx, "💬 拼接常用语（" + safeAll.size() + "）", 13.5f, UiKit.textMain(ctx), true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView tvManage = UiKit.text(ctx, "管理 ›", 12f, UiKit.blueText(ctx), true);
+        tvManage.setPadding(UiUtils.dp(ctx, 8), UiUtils.dp(ctx, 4), UiUtils.dp(ctx, 6), UiUtils.dp(ctx, 4));
+        tvManage.setOnClickListener(v -> {
+            onHide.run();
+            cb.onOpenManager();
+        });
+        head.addView(tvManage);
+        head.addView(makeCloseX(ctx, onHide));
+        slots.header.addView(head, UiKit.matchWrap(ctx, 0));
+
+        final Runnable[] renderRef = new Runnable[1];
+        final EditText[] searchRef = new EditText[1];
+        if (safeAll.size() >= VerifyPhraseHelper.SEARCH_THRESHOLD) {
+            EditText etSearch = UiKit.input(ctx, "搜索标题或内容...");
+            etSearch.setTextSize(12.5f);
+            etSearch.setPadding(UiUtils.dp(ctx, 10), UiUtils.dp(ctx, 7), UiUtils.dp(ctx, 10), UiUtils.dp(ctx, 7));
+            cb.attachFocusGuard(etSearch);
+            searchRef[0] = etSearch;
+            slots.header.addView(etSearch, UiKit.matchWrap(ctx, 6));
+            etSearch.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                @Override public void afterTextChanged(Editable s) {
+                    if (renderRef[0] != null) renderRef[0].run();
+                }
+            });
+        }
+
+        String rawAi = (aiTargetLabel == null || aiTargetLabel.trim().isEmpty()) ? "AI" : aiTargetLabel.trim();
+        String shortAi = rawAi.length() > 9 ? rawAi.substring(0, 8) + "…" : rawAi;
+        final String aiChip = "→ " + shortAi;
+
+        renderRef[0] = () -> {
+            slots.body.removeAllViews();
+            if (safeAll.isEmpty()) {
+                LinearLayout emptyWrap = new LinearLayout(ctx);
+                emptyWrap.setOrientation(LinearLayout.VERTICAL);
+                emptyWrap.setGravity(Gravity.CENTER_HORIZONTAL);
+                emptyWrap.setPadding(0, UiUtils.dp(ctx, 16), 0, UiUtils.dp(ctx, 12));
+                TextView emptyTv = UiKit.text(ctx, "暂无常用语，添加后可一键拼接并复制", 12.5f, UiKit.textSub(ctx), false);
+                emptyTv.setGravity(Gravity.CENTER);
+                emptyWrap.addView(emptyTv);
+                Button btnAdd = UiKit.pillButton(ctx, "＋ 去添加常用语", UiKit.BLUE, "#FFFFFF", null);
+                btnAdd.setTextSize(12f);
+                btnAdd.setFocusable(false);
+                btnAdd.setOnClickListener(v -> {
+                    onHide.run();
+                    cb.onOpenManager();
+                });
+                LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, UiUtils.dp(ctx, 32));
+                addLp.topMargin = UiUtils.dp(ctx, 10);
+                emptyWrap.addView(btnAdd, addLp);
+                slots.body.addView(emptyWrap);
+                return;
+            }
+
+            String query = (searchRef[0] != null && searchRef[0].getText() != null)
+                    ? searchRef[0].getText().toString() : "";
+            List<PhraseStore.Phrase> filtered = VerifyPhraseHelper.filterPhrases(safeAll, query);
+            if (filtered.isEmpty()) {
+                TextView emptyTv = UiKit.text(ctx, "未找到匹配的常用语", 12.5f, UiKit.textSub(ctx), false);
+                emptyTv.setGravity(Gravity.CENTER);
+                emptyTv.setPadding(0, UiUtils.dp(ctx, 18), 0, UiUtils.dp(ctx, 14));
+                slots.body.addView(emptyTv);
+                return;
+            }
+
+            for (int i = 0; i < filtered.size(); i++) {
+                final PhraseStore.Phrase item = filtered.get(i);
+                final String contentKey = item.content == null ? "" : item.content.trim();
+                final boolean isActive = activeContents != null && activeContents.contains(contentKey);
+
+                LinearLayout row = new LinearLayout(ctx);
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setPadding(UiUtils.dp(ctx, 10), UiUtils.dp(ctx, 8), UiUtils.dp(ctx, 10), UiUtils.dp(ctx, 8));
+                row.setBackground(UiKit.rounded(ctx,
+                        isActive ? UiKit.blueSoftBg(ctx) : UiKit.bgSurface(ctx),
+                        9,
+                        isActive ? UiKit.blueSoftStroke(ctx) : UiKit.border(ctx)));
+
+                String titleText = (isActive ? "✓ " : "") + VerifyPhraseHelper.formatPopupTitle(item);
+                TextView tvTitle = UiKit.text(ctx, titleText, 13f,
+                        isActive ? UiKit.blueText(ctx) : UiKit.textMain(ctx), true);
+                tvTitle.setSingleLine(true);
+                tvTitle.setEllipsize(TextUtils.TruncateAt.END);
+                row.addView(tvTitle);
+
+                String preview = VerifyPhraseHelper.formatContentPreview(item);
+                if (!preview.isEmpty()) {
+                    TextView tvPreview = UiKit.text(ctx, preview, 11.5f, UiKit.textSub(ctx), false);
+                    tvPreview.setMaxLines(2);
+                    tvPreview.setEllipsize(TextUtils.TruncateAt.END);
+                    row.addView(tvPreview, UiKit.matchWrap(ctx, 2));
+                }
+
+                LinearLayout actRow = new LinearLayout(ctx);
+                actRow.setOrientation(LinearLayout.HORIZONTAL);
+                actRow.setGravity(Gravity.CENTER_VERTICAL);
+
+                Button btnAppend = makeCompactPhraseBtn(ctx,
+                        isActive ? "移除" : "拼末尾",
+                        isActive ? UiKit.amberSoftBg(ctx) : UiKit.blueSoftBg(ctx),
+                        isActive ? UiKit.amberText(ctx) : UiKit.blueText(ctx),
+                        isActive ? UiKit.amberSoftStroke(ctx) : UiKit.blueSoftStroke(ctx));
+                btnAppend.setOnClickListener(v -> {
+                    onHide.run();
+                    cb.onAppend(item);
+                });
+                addPhraseActBtn(ctx, actRow, btnAppend, 5);
+
+                Button btnPrepend = makeCompactPhraseBtn(ctx, "插开头",
+                        UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+                btnPrepend.setOnClickListener(v -> {
+                    onHide.run();
+                    cb.onPrepend(item);
+                });
+                addPhraseActBtn(ctx, actRow, btnPrepend, 5);
+
+                Button btnCursor = makeCompactPhraseBtn(ctx, "插光标",
+                        UiKit.bgCard(ctx), UiKit.textBody(ctx), UiKit.border(ctx));
+                btnCursor.setOnClickListener(v -> {
+                    onHide.run();
+                    cb.onInsertAtCursor(item);
+                });
+                addPhraseActBtn(ctx, actRow, btnCursor, 5);
+
+                Button btnAi = makeCompactPhraseBtn(ctx, aiChip, UiKit.BLUE, "#FFFFFF", null);
+                btnAi.setMaxWidth(UiUtils.dp(ctx, 110));
+                btnAi.setSingleLine(true);
+                btnAi.setEllipsize(TextUtils.TruncateAt.END);
+                btnAi.setOnClickListener(v -> {
+                    onHide.run();
+                    cb.onAppendAndLaunchAi(item);
+                });
+                actRow.addView(btnAi, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, UiUtils.dp(ctx, 25)));
+
+                row.addView(actRow, UiKit.matchWrap(ctx, 6));
+                row.setOnClickListener(v -> {
+                    onHide.run();
+                    cb.onAppend(item);
+                });
+                slots.body.addView(row, UiKit.matchWrap(ctx, 6));
+            }
+        };
+
+        renderRef[0].run();
+        slots.footer.addView(makeBackFooter(ctx, onHide), UiKit.matchWrap(ctx, 8));
+    }
+
+    static void populatePhraseActionSheet(
+            Context ctx,
+            PopupSlots slots,
+            final PhraseStore.Phrase phrase,
+            final boolean isActive,
+            final String aiTargetLabel,
+            final Runnable onHide,
+            final PhrasePickerCallbacks cb) {
+
+        slots.clear();
+        LinearLayout head = new LinearLayout(ctx);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView tvTitle = UiKit.text(ctx, "💬 " + VerifyPhraseHelper.formatPopupTitle(phrase),
+                13.5f, UiKit.textMain(ctx), true);
+        tvTitle.setMaxLines(2);
+        tvTitle.setEllipsize(TextUtils.TruncateAt.END);
+        head.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(makeCloseX(ctx, onHide));
+        slots.header.addView(head, UiKit.matchWrap(ctx, 0));
+
+        LinearLayout previewBox = new LinearLayout(ctx);
+        previewBox.setOrientation(LinearLayout.VERTICAL);
+        previewBox.setPadding(UiUtils.dp(ctx, 10), UiUtils.dp(ctx, 8), UiUtils.dp(ctx, 10), UiUtils.dp(ctx, 8));
+        previewBox.setBackground(UiKit.rounded(ctx, UiKit.bgSurface(ctx), 9, UiKit.border(ctx)));
+        TextView tvFull = UiKit.text(ctx,
+                (phrase == null || phrase.content == null) ? "" : phrase.content.trim(),
+                12.5f, UiKit.textBody(ctx), false);
+        tvFull.setTextIsSelectable(true);
+        previewBox.addView(tvFull);
+        slots.body.addView(previewBox, UiKit.matchWrap(ctx, 6));
+
+        addSheetActionRow(ctx, slots.body,
+                isActive ? "↩ 移除已拼接内容并复制" : "➕ 拼接到末尾并复制",
+                isActive ? UiKit.amberSoftBg(ctx) : UiKit.blueSoftBg(ctx),
+                isActive ? UiKit.amberText(ctx) : UiKit.blueText(ctx),
+                isActive ? UiKit.amberSoftStroke(ctx) : UiKit.blueSoftStroke(ctx),
+                () -> {
+                    onHide.run();
+                    cb.onAppend(phrase);
+                });
+
+        addSheetActionRow(ctx, slots.body,
+                "⬆ 插入到开头并复制",
+                UiKit.bgSurface(ctx), UiKit.textMain(ctx), UiKit.border(ctx),
+                () -> {
+                    onHide.run();
+                    cb.onPrepend(phrase);
+                });
+
+        addSheetActionRow(ctx, slots.body,
+                "▏ 插入到光标处并复制",
+                UiKit.bgSurface(ctx), UiKit.textMain(ctx), UiKit.border(ctx),
+                () -> {
+                    onHide.run();
+                    cb.onInsertAtCursor(phrase);
+                });
+
+        String targetName = (aiTargetLabel == null || aiTargetLabel.trim().isEmpty()) ? "AI" : aiTargetLabel.trim();
+        addSheetActionRow(ctx, slots.body,
+                "🚀 拼接并直达 " + targetName,
+                UiKit.BLUE, "#FFFFFF", null,
+                () -> {
+                    onHide.run();
+                    cb.onAppendAndLaunchAi(phrase);
+                });
+
+        slots.footer.addView(makeBackFooter(ctx, onHide), UiKit.matchWrap(ctx, 8));
+    }
+
+    private static Button makeCompactPhraseBtn(Context ctx, String label, String bg, String fg, String stroke) {
+        Button b = UiKit.pillButton(ctx, label, bg, fg, stroke);
+        b.setTextSize(11f);
+        b.setPadding(UiUtils.dp(ctx, 8), 0, UiUtils.dp(ctx, 8), 0);
+        b.setFocusable(false);
+        b.setFocusableInTouchMode(false);
+        return b;
+    }
+
+    private static void addPhraseActBtn(Context ctx, LinearLayout row, View btn, int rightMarginDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, UiUtils.dp(ctx, 25));
+        lp.rightMargin = UiUtils.dp(ctx, rightMarginDp);
+        row.addView(btn, lp);
+    }
+
+    private static void addSheetActionRow(
+            Context ctx, LinearLayout parent, String label,
+            String bg, String fg, String stroke, Runnable action) {
+        Button b = UiKit.pillButton(ctx, label, bg, fg, stroke);
+        b.setTextSize(12.5f);
+        b.setGravity(Gravity.CENTER);
+        b.setFocusable(false);
+        b.setFocusableInTouchMode(false);
+        b.setBackground(UiKit.rounded(ctx, bg, 9, stroke));
+        b.setOnClickListener(v -> action.run());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, UiUtils.dp(ctx, 34));
+        lp.topMargin = UiUtils.dp(ctx, 6);
+        parent.addView(b, lp);
     }
 
     private static TextView makeCloseX(Context ctx, Runnable onHide) {

@@ -153,7 +153,22 @@ public class ShortcutAccessibilityService extends AccessibilityService {
             Path singlePath = new Path();
             singlePath.moveTo(x, startY);
             singlePath.lineTo(x, endY);
-            long singleDuration = Math.max(460L, dragDurationMs + holdDurationMs);
+            // 末尾附加约 25% 弧长的水平 ±1.5px 微震刹车尾（远小于 touchSlop），使抬手前 dy==0、垂直速度归零，防止 WebView 惯性飞滚
+            float swipeDist = Math.abs(startY - endY);
+            float brakeArc = Math.min(220f, Math.max(80f, swipeDist * 0.35f));
+            float segLen = 1.5f;
+            float amp = (x >= 3f) ? segLen : -segLen;
+            int steps = Math.max(2, Math.round(brakeArc / segLen));
+            float traveled = 0f;
+            for (int i = 0; i < steps && traveled < brakeArc; i++) {
+                float targetX = ((i & 1) == 0) ? (x + amp) : x;
+                singlePath.lineTo(targetX, endY);
+                traveled += segLen;
+            }
+            if ((steps & 1) == 1) {
+                singlePath.lineTo(x, endY);
+            }
+            long singleDuration = Math.max(540L, dragDurationMs + holdDurationMs);
             GestureDescription.StrokeDescription singleStroke =
                     new GestureDescription.StrokeDescription(singlePath, 0L, singleDuration, false);
             GestureDescription singleGesture = new GestureDescription.Builder()
@@ -235,14 +250,21 @@ public class ShortcutAccessibilityService extends AccessibilityService {
         ScrollCandidate best = null;
         int visited = 0;
         int scrollDownId = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.getId();
+        int scrollUpId = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.getId();
+        int scrollLeftId = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.getId();
+        int scrollRightId = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.getId();
         while (!queue.isEmpty() && visited < 1200) {
             AccessibilityNodeInfo node = queue.poll();
             if (node == null) continue;
             visited++;
             if (node.isVisibleToUser()) {
                 boolean hasScrollDown = supportsActionStatic(node, scrollDownId);
+                boolean hasScrollUp = supportsActionStatic(node, scrollUpId);
+                boolean hasScrollLeft = supportsActionStatic(node, scrollLeftId);
+                boolean hasScrollRight = supportsActionStatic(node, scrollRightId);
+                boolean horizontalOnly = (hasScrollLeft || hasScrollRight) && !hasScrollDown && !hasScrollUp;
                 boolean hasScrollFwd = supportsActionStatic(node, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
-                if (hasScrollDown || hasScrollFwd || node.isScrollable()) {
+                if (!horizontalOnly && (hasScrollDown || hasScrollFwd || node.isScrollable())) {
                     long area = intersectionArea(node, targetRect);
                     if (area > 0L && (area * 5L >= targetArea || best == null)) {
                         int actionId = hasScrollDown ? scrollDownId : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;

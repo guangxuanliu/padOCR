@@ -145,4 +145,44 @@ public class LongScreenshotPlacementTest {
         assertTrue("should dodge overlapping control bar: " + avoidedBarTx,
                 avoidedBarTx < 1050 - 24 || avoidedBarTx > 1500 + 24);
     }
+
+    @Test
+    public void testComputeRightEdgeShieldRectTriggersNearRightEdgeAndSkipsNarrowLeftCrop() {
+        int displayW = 2560;
+        int displayH = 1600;
+        int stripW = 96;
+        int edgeThreshold = 240;
+
+        int[] wideRect = LongScreenshotManager.computeRightEdgeShieldRect(
+                0, 80, 2500, 1520, displayW, displayH, stripW, edgeThreshold);
+        assertEquals(displayW - stripW, wideRect[0]);
+        assertEquals(0, wideRect[1]);
+        assertEquals(displayW, wideRect[2]);
+        assertEquals(displayH, wideRect[3]);
+
+        int[] narrowLeftRect = LongScreenshotManager.computeRightEdgeShieldRect(
+                100, 80, 1400, 1520, displayW, displayH, stripW, edgeThreshold);
+        assertTrue("narrow crop far from right edge should not mount right-edge shield", narrowLeftRect == null);
+
+        int[] tinyScreenRect = LongScreenshotManager.computeRightEdgeShieldRect(
+                0, 0, 200, 400, 200, 400, stripW, edgeThreshold);
+        assertTrue("narrow screen should skip right-edge shield", tinyScreenRect == null);
+    }
+
+    @Test
+    public void testComputeAutoScrollTouchXDodgesRightEdgeShield() {
+        int cropL = 1000;
+        int cropR = 2560;
+        int displayW = 2560;
+        // 右侧护盾占满 [1650, 2560]，默认 0.46 位置为 1717.6 落在护盾内，应向左避开
+        float tx = LongScreenshotManager.computeAutoScrollTouchX(
+                cropL, cropR, displayW,
+                0f, 1f,
+                0, 1100, 500,
+                0, 0, 0, 0,
+                0, 0, 0, 0,
+                1650, 0, 2560, 1600,
+                24);
+        assertTrue("should dodge right-edge hover shield: " + tx, tx < 1650 - 24);
+    }
 }

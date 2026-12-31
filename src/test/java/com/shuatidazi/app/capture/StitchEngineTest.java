@@ -782,6 +782,149 @@ public class StitchEngineTest {
         assertEquals(trueDy, match.dy);
     }
 
+    @Test
+    public void testObsidianWideReadableLineLengthWithUniformTextAndControlBarMask() {
+        int frameW = 2560;
+        int h = 1400;
+        int trueDy = 360;
+        int totalH = h + trueDy + 80;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int colL = 20;
+        int colR = 76;
+
+        int[] page = new int[totalH * cols];
+        Arrays.fill(page, 250);
+        // 模拟 Obsidian 开启“缩减行宽”后的均匀细正文段落（每 3 列恰好 1 个笔划列，相邻 8 列均值差 < 14，
+        // 旧 coarse 逻辑会把正文行误判为非内容行）；段落间空行与尾行长度自然变化保证 trueDy 唯一。
+        int yCursor = 55;
+        int band = 0;
+        while (yCursor + 18 < totalH) {
+            int lineRight = (band % 4 == 3) ? (colL + 18 + (band * 13) % 24) : colR;
+            for (int y = yCursor; y < yCursor + 18; y++) {
+                int off = y * cols;
+                for (int c = colL; c < lineRight; c++) {
+                    int block = (c - colL) / 3;
+                    long hash = band * 2654435761L + (y - yCursor) * 2246822519L + block * 3266489917L;
+                    hash ^= (hash >>> 13);
+                    int slot = (int) (Math.abs(hash) % 3);
+                    page[off + c] = (((c - colL) % 3) == slot) ? 192 : 250;
+                }
+            }
+            yCursor += (band % 4 == 3) ? 62 : 40;
+            band++;
+        }
+
+        int[] prevLuma = new int[h * cols];
+        int[] nextLuma = new int[h * cols];
+        System.arraycopy(page, 0, prevLuma, 0, h * cols);
+        System.arraycopy(page, trueDy * cols, nextLuma, 0, h * cols);
+
+        // 模拟右上角悬浮控制栏遮挡
+        int barL = 1780, barR = 2500, barT = 20, barB = 120;
+        int xStart = Math.round(frameW * 0.02f);
+        int xEnd = Math.max(xStart + 1, Math.round(frameW * 0.94f));
+        int span = xEnd - xStart;
+        for (int y = barT; y < barB; y++) {
+            for (int c = 0; c < cols; c++) {
+                int sx = Math.min(frameW - 1, xStart + (int) ((c + 0.5f) * span / cols));
+                if (sx >= barL && sx < barR) {
+                    prevLuma[y * cols + c] = 30;
+                    nextLuma[y * cols + c] = 30;
+                }
+            }
+        }
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(prevLuma, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(nextLuma, 0, h);
+        StitchEngine.OverlayMask mask = StitchEngine.OverlayMask.fromLocalOverlay(
+                frameW, h, 20, 24, barL, barT, barR, barB);
+
+        StitchEngine.StitchMatch match = StitchEngine.findVerticalScrollOffset(prev, next, 0, mask);
+        assertNotNull("Obsidian 宽选区居中均匀正文 + 右上角控制栏掩码应精确对齐", match);
+        assertEquals(trueDy, match.dy);
+    }
+
+    @Test
+    public void testObsidianDarkModeWideCropWithLowContrastTextAndOverlayMask() {
+        int frameW = 2560;
+        int h = 1400;
+        int trueDy = 320;
+        int totalH = h + trueDy + 80;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int colL = 18;
+        int colR = 78;
+
+        int[] page = new int[totalH * cols];
+        Arrays.fill(page, 28);
+        int yCursor = 65;
+        int band = 0;
+        while (yCursor + 18 < totalH) {
+            int lineRight = (band % 5 == 4) ? (colL + 16 + (band * 17) % 28) : colR;
+            for (int y = yCursor; y < yCursor + 18; y++) {
+                int off = y * cols;
+                for (int c = colL; c < lineRight; c++) {
+                    int block = (c - colL) / 3;
+                    long hash = (band + 100) * 2654435761L + (y - yCursor) * 2246822519L + block * 3266489917L;
+                    hash ^= (hash >>> 13);
+                    int slot = (int) (Math.abs(hash) % 3);
+                    page[off + c] = (((c - colL) % 3) == slot) ? 72 : 28;
+                }
+            }
+            yCursor += (band % 5 == 4) ? 68 : 42;
+            band++;
+        }
+
+        int[] prevLuma = new int[h * cols];
+        int[] nextLuma = new int[h * cols];
+        System.arraycopy(page, 0, prevLuma, 0, h * cols);
+        System.arraycopy(page, trueDy * cols, nextLuma, 0, h * cols);
+
+        StitchEngine.OverlayMask mask = StitchEngine.OverlayMask.fromLocalOverlay(
+                frameW, h, 16, 24, 1800, 16, 2500, 120);
+        StitchEngine.FrameFeature prev = sliceFromLuma(prevLuma, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(nextLuma, 0, h);
+
+        StitchEngine.StitchMatch match = StitchEngine.findVerticalScrollOffset(prev, next, 0, mask);
+        assertNotNull("Obsidian 深色模式宽选区低对比度正文 + 控制栏掩码应精确对齐", match);
+        assertEquals(trueDy, match.dy);
+    }
+
+    @Test
+    public void testObsidianWideCropWithPoppedOutRightOutlinePanelRecoversCleanly() {
+        int h = 1200;
+        int trueDy = 300;
+        int totalH = h + trueDy + 80;
+        int cols = StitchEngine.SAMPLE_COLS;
+        int[] page = new int[totalH * cols];
+        Arrays.fill(page, 252);
+        for (int band = 0; band < 24; band++) {
+            int y0 = 50 + band * 64;
+            if (y0 + 30 >= totalH) break;
+            drawDistinctTextBlock(page, y0, y0 + 30, 4, 88, 120 + band);
+        }
+
+        int[] prevLuma = new int[h * cols];
+        int[] nextLuma = new int[h * cols];
+        System.arraycopy(page, 0, prevLuma, 0, h * cols);
+        System.arraycopy(page, trueDy * cols, nextLuma, 0, h * cols);
+
+        // 模拟第 0 帧无右侧大纲，第 1 帧右侧 28%（cols 68..96）突然弹出带文字的大纲浮层
+        for (int y = 0; y < h; y++) {
+            int off = y * cols;
+            for (int c = 68; c < cols; c++) {
+                boolean item = (y % 40 >= 12 && y % 40 <= 24) && ((c + y) % 3 == 0);
+                nextLuma[off + c] = item ? 45 : 230;
+            }
+        }
+
+        StitchEngine.FrameFeature prev = sliceFromLuma(prevLuma, 0, h);
+        StitchEngine.FrameFeature next = sliceFromLuma(nextLuma, 0, h);
+
+        StitchEngine.StitchMatch match = StitchEngine.findVerticalScrollOffset(prev, next);
+        assertNotNull("第 1 帧右侧弹出大纲面板时仍应通过单侧恢复通道精确对齐", match);
+        assertEquals(trueDy, match.dy);
+    }
+
     private static int[][] buildRichPage(int totalH) {
         int cols = StitchEngine.SAMPLE_COLS;
         int[] pageLuma = new int[totalH * cols];

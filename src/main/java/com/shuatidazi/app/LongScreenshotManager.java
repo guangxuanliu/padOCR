@@ -171,6 +171,8 @@ public class LongScreenshotManager {
     private LongShotBorderView borderView;
     private View hoverShieldView;
     private Rect hoverShieldRect;
+    private View rightEdgeShieldView;
+    private Rect rightEdgeShieldRect;
     private LinearLayout controlBar;
     private GradientDrawable controlBarBg;
     private WindowManager.LayoutParams controlLp;
@@ -311,8 +313,8 @@ public class LongScreenshotManager {
         mgr.startPolling();
 
         if (onOverlaysReady != null) {
-            final View shield = mgr.hoverShieldView;
-            if (shield != null) {
+            final View anchor = (mgr.hoverShieldView != null) ? mgr.hoverShieldView : mgr.rightEdgeShieldView;
+            if (anchor != null) {
                 final AtomicBoolean fired = new AtomicBoolean(false);
                 final Runnable fireOnce = () -> {
                     if (fired.compareAndSet(false, true)) {
@@ -320,20 +322,21 @@ public class LongScreenshotManager {
                     }
                 };
                 try {
-                    shield.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                    anchor.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
                         @Override
                         public boolean onPreDraw() {
                             try {
-                                shield.getViewTreeObserver().removeOnPreDrawListener(this);
+                                anchor.getViewTreeObserver().removeOnPreDrawListener(this);
                             } catch (Throwable ignored) {
                             }
-                            mainHandler.postDelayed(fireOnce, 32L);
+                            anchor.postOnAnimation(() ->
+                                    anchor.postOnAnimation(() -> mainHandler.postDelayed(fireOnce, 32L)));
                             return true;
                         }
                     });
                 } catch (Throwable ignored) {
                 }
-                mainHandler.postDelayed(fireOnce, 120L);
+                mainHandler.postDelayed(fireOnce, 180L);
             } else {
                 onOverlaysReady.run();
             }
@@ -415,68 +418,38 @@ public class LongScreenshotManager {
             // 在 CropActivity 关闭前挂载透明鼠标悬停护盾，吸收当前光标坐标上的 hover 事件，
             // 防止回到 Obsidian 时右侧 Floating TOC 因收到悬停事件而立即弹出遮挡截屏区。
             if (enableHoverShield && initialHoverX >= 0f && initialHoverY >= 0f) {
-                int shieldSize = dp(64);
+                int shieldSize = dp(104);
                 int sx = Math.max(0, Math.min(Math.max(0, displayW - shieldSize), Math.round(initialHoverX - shieldSize * 0.5f)));
                 int sy = Math.max(0, Math.min(Math.max(0, displayH - shieldSize), Math.round(initialHoverY - shieldSize * 0.5f)));
-                hoverShieldView = new View(appCtx) {
-                    @Override
-                    public boolean onHoverEvent(MotionEvent event) {
-                        return true;
-                    }
-
-                    @Override
-                    public boolean onTouchEvent(MotionEvent event) {
-                        if (event != null && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                            detachHoverShield();
-                            if (autoScrolling) {
-                                setAutoScrolling(false,
-                                        "⏸ 已暂停自动 · 可手动微调或点 ▶ 继续 (" + stitchedCount + "段)",
-                                        "#93C5FD",
-                                        LongShotBorderView.STATE_READY);
-                                scheduleCaptureAt(120L);
-                            }
-                        }
-                        return true;
-                    }
-
-                    @Override
-                    public boolean onGenericMotionEvent(MotionEvent event) {
-                        if (event != null && event.getAction() == MotionEvent.ACTION_SCROLL) {
-                            detachHoverShield();
-                            if (autoScrolling) {
-                                setAutoScrolling(false,
-                                        "⏸ 已暂停自动 · 可手动微调或点 ▶ 继续 (" + stitchedCount + "段)",
-                                        "#93C5FD",
-                                        LongShotBorderView.STATE_READY);
-                                scheduleCaptureAt(120L);
-                            }
-                        }
-                        return true;
-                    }
-                };
-                WindowManager.LayoutParams shieldLp = new WindowManager.LayoutParams(
-                        shieldSize,
-                        shieldSize,
-                        winType,
-                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                        PixelFormat.TRANSLUCENT);
-                shieldLp.gravity = Gravity.TOP | Gravity.START;
-                shieldLp.x = sx;
-                shieldLp.y = sy;
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    shieldLp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    shieldLp.setFitInsetsTypes(0);
-                }
+                hoverShieldView = createHoverShieldView();
+                WindowManager.LayoutParams shieldLp = buildHoverShieldLayoutParams(
+                        shieldSize, shieldSize, sx, sy, winType);
                 try {
                     wm.addView(hoverShieldView, shieldLp);
                     hoverShieldRect = new Rect(sx, sy, sx + shieldSize, sy + shieldSize);
                 } catch (Throwable ignored) {
                     hoverShieldView = null;
                     hoverShieldRect = null;
+                }
+            }
+
+            // 当选区贴近屏幕右侧边缘时，在控制栏 Z-order 之下额外挂载右侧 48dp 透明悬停护盾条，
+            // 拦截移向右上角控制栏或停靠在屏幕右边缘的鼠标 hover，避免触发 Obsidian Floating TOC/右大纲。
+            int[] edgeRect = computeRightEdgeShieldRect(
+                    cropRectPx.left, cropRectPx.top, cropRectPx.right, cropRectPx.bottom,
+                    displayW, displayH, dp(48), dp(120));
+            if (edgeRect != null) {
+                int rw = edgeRect[2] - edgeRect[0];
+                int rh = edgeRect[3] - edgeRect[1];
+                rightEdgeShieldView = createHoverShieldView();
+                WindowManager.LayoutParams edgeLp = buildHoverShieldLayoutParams(
+                        rw, rh, edgeRect[0], edgeRect[1], winType);
+                try {
+                    wm.addView(rightEdgeShieldView, edgeLp);
+                    rightEdgeShieldRect = new Rect(edgeRect[0], edgeRect[1], edgeRect[2], edgeRect[3]);
+                } catch (Throwable ignored) {
+                    rightEdgeShieldView = null;
+                    rightEdgeShieldRect = null;
                 }
             }
 
@@ -634,6 +607,86 @@ public class LongScreenshotManager {
         return new int[]{startY, endY};
     }
 
+    private View createHoverShieldView() {
+        View view = new View(appCtx) {
+            @Override
+            public boolean onHoverEvent(MotionEvent event) {
+                return true;
+            }
+
+            @Override
+            public boolean onTouchEvent(MotionEvent event) {
+                if (event != null && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    detachHoverShield();
+                    if (autoScrolling) {
+                        setAutoScrolling(false,
+                                "⏸ 已暂停自动 · 可手动微调或点 ▶ 继续 (" + stitchedCount + "段)",
+                                "#93C5FD",
+                                LongShotBorderView.STATE_READY);
+                        scheduleCaptureAt(120L);
+                    }
+                }
+                return true;
+            }
+
+            @Override
+            public boolean onGenericMotionEvent(MotionEvent event) {
+                if (event != null && event.getAction() == MotionEvent.ACTION_SCROLL) {
+                    detachHoverShield();
+                    if (autoScrolling) {
+                        setAutoScrolling(false,
+                                "⏸ 已暂停自动 · 可手动微调或点 ▶ 继续 (" + stitchedCount + "段)",
+                                "#93C5FD",
+                                LongShotBorderView.STATE_READY);
+                        scheduleCaptureAt(120L);
+                    }
+                }
+                return true;
+            }
+        };
+        // 确保 SurfaceFlinger/InputFlinger 稳定注册透明窗口输入通道
+        view.setWillNotDraw(false);
+        return view;
+    }
+
+    private static WindowManager.LayoutParams buildHoverShieldLayoutParams(
+            int width, int height, int x, int y, int winType) {
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                width,
+                height,
+                winType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.x = x;
+        lp.y = y;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            lp.setFitInsetsTypes(0);
+        }
+        return lp;
+    }
+
+    /**
+     * 当选区贴近屏幕右边缘时，返回覆盖屏幕最右 stripW 的透明悬停护盾矩形 [l, t, r, b]；
+     * 若选区远离右边缘或屏幕过窄，返回 null。
+     */
+    static int[] computeRightEdgeShieldRect(
+            int cropL, int cropT, int cropR, int cropB,
+            int displayW, int displayH, int stripW, int edgeThresholdPx) {
+        if (stripW <= 0 || displayW <= stripW * 3 || displayH <= 0) {
+            return null;
+        }
+        if (cropR >= displayW - Math.max(0, edgeThresholdPx)) {
+            return new int[]{displayW - stripW, 0, displayW, displayH};
+        }
+        return null;
+    }
+
     /**
      * 计算自动滚动手势的落点 X 坐标：
      * 1. 优先落在检测到的真实内容列 [contentSpanLFrac, contentSpanRFrac] 内（避免落在全屏小程序两侧黑边）；
@@ -646,6 +699,24 @@ public class LongScreenshotManager {
             int attemptIndex, int startY, int endY,
             int barL, int barT, int barR, int barB,
             int shieldL, int shieldT, int shieldR, int shieldB,
+            int marginPx) {
+        return computeAutoScrollTouchX(
+                cropL, cropR, displayW,
+                contentSpanLFrac, contentSpanRFrac,
+                attemptIndex, startY, endY,
+                barL, barT, barR, barB,
+                shieldL, shieldT, shieldR, shieldB,
+                0, 0, 0, 0,
+                marginPx);
+    }
+
+    static float computeAutoScrollTouchX(
+            int cropL, int cropR, int displayW,
+            float contentSpanLFrac, float contentSpanRFrac,
+            int attemptIndex, int startY, int endY,
+            int barL, int barT, int barR, int barB,
+            int shieldL, int shieldT, int shieldR, int shieldB,
+            int rightShieldL, int rightShieldT, int rightShieldR, int rightShieldB,
             int marginPx) {
         float cropW = Math.max(1f, cropR - cropL);
         float spanL = Math.max(0f, Math.min(1f, contentSpanLFrac));
@@ -665,6 +736,8 @@ public class LongScreenshotManager {
         int swipeBot = Math.max(startY, endY);
         boolean barOverlapsY = (barR > barL && barB > barT) && barT <= swipeBot && barB >= swipeTop;
         boolean shieldOverlapsY = (shieldR > shieldL && shieldB > shieldT) && shieldT <= swipeBot && shieldB >= swipeTop;
+        boolean rightShieldOverlapsY = (rightShieldR > rightShieldL && rightShieldB > rightShieldT)
+                && rightShieldT <= swipeBot && rightShieldB >= swipeTop;
 
         float firstValid = -1f;
         for (int i = 0; i < fracs.length; i++) {
@@ -676,7 +749,9 @@ public class LongScreenshotManager {
 
             boolean hitsBar = barOverlapsY && cand >= barL - marginPx && cand <= barR + marginPx;
             boolean hitsShield = shieldOverlapsY && cand >= shieldL - marginPx && cand <= shieldR + marginPx;
-            if (!hitsBar && !hitsShield) {
+            boolean hitsRightShield = rightShieldOverlapsY
+                    && cand >= rightShieldL - marginPx && cand <= rightShieldR + marginPx;
+            if (!hitsBar && !hitsShield && !hitsRightShield) {
                 return cand;
             }
         }
@@ -921,8 +996,6 @@ public class LongScreenshotManager {
             autoScrollNoMoveCount = 0;
             autoScrollCancelRetryCount = 0;
             consecutiveUnalignedFrames = 0;
-        } else {
-            mainHandler.post(this::detachHoverShield);
         }
         mainHandler.post(() -> {
             if (!active || finishing) return;
@@ -1051,6 +1124,7 @@ public class LongScreenshotManager {
         int endY = ys[1];
         float[] spanFracs = computeContentSpanFracs();
         Rect shieldRect = hoverShieldRect;
+        Rect edgeShieldRect = rightEdgeShieldRect;
         float touchX = computeAutoScrollTouchX(
                 cropRectPx.left, cropRectPx.right, displayW,
                 spanFracs[0], spanFracs[1],
@@ -1063,6 +1137,10 @@ public class LongScreenshotManager {
                 shieldRect != null ? shieldRect.top : 0,
                 shieldRect != null ? shieldRect.right : 0,
                 shieldRect != null ? shieldRect.bottom : 0,
+                edgeShieldRect != null ? edgeShieldRect.left : 0,
+                edgeShieldRect != null ? edgeShieldRect.top : 0,
+                edgeShieldRect != null ? edgeShieldRect.right : 0,
+                edgeShieldRect != null ? edgeShieldRect.bottom : 0,
                 dp(12));
 
         final boolean useContinueHold = !preferSingleStrokeGesture;
@@ -1280,11 +1358,13 @@ public class LongScreenshotManager {
     private StitchEngine.OverlayMask buildCurrentOverlayMask(
             Rect barRect, boolean overlapsCrop, boolean hiddenBar) {
         if (!hiddenBar && overlapsCrop && barRect != null) {
-            int pad = dp(6);
-            int localL = barRect.left - cropRectPx.left - pad;
-            int localT = barRect.top - cropRectPx.top - pad;
-            int localR = barRect.right - cropRectPx.left + pad;
-            int localB = barRect.bottom - cropRectPx.top + pad;
+            int padX = dp(12);
+            int padTop = dp(8);
+            int padBot = dp(16);
+            int localL = barRect.left - cropRectPx.left - padX;
+            int localT = barRect.top - cropRectPx.top - padTop;
+            int localR = barRect.right - cropRectPx.left + padX;
+            int localB = barRect.bottom - cropRectPx.top + padBot;
             return StitchEngine.OverlayMask.fromLocalOverlay(
                     frameWidth, frameHeight, topSystemOverlayRows, bottomSystemOverlayRows,
                     localL, localT, localR, localB);
@@ -2043,7 +2123,7 @@ public class LongScreenshotManager {
         int minSpan = Math.max(56, frameHeight / 14);
         int effOverlap = frameHeight - ignoreRows - match.dy;
         int span = match.matchEndNext - match.matchStartNext + 1;
-        return effOverlap >= minEffOverlap && span >= minSpan && match.score <= 8.5f;
+        return effOverlap >= minEffOverlap && span >= minSpan && match.score <= 12.5f;
     }
 
     private int processNewFrame(Bitmap nextFrame, int scrollDeltaYHint,
@@ -2476,6 +2556,15 @@ public class LongScreenshotManager {
         if (wm != null && shield != null) {
             try {
                 wm.removeViewImmediate(shield);
+            } catch (Exception ignored) {
+            }
+        }
+        View edgeShield = rightEdgeShieldView;
+        rightEdgeShieldView = null;
+        rightEdgeShieldRect = null;
+        if (wm != null && edgeShield != null) {
+            try {
+                wm.removeViewImmediate(edgeShield);
             } catch (Exception ignored) {
             }
         }

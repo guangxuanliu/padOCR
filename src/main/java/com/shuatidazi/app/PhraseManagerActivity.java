@@ -225,6 +225,7 @@ public class PhraseManagerActivity extends Activity {
     private void persistAndSync() {
         PhraseStore.save(this, phrases);
         PhraseDockManager.refreshIfVisible(this);
+        com.shuatidazi.app.verify.VerifyWindowHost.refreshPhrasesIfShowing();
     }
 
     private int dp(int v) {
